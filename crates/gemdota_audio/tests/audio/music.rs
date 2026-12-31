@@ -47,7 +47,7 @@ fn control(bank: &Catalog, name: &str) -> Control {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn director_launches_day_or_night_laning_layers_after_the_authored_timer_without_frames() {
     let bank = bank(&Install::open());
     // The 5 s timer leads to a 10..20 s delay. Draw v1 at child indices
@@ -81,7 +81,7 @@ fn director_launches_day_or_night_laning_layers_after_the_authored_timer_without
     }
 }
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn battle_request_loops_the_authored_range_and_death_changes_track_at_the_command_sample() {
     let install = Install::open();
     let bank = bank(&install);
@@ -155,7 +155,7 @@ fn battle_request_loops_the_authored_range_and_death_changes_track_at_the_comman
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn stopping_a_silent_director_releases_its_once_only_flag_and_unauthorized_score_is_ignored() {
     let bank = bank(&Install::open());
     let mut e = engine(&bank);

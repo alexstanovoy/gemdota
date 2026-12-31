@@ -138,7 +138,7 @@ impl Tick<'_> {
         Source::Follow(Soundtrack::emitter(id, self.attachment))
     }
 
-    fn point(&mut self, at: Vec2) -> Option<Point> {
+    pub(super) fn point(&mut self, at: Vec2) -> Option<Point> {
         point(at, self.elevation)
     }
 
@@ -170,7 +170,7 @@ impl Tick<'_> {
         self.desk.hooks.fire_at(self.engine, hook, request, origins)
     }
 
-    fn request(&self, occurrence: u64, part: Part, origins: Origins) -> Request {
+    pub(super) fn request(&self, occurrence: u64, part: Part, origins: Origins) -> Request {
         let point = origins.point.map(Source::WorldPoint);
         Request {
             key: key(occurrence, part),
@@ -429,7 +429,7 @@ impl Tick<'_> {
         self.fire(self.desk.inflictor(of, role), id, part, origins)
     }
 
-    fn between(&self, caster: Option<EntityId>, target: Option<EntityId>) -> Origins {
+    pub(super) fn between(&self, caster: Option<EntityId>, target: Option<EntityId>) -> Origins {
         Origins {
             caster: caster.map(|id| self.unit(id)),
             target: target.map(|id| self.unit(id)),
@@ -563,7 +563,7 @@ impl Tick<'_> {
     }
 
     /// Whether a unit is on the side of this viewer. Whoever watches both sides is on that of each.
-    fn is_friend(&self, unit: EntityId) -> bool {
+    pub(super) fn is_friend(&self, unit: EntityId) -> bool {
         self.side.is_none_or(|side| {
             let seen = self.scene.seen(self.view, unit);
             seen.is_some_and(|seen| seen.team == side)
@@ -941,6 +941,7 @@ impl Tick<'_> {
         for key in self.scene.called_off(view, self.game_tick) {
             self.engine.cancel(key, End::Cancelled)?;
         }
+        self.effects()?;
         self.loops()?;
         self.clock()?;
         self.radars()?;

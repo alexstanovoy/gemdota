@@ -13,7 +13,7 @@ fn table() -> (Bindings, Cooker) {
 }
 
 #[test]
-#[ignore = "requires the build 6997 install"]
+#[ignore = "requires the installed game"]
 fn a_dispenser_and_a_stance_switch_require_the_disclosed_result_not_the_next_view() {
     let (map, cook) = table();
     let bank = Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap();
@@ -55,7 +55,7 @@ fn a_dispenser_and_a_stance_switch_require_the_disclosed_result_not_the_next_vie
 }
 
 #[test]
-#[ignore = "requires the build 6997 install"]
+#[ignore = "requires the installed game"]
 fn high_use_item_and_channel_observations_bind_their_disclosed_origin() {
     let (map, cook) = table();
     for (edge, key, event, source) in [
@@ -133,7 +133,7 @@ fn high_use_item_and_channel_observations_bind_their_disclosed_origin() {
 }
 
 #[test]
-#[ignore = "requires the build 6997 install"]
+#[ignore = "requires the installed game"]
 fn a_target_hit_can_play_without_the_caster_but_each_pulse_has_one_owner() {
     let (map, cook) = table();
     let bank = std::sync::Arc::new(
@@ -254,7 +254,7 @@ fn a_target_hit_can_play_without_the_caster_but_each_pulse_has_one_owner() {
 }
 
 #[test]
-#[ignore = "requires the build 6997 install"]
+#[ignore = "requires the installed game"]
 fn phase_and_qualified_edges_resolve_stock_layers_without_installing_cosmetic_defaults() {
     let (map, cook) = table();
     let bank = Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap();
@@ -300,7 +300,7 @@ fn phase_and_qualified_edges_resolve_stock_layers_without_installing_cosmetic_de
 }
 
 #[test]
-#[ignore = "requires the build 6997 install"]
+#[ignore = "requires the installed game"]
 fn a_bash_and_a_pierce_need_their_own_disclosed_proc_and_class() {
     let (map, cook) = table();
     let bank = Catalog::compile(&cook.graph, Routing::default(), map.roots()).unwrap();
@@ -361,7 +361,7 @@ fn a_bash_and_a_pierce_need_their_own_disclosed_proc_and_class() {
 }
 
 #[test]
-#[ignore = "requires the build 6997 install"]
+#[ignore = "requires the installed game"]
 fn installed_loops_follow_one_disclosed_lifetime_and_cancel_at_the_exact_sample() {
     let (map, cook) = table();
     let src = Install::open();
@@ -467,7 +467,7 @@ fn installed_loops_follow_one_disclosed_lifetime_and_cancel_at_the_exact_sample(
 }
 
 #[test]
-#[ignore = "requires the build 6997 install"]
+#[ignore = "requires the installed game"]
 fn resolved_releases_and_neutral_contacts_have_exact_emitter_and_multiplicity() {
     let (map, cook) = table();
     let bank = std::sync::Arc::new(

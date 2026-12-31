@@ -5,6 +5,8 @@
 #   fact:N is either of them, for a subject that was used N times in those matches.
 # heard: a client of build 7029 played it at this edge, or played nothing, as the spell was cast or the item was used there.
 # effect:<modifier> lasts as long as this stock modifier does on whom the role tells. No other effect of the subject starts it.
+# applied:<modifier> and removed:<modifier> happen once, as the subject puts this stock modifier on a unit in sight and as it goes away.
+# damage is each blow that the subject deals, on whoever it strikes.
 # zone lasts as long as a view shows the subject on the ground or flying. The role "world" is only of what lies there, and "supplied"
 #   also of what flies, with which it moves.
 # after:WAIT comes so many seconds after the cast, and after:WAIT:EVERY:COUNT so often. Whoever is not told where a spell is aimed
@@ -373,11 +375,30 @@ contact	morphling_adaptive_strike_agi	Hero_Morphling.AdaptiveStrike	caster	fact:
 contact	oracle_fortunes_end	Hero_Oracle.FortunesEnd.Target	target	fact:server
 contact	sven_storm_bolt	Hero_Sven.StormBoltImpact	target	fact:server
 contact	tusk_ice_shards	Hero_Tusk.IceShards	world	fact:server
+damage	arc_warden_spark_wraith	Hero_ArcWarden.SparkWraith.Damage	target	fact:server
 damage	bloodseeker_blood_bath	hero_bloodseeker.bloodRite.silence	target	heard
+damage	dark_willow_bedlam	Hero_DarkWillow.WillOWisp.Damage	target	fact:server
+damage	earth_spirit_boulder_smash	Hero_EarthSpirit.BoulderSmash.Damage	target	fact:server
+damage	hoodwink_hunters_boomerang	Hero_Hoodwink.Boomerang.Target	target	fact:server
+damage	hoodwink_sharpshooter	Hero_Hoodwink.Sharpshooter.Target	target	fact:server
 damage	invoker_chaos_meteor	Hero_Invoker.ChaosMeteor.Damage	target	heard
+damage	keeper_of_the_light_illuminate	Hero_KeeperOfTheLight.Illuminate.Target	target	fact:server
+damage	magnataur_skewer	Hero_Magnataur.Skewer.Target	target	fact:server
+damage	mars_spear	Hero_Mars.Spear.Target	target	fact:server
 damage	mirana_arrow	Hero_Mirana.ArrowImpact	target	fact:server
+damage	muerta_dead_shot	Hero_Muerta.DeadShot.Damage	target	fact:server
+damage	nevermore_requiem	Hero_Nevermore.RequiemOfSouls.Damage	target	fact:server
+damage	ogre_magi_smash	Hero_OgreMagi.FireShield.Damage	target	fact:server
 damage	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Stun	target	heard
+damage	puck_illusory_orb	Hero_Puck.IIllusory_Orb_Damage	target	fact:server
+damage	satyr_hellcaller_shockwave	n_creep_SatyrHellcaller.Shockwave.Damage	target	fact:server
+damage	sniper_concussive_grenade	Hero_Sniper.ConcussiveGrenade.Target	target	fact:server
+damage	tidehunter_ravage	Hero_Tidehunter.RavageDamage	target	fact:server
+damage	tiny_tree_channel	Hero_Tiny.TreeChannel.Target	target	fact:server
+damage	troll_warlord_whirling_axes_ranged	Hero_TrollWarlord.WhirlingAxes.Target	target	fact:server
 damage	tusk_snowball	Hero_Tusk.Snowball.ProjectileHit	target	fact:server
+damage	warpine_raider_seed_shot	n_creep_warpine.SeedShot.Target	target	fact:server
+damage	witch_doctor_paralyzing_cask	Hero_WitchDoctor.Paralyzing_Cask_Bounce	target	fact:server
 ability_proc	monkey_king_jingu_mastery	Hero_MonkeyKing.IronCudgel	caster	fact:server
 ability_proc	spirit_breaker_greater_bash	Hero_Spirit_Breaker.GreaterBash	target	fact:server
 ability_proc	zuus_static_field	Hero_Zuus.StaticField	target	fact:server
@@ -460,6 +481,7 @@ effect:modifier_earth_spirit_rolling_boulder_caster	earth_spirit_rolling_boulder
 effect:modifier_ember_spirit_fire_remnant	ember_spirit_activate_fire_remnant	Hero_EmberSpirit.FireRemnant.Activate	caster	fact:server
 effect:modifier_ember_spirit_searing_chains	ember_spirit_searing_chains	Hero_EmberSpirit.SearingChains.Burn	target	fact:474
 effect:modifier_ember_spirit_searing_chains	ember_spirit_searing_chains	Hero_EmberSpirit.SearingChains.Target	target	fact:474
+effect:modifier_invoker_tornado	invoker_tornado	Hero_Invoker.Tornado.Target	target	fact:server
 effect:modifier_item_mjollnir_static	item_mjollnir	DOTA_Item.Mjollnir.Loop	target	fact:421
 effect:modifier_lich_sinister_gaze	lich_sinister_gaze	Hero_Lich.SinisterGaze.Target	target	fact:693
 effect:modifier_lone_druid_spirit_bear_entangle_effect	lone_druid_entangle	LoneDruid_SpiritBear.Entangle	target	fact:481
@@ -467,6 +489,7 @@ effect:modifier_lone_druid_spirit_bear_entangle_effect	lone_druid_spirit_bear_en
 effect:modifier_lone_druid_spirit_bear_fetch	lone_druid_spirit_bear_fetch	LoneDruid_SpiritBear.Entangle	target	fact:server
 effect:modifier_morphling_morph_agi	morphling_morph_agi	Hero_Morphling.MorphAgility	caster	fact:client
 effect:modifier_morphling_morph_str	morphling_morph_str	Hero_Morphling.MorphStrengh	caster	fact:client
+effect:modifier_muerta_the_calling_silence	muerta_the_calling	Hero_Muerta.Revenants.Silence	target	fact:server
 effect:modifier_pangolier_gyroshell	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Layer	caster	fact:149
 effect:modifier_pangolier_gyroshell	pangolier_gyroshell	Hero_Pangolier.Gyroshell.Loop	caster	fact:149
 effect:modifier_phoenix_fire_spirit_count	phoenix_fire_spirits	Hero_Phoenix.FireSpirits.Loop	caster	fact:server
@@ -475,13 +498,75 @@ effect:modifier_rattletrap_jetpack	rattletrap_jetpack	Hero_Rattletrap.JetPack.Ca
 effect:modifier_ringmaster_unicycle_movement	ringmaster_summon_unicycle	Hero_Ringmaster.Unicycle.RidingLoop	caster	fact:server
 effect:modifier_sandking_sand_storm	sandking_sand_storm	Ability.SandKing_SandStorm.loop	caster	fact:server
 effect:modifier_shredder_chakram_disarm	shredder_chakram	Hero_Shredder.Chakram	caster	fact:server
+effect:modifier_shredder_flamethrower_damage	shredder_flamethrower	Hero_Shredder.Flamethrower.Target	target	fact:server
 effect:modifier_snapfire_lil_shredder_buff	snapfire_lil_shredder	Hero_Snapfire.ExplosiveShells.Cast	caster	fact:244
 effect:modifier_storm_spirit_ball_lightning	storm_spirit_ball_lightning	Hero_StormSpirit.BallLightning.Loop	caster	fact:2984
 effect:modifier_techies_reactive_tazer	techies_reactive_tazer	Hero_Techies.ReactiveTazer.Loop	target	fact:1553
 effect:modifier_tusk_snowball_movement	tusk_snowball	Hero_Tusk.Snowball.Loop	caster	fact:server
 effect:modifier_wisp_overcharge	wisp_overcharge	Hero_Wisp.Overcharge	caster	fact:server
+effect:modifier_wisp_relocate_return	wisp_relocate	Hero_Wisp.ReturnCounter	target	fact:server
 effect:modifier_wisp_spirits	wisp_spirits	Hero_Wisp.Spirits.Loop	caster	fact:446
 effect:modifier_wisp_tether	wisp_tether	Hero_Wisp.Tether	caster	fact:server
+applied:modifier_aegis_regen	item_aegis	Aegis.Expire	target	fact:server
+applied:modifier_bex_engorge_victim	bex_engorge	Hero_Bex.Engorge.Victim	target	fact:server
+applied:modifier_brewmaster_cinder_brew	brewmaster_cinder_brew	Hero_Brewmaster.CinderBrew.Target	target	fact:server
+applied:modifier_broodmother_sticky_snare_root	broodmother_sticky_snare	Hero_Broodmother.StickySnare.Root	target	fact:server
+applied:modifier_dark_willow_bramble_maze	dark_willow_bramble_maze	Hero_DarkWillow.Bramble.Target	target	fact:server
+applied:modifier_dawnbreaker_luminosity_attack_buff	dawnbreaker_luminosity	Hero_Dawnbreaker.Luminosity.PowerUp	target	fact:server
+applied:modifier_dawnbreaker_solar_guardian_air_time	dawnbreaker_solar_guardian	Hero_Dawnbreaker.Solar_Guardian.BlastOff	target	fact:server
+applied:modifier_dazzle_poison_touch	dazzle_poison_touch	Hero_Dazzle.Poison_Tick	target	fact:server
+applied:modifier_faceless_void_time_dilation_slow	faceless_void_time_dilation	Hero_FacelessVoid.TimeDilation.Target	target	fact:server
+applied:modifier_jakiro_dual_breath_burn	jakiro_dual_breath	Hero_Jakiro.DualBreath.Burn	target	fact:server
+applied:modifier_lion_impale	lion_impale	Hero_Lion.ImpaleHitTarget	target	fact:server
+applied:modifier_magnataur_horn_toss	magnataur_horn_toss	Hero_Magnataur.HornToss.Target	target	fact:server
+applied:modifier_medusa_stone_gaze_stone	medusa_stone_gaze	Hero_Medusa.StoneGaze.Stun	target	fact:server
+applied:modifier_monkey_king_bounce_perch	monkey_king_tree_dance	Hero_MonkeyKing.TreeJump.Tree	target	fact:server
+applied:modifier_phoenix_fire_spirit_burn	phoenix_launch_fire_spirit	Hero_Phoenix.FireSpirits.Target	target	fact:server
+applied:modifier_rattletrap_hookshot	rattletrap_hookshot	Hero_Rattletrap.Hookshot.Retract	target	fact:server
+applied:modifier_skeleton_king_reincarnation_scepter_active	skeleton_king_reincarnation	Hero_SkeletonKing.Reincarnate.Ghost	target	fact:server
+applied:modifier_slark_pounce_leash	slark_pounce	Hero_Slark.Pounce.Leash	target	fact:server
+applied:modifier_snapfire_magma_burn_slow	snapfire_mortimer_kisses	Hero_Snapfire.MortimerBlob.Target	target	fact:server
+applied:modifier_treant_overgrowth	treant_overgrowth	Hero_Treant.Overgrowth.Target	target	fact:server
+applied:modifier_venomancer_venomous_gale	venomancer_venomous_gale	Hero_Venomancer.VenomousGaleImpact	target	fact:server
+applied:modifier_weaver_swarm_debuff	weaver_the_swarm	Hero_Weaver.SwarmAttach	target	fact:server
+applied:modifier_windrunner_shackle_shot	windrunner_shackleshot	Hero_Windrunner.ShackleshotBind	target	fact:server
+applied:modifier_wisp_tether_slow	wisp_tether	Hero_Wisp.Tether.Stun	target	fact:server
+removed:modifier_abaddon_aphotic_shield	abaddon_aphotic_shield	Hero_Abaddon.AphoticShield.Destroy	target	fact:server
+removed:modifier_batrider_flaming_lasso	batrider_flaming_lasso	Hero_Batrider.FlamingLasso.End	target	fact:server
+removed:modifier_bex_engorge_victim	bex_engorge	Hero_Bex.Engorge.Eject	target	fact:server
+removed:modifier_clinkz_burning_army	clinkz_burning_army	Hero_Clinkz.Skeleton_Archer.Destroy	target	fact:server
+removed:modifier_clinkz_burning_army	clinkz_wind_walk	Hero_Clinkz.Skeleton_Archer.Destroy	target	fact:server
+removed:modifier_crystal_maiden_crystal_clone_statue	crystal_maiden_crystal_clone	Hero_Crystal.CrystalClone.Destroy	target	fact:server
+removed:modifier_dawnbreaker_solar_guardian_air_time	dawnbreaker_solar_guardian	Hero_Dawnbreaker.Solar_Guardian.Impact	world	fact:server
+removed:modifier_dragon_knight_dragon_form	dragon_knight_elder_dragon_form	Hero_DragonKnight.ElderDragonForm.Revert	target	fact:server
+removed:modifier_earth_spirit_magnetize	earth_spirit_magnetize	Hero_EarthSpirit.Magnetize.End	target	fact:server
+removed:modifier_earth_spirit_petrify	earth_spirit_petrify	Hero_EarthSpirit.StoneRemnant.Destroy	target	fact:server
+removed:modifier_earth_spirit_petrify_enemy	earth_spirit_petrify	Hero_EarthSpirit.StoneRemnant.Destroy	target	fact:server
+removed:modifier_ember_spirit_fire_remnant	ember_spirit_activate_fire_remnant	Hero_EmberSpirit.FireRemnant.Stop	target	fact:server
+removed:modifier_gyrocopter_homing_missile	gyrocopter_homing_missile	Hero_Gyrocopter.HomingMissile.Destroy	target	fact:server
+removed:modifier_hoodwink_scurry_active	hoodwink_scurry	Hero_Hoodwink.Scurry.End	target	fact:server
+removed:modifier_invoker_tornado	invoker_tornado	Hero_Invoker.Tornado.LandDamage	target	fact:server
+removed:modifier_item_lotus_orb_active	item_lotus_orb	Item.LotusOrb.Destroy	target	fact:server
+removed:modifier_item_mjollnir_static	item_mjollnir	DOTA_Item.Mjollnir.DeActivate	target	fact:server
+removed:modifier_lich_ice_spire	lich_ice_spire	Hero_Lich.IceSpire.Destroy	target	fact:server
+removed:modifier_meepo_petrify	meepo_petrify	Hero_Meepo.Petrify.End	target	fact:server
+removed:modifier_monkey_king_fur_army_bonus_damage	monkey_king_wukongs_command	Hero_MonkeyKing.FurArmy.End	target	fact:server
+removed:modifier_monkey_king_transfiguration_hidden	monkey_king_transfiguration	Hero_MonkeyKing.Transfigure.Off	target	fact:server
+removed:modifier_muerta_pierce_the_veil_buff	muerta_pierce_the_veil	Hero_Muerta.PierceTheVeil.End	target	fact:server
+removed:modifier_night_stalker_crippling_fear	night_stalker_crippling_fear	Hero_Nightstalker.Trickling_Fear_end	target	fact:server
+removed:modifier_obsidian_destroyer_astral_imprisonment_prison	obsidian_destroyer_astral_imprisonment	Hero_ObsidianDestroyer.AstralImprisonment.End	target	fact:server
+removed:modifier_pangolier_rollup	pangolier_rollup	Hero_Pangolier.Rollup.Stop	target	fact:server
+removed:modifier_rattletrap_jetpack	rattletrap_jetpack	Hero_Rattletrap.JetPack.Stop	target	fact:server
+removed:modifier_rattletrap_overclocking	rattletrap_overclocking	Hero_Rattletrap.Overclock.Stun	target	fact:server
+removed:modifier_ringmaster_the_box_buff	ringmaster_the_box	Hero_RingMaster.Box.Destroy	target	fact:server
+removed:modifier_rubick_telekinesis	rubick_telekinesis	Hero_Rubick.Telekinesis.Target.Land	target	fact:server
+removed:modifier_shadow_demon_disruption	shadow_demon_disruption	Hero_ShadowDemon.Disruption.End	target	fact:server
+removed:modifier_shadow_demon_purge_slow	shadow_demon_demonic_purge	Hero_ShadowDemon.DemonicPurge.Damage	target	fact:server
+removed:modifier_slark_pounce_leash	slark_pounce	Hero_Slark.Pounce.End	target	fact:server
+removed:modifier_undying_ceaseless_dirge_buff	undying_ceaseless_dirge	Hero_Undying.RelentlessReturn.Trigger	target	fact:server
+removed:modifier_undying_flesh_golem	undying_flesh_golem	Hero_Undying.FleshGolem.End	target	fact:server
+removed:modifier_void_spirit_resonant_pulse_physical_buff	void_spirit_resonant_pulse	Hero_VoidSpirit.Pulse.Destroy	target	fact:server
+removed:modifier_wisp_relocate_return	wisp_relocate	Hero_Wisp.Return	target	fact:server
 zone	arc_warden_spark_wraith	Hero_ArcWarden.SparkWraith.Loop	world	fact:1147
 zone	lich_chain_frost	Hero_Lich.ChainFrostLoop	supplied	fact:server
 zone	puck_illusory_orb	Hero_Puck.Illusory_Orb	supplied	fact:server

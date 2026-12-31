@@ -2,7 +2,7 @@ use crate::support::Install;
 use gemdota_audio::{Catalog, Cooker, Routing};
 
 #[test]
-#[ignore = "requires the original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn manifests_npc_and_layers_resolve_playable_tracks_and_explicit_silence() {
     let install = Install::open();
     let mut read = |path: &str| install.read(path);

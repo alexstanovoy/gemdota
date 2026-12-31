@@ -15,7 +15,7 @@ use gemdota_testkit::{Client, Expected, Manual, Server, expect};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Mutex,
+        Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -181,12 +181,18 @@ impl Stage {
         onsets.iter().map(|onset| onset - onsets[0]).collect()
     }
 
-    /// Every sound that has started and is not over, without those that stock starts from within one.
+    /// Every sound that has started and is not over, without those that stock starts from within one
+    /// and those that play once as an effect is put on or goes away.
     fn lasting(&self) -> BTreeMap<VoiceId, (String, Place)> {
+        let turns = turns().iter();
+        let once: BTreeSet<&str> = turns.flat_map(|(.., sounds)| sounds.concat()).collect();
         let mut going = BTreeMap::new();
         for command in self.track.commands() {
             match command.action {
-                Action::Start(start) if start.parent.is_none() => {
+                Action::Start(start)
+                    if start.parent.is_none()
+                        && !once.contains(self.bank.catalog.name(start.event)) =>
+                {
                     let place = match start.source {
                         Source::WorldPoint(at) => {
                             East((at.0[0] - self.listener.position.0[0]) / 1000)
@@ -545,8 +551,12 @@ doom_bringer_doom modifier_doom_bringer_doom_aura_self own Hero_DoomBringer.Doom
 lone_druid_entangle modifier_lone_druid_spirit_bear_entangle_effect foe LoneDruid_SpiritBear.Entangle
 lone_druid_spirit_bear_entangle modifier_lone_druid_spirit_bear_entangle_effect foe LoneDruid_SpiritBear.Entangle
 lone_druid_spirit_bear_fetch modifier_lone_druid_spirit_bear_fetch foe LoneDruid_SpiritBear.Entangle
+invoker_tornado modifier_invoker_tornado foe Hero_Invoker.Tornado.Target
 item_radiance modifier_item_radiance_debuff foe DOTA_Item.Radiance.Target.Loop
+muerta_the_calling modifier_muerta_the_calling_silence foe Hero_Muerta.Revenants.Silence
 ringmaster_summon_unicycle modifier_ringmaster_unicycle_movement own Hero_Ringmaster.Unicycle.RidingLoop
+shredder_flamethrower modifier_shredder_flamethrower_damage foe Hero_Shredder.Flamethrower.Target
+wisp_relocate modifier_wisp_relocate_return own Hero_Wisp.ReturnCounter
 wisp_tether modifier_wisp_tether own Hero_Wisp.Tether
 ";
 
@@ -574,6 +584,117 @@ fn an_effect_is_heard_on_whom_it_lies_until_it_is_gone() {
             Expected::contract(key, heard([])),
         );
     }
+}
+
+/// How often each of these sounds was started so far.
+fn starts(stage: &Stage, sounds: &[&str]) -> Vec<usize> {
+    let started: Vec<&str> = stage
+        .track
+        .commands()
+        .iter()
+        .filter_map(|command| match command.action {
+            Action::Start(start) if start.parent.is_none() => {
+                Some(stage.bank.catalog.name(start.event))
+            }
+            _ => None,
+        })
+        .collect();
+    let times = |sound: &&str| {
+        let named = |name: &&&str| name.eq_ignore_ascii_case(sound);
+        started.iter().filter(named).count()
+    };
+    sounds.iter().map(times).collect()
+}
+
+/// An effect that is heard as it is put on or as it goes away, with the spell or the item that puts it
+/// there and the sounds of both moments.
+type Turn = (EffectId, &'static str, [Vec<&'static str>; 2]);
+
+fn turns() -> &'static [Turn] {
+    static TURNS: OnceLock<Vec<Turn>> = OnceLock::new();
+    TURNS.get_or_init(|| {
+        let bindings = &stock().bindings;
+        let effects = dotaoss_core::EFFECTS.iter().filter(|def| !def.retired);
+        let turns = effects.flat_map(|def| {
+            let roles = ["applied", "removed"].map(|turn| {
+                let role = bindings.result(&format!("{turn}:{}", def.key));
+                role.into_iter()
+            });
+            let subjects = roles.iter().flat_map(|role| role.clone());
+            let subjects = subjects.flat_map(|role| bindings.subjects(role));
+            let subjects: BTreeSet<&str> = subjects.collect();
+            subjects.into_iter().map(move |key| {
+                let sounds = roles.clone().map(|role| {
+                    let sounds = role.flat_map(|role| bindings.events(role, key));
+                    sounds.collect()
+                });
+                (def.id, key, sounds)
+            })
+        });
+        turns.collect()
+    })
+}
+
+/// Stock keeps some of these back for a while: the roots of an Overgrowth for a second and a half.
+const LATE_ENOUGH: u32 = 60;
+
+#[test]
+fn an_effect_is_heard_once_as_it_is_put_on_and_once_as_it_goes_away() {
+    let mut wrong = Vec::new();
+    let turns = turns();
+    for (effect, key, [applied, removed]) in turns {
+        let mut stage = Stage::new(&[key]);
+        let (own, foe) = (stage.own, stage.foe);
+        let both: Vec<&str> = applied.iter().chain(removed).copied().collect();
+        let lay = |_: &Stage, view: &mut WorldView| lay(view, foe, *effect, own, key);
+        stage.show(5, |_, _| {});
+        let before = starts(&stage, &both);
+        stage.show(LATE_ENOUGH, lay);
+        let borne = starts(&stage, &both);
+        stage.show(LATE_ENOUGH, |_, _| {});
+        let gone = starts(&stage, &both);
+        let once = |here: usize, there: usize| {
+            [vec![here; applied.len()], vec![there; removed.len()]].concat()
+        };
+        if [&before, &borne, &gone] != [&once(0, 0), &once(1, 0), &once(1, 1)] {
+            wrong.push((*key, both, [before, borne, gone]));
+        }
+    }
+    println!("{} effects", turns.len());
+    expect(
+        (turns.len() > 40, wrong),
+        Expected::contract(
+            "each sound at its own moment and at no other",
+            (true, Vec::new()),
+        ),
+    );
+}
+
+#[test]
+fn an_effect_that_comes_out_of_the_fog_or_goes_into_it_is_not_heard_to_begin_or_to_end() {
+    let [key, effect] = ["slark_pounce", "modifier_slark_pounce_leash"];
+    let sounds = ["Hero_Slark.Pounce.Leash", "Hero_Slark.Pounce.End"];
+    let effect = EffectId::from_key(effect).expect("a stock effect");
+    let mut stage = Stage::new(&[key]);
+    let (own, foe) = (stage.own, stage.foe);
+    let hidden = |_: &Stage, view: &mut WorldView| view.units.retain(|unit| unit.id != foe);
+    let leashed = |_: &Stage, view: &mut WorldView| lay(view, foe, effect, own, key);
+    stage.show(5, hidden);
+    stage.show(5, leashed);
+    stage.show(5, hidden);
+    expect(
+        starts(&stage, &sounds),
+        Expected::contract(
+            "it began and it goes on where nobody here sees it",
+            vec![0; 2],
+        ),
+    );
+    stage.show(5, leashed);
+    stage.show(5, |_, _| {});
+    expect(
+        starts(&stage, &sounds),
+        Expected::contract("it is seen to end", vec![0, 1]),
+    );
 }
 
 /// Some effects have a sound that plays once as they are laid. Where stock drops the second of two
@@ -785,17 +906,18 @@ const DUELS_AT_ONCE: usize = 8;
 /// Longer than the longest of them lasts at the highest level.
 const TO_THE_END: u64 = 1200;
 
-struct Course {
+pub(super) struct Course {
     hero: HeroId,
     holds: Option<&'static str>,
     orders: Vec<(u64, &'static str, Aim)>,
-    loops: Vec<&'static str>,
+    sounds: Vec<&'static str>,
 }
 
-fn courses() -> impl Iterator<Item = Course> {
-    COURSES.trim().lines().map(|line| {
+/// Read each line of a table like [`COURSES`].
+pub(super) fn courses(table: &'static str) -> impl Iterator<Item = Course> {
+    table.trim().lines().map(|line| {
         let parts: Vec<&str> = line.split(": ").collect();
-        let [hero, orders, loops] = parts[..] else {
+        let [hero, orders, sounds] = parts[..] else {
             panic!("{line}")
         };
         let (hero, holds) = match hero.split_once('+') {
@@ -813,6 +935,7 @@ fn courses() -> impl Iterator<Item = Course> {
                 "foe" => Aim::Foe,
                 "own" => Aim::Own,
                 "ground" => Aim::Ground,
+                "there" => Aim::There,
                 _ => panic!("{order}"),
             };
             (at.parse().expect("a tick"), key, aim)
@@ -821,43 +944,59 @@ fn courses() -> impl Iterator<Item = Course> {
             hero: HeroId::from_key(&key).expect("a hero"),
             holds,
             orders: orders.split(", ").map(order).collect(),
-            loops: loops.split(' ').collect(),
+            sounds: sounds.split(' ').collect(),
         }
     })
 }
 
-/// How often each loop of a course was started, and what of it went on at the end.
-fn run(course: &Course) -> (Vec<(&'static str, usize)>, Vec<String>) {
+/// How often each sound of a course was started in so many ticks for the seat numbered `listens`, and
+/// what went on at the end.
+pub(super) fn run(
+    course: &Course,
+    listens: usize,
+    ticks: u64,
+) -> (Vec<(&'static str, usize)>, Vec<String>) {
     let keys = course.orders.iter().map(|(_, key, _)| *key);
     let keys: Vec<&str> = keys.chain(course.holds).collect();
     let mut duel = Duel::new(course.hero, &keys);
-    let ((started, _), endless) = duel.listen(0, TO_THE_END, &course.orders);
+    let ((started, _), endless) = duel.listen(listens, ticks, &course.orders);
     let times = |name: &str| started.iter().filter(|started| *started == name).count();
-    let loops = course.loops.iter().map(|name| (*name, times(name)));
+    let sounds = course.sounds.iter().map(|name| (*name, times(name)));
     println!("{keys:?} is over");
-    (loops.collect(), endless)
+    (sounds.collect(), endless)
 }
 
-#[test]
-fn whatever_lasts_is_heard_once_and_ends_with_what_it_belongs_to() {
-    let courses: Vec<Course> = courses().collect();
+/// Try each of these, some of them at the same time, and collect what `wrong` has to say.
+pub(super) fn try_each<T: Sync, W: Send>(
+    all: &[T],
+    wrong: impl Fn(&T) -> Option<W> + Sync,
+) -> Vec<W> {
     let next = AtomicUsize::new(0);
-    let wrong = Mutex::new(Vec::new());
+    let found = Mutex::new(Vec::new());
     thread::scope(|scope| {
         for _ in 0..DUELS_AT_ONCE {
             scope.spawn(|| {
-                while let Some(course) = courses.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let (times, endless) = run(course);
-                    if times.iter().any(|(_, times)| *times != 1) || !endless.is_empty() {
-                        let mut wrong = wrong.lock().expect("the list");
-                        wrong.push((times, endless));
+                while let Some(one) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    if let Some(wrong) = wrong(one) {
+                        found.lock().expect("the list").push(wrong);
                     }
                 }
             });
         }
     });
+    found.into_inner().expect("the list")
+}
+
+#[test]
+fn whatever_lasts_is_heard_once_and_ends_with_what_it_belongs_to() {
+    let courses: Vec<Course> = courses(COURSES).collect();
+    let wrong = try_each(&courses, |course| {
+        let (times, endless) = run(course, 0, TO_THE_END);
+        let once = times.iter().all(|(_, times)| *times == 1);
+        (!once || !endless.is_empty()).then_some((times, endless))
+    });
     expect(
-        wrong.into_inner().expect("the list"),
+        wrong,
         Expected::contract(
             "each starts once, and nothing goes on at the end",
             Vec::new(),
@@ -880,7 +1019,7 @@ fn no_lasting_sound_of_a_hero_is_left_untried() {
         def.is_some_and(|def| !def.retired)
     };
     let bound = subjects.filter(|key| heroes.contains(key)).filter(live);
-    let tried: BTreeSet<&str> = courses()
+    let tried: BTreeSet<&str> = courses(COURSES)
         .flat_map(|course| course.orders)
         .map(|(_, key, _)| key)
         .chain(staged().map(|[key, ..]| key))

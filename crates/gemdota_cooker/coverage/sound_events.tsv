@@ -1,0 +1,2232 @@
+# Every sound event of heroes, items, creeps, the interface and the ambience that nothing here starts, and why.
+# event, status, reason. The counts may only go down.
+#   needed: code of a spell, an item or an effect that is in the game starts it, at a moment that no edge tells yet.
+#   open: something of the installed game names it, and what starts it is not known.
+#   cosmetic: only a worn item or the chat wheel has it. seasonal: of an event that is over. retired: of what no match has any more.
+#   silent: it has no clip. unnamed: nothing installed names it.
+# max_cosmetic: 601
+# max_needed: 264
+# max_open: 500
+# max_retired: 13
+# max_seasonal: 188
+# max_silent: 16
+# max_unnamed: 637
+0.PreAttack	silent	it has no clip
+10thAnniversary.PartyHat.Cast	seasonal	of the event file game_sounds_greevil
+10thAnniversary.PartyHat.Death	seasonal	of the event file game_sounds_greevil
+731_teaser_sfx	open	code of 731_Teaser_Thinker names it, which has no number
+Ability.Focusfire.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.Ghostship.Cannon.Fire	needed	kunkka_ghostship, its Cannons
+Ability.Ghostship.Cannon.Target	needed	kunkka_ghostship, missile
+Ability.MKG_AssassinateLoad	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PlasmaFieldImpact	needed	razor_plasma_field, its Thinker
+Ability.Powershot.Alt	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PowershotPull.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PowershotPull.Lyralei	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PowershotPull.Mh_bow	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PowershotPull.Mh_bow.layer	unnamed	no library, script or cosmetic names it
+Ability.PowershotPull.Sparrowhawk	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PowershotPull.Stinger	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PreLightStrikeArray.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.PreLightStrikeArray.ti7_layer	unnamed	no library, script or cosmetic names it
+Ability.SandKing_Epicenter	open	the client names it
+Ability.StarfallImpact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Ability.XMark.Target_Movement	open	the client names it
+Ability.static.end	open	the client names it
+Ability.static.loop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Aegis.Timer	open	the server names it outside of spells and items
+Ambient.TreeFall	unnamed	no library, script or cosmetic names it
+Ambient.hwn_coffin_burst_a	unnamed	no library, script or cosmetic names it
+Ambient.hwn_coffin_burst_b	unnamed	no library, script or cosmetic names it
+Ambient.hwn_coffin_knocks	unnamed	no library, script or cosmetic names it
+Ambient.hwn_coffin_skeleton	unnamed	no library, script or cosmetic names it
+Ambient.hwn_coffin_slow_a	unnamed	no library, script or cosmetic names it
+Ambient.hwn_coffin_slow_b	unnamed	no library, script or cosmetic names it
+BARNDOORS_CLOSE	unnamed	no library, script or cosmetic names it
+BARNDOORS_OPEN	unnamed	no library, script or cosmetic names it
+BUTTON_CLICK_MAJOR	unnamed	no library, script or cosmetic names it
+BUTTON_CLICK_MINOR	unnamed	no library, script or cosmetic names it
+BUTTON_MOUSE_OVER	unnamed	no library, script or cosmetic names it
+BaseEntity.ExitWater	open	the server names it outside of spells and items
+Block_Tower.Player	unnamed	no library, script or cosmetic names it
+Boar.Death	unnamed	no library, script or cosmetic names it
+Boar.Footsteps	unnamed	no library, script or cosmetic names it
+Boar.PackJingle	unnamed	no library, script or cosmetic names it
+Boar.Snort	unnamed	no library, script or cosmetic names it
+Boar.Spawn	unnamed	no library, script or cosmetic names it
+Bottle.Cork	open	code of EmptyBottle names it, which has no number
+Bow.Attack	silent	it has no clip
+Brewmaster_Void.Pulse	open	code of Brewmaster_AstralPulse names it, which has no number
+Building_DireTower.Destruction.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Building_Generic.PartialDestruction	open	panorama/scripts/custom_game/post_game_nemestice_tower_replay.vjs_c names it
+Building_RadiantTower.Destruction.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Building_Tombstone.Destruction	open	the server names it outside of spells and items
+Building_Tower.Aggro	open	the client names it
+Building_Tower.Destruction.TI10_Layer	unnamed	no library, script or cosmetic names it
+BuybackProtection.Off	unnamed	no library, script or cosmetic names it
+BuybackProtection.On	unnamed	no library, script or cosmetic names it
+Cavern.Morning	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Cavern.Night	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Charming_Consumable.Cast	open	code of ShootFirework names it, which has no number
+Chat.LeaverMessage	open	the client names it
+Chat.Wheel.Received	open	the client names it
+CongaLine.Follower	seasonal	of the event file game_sounds_greevil
+CongaLine.Join	seasonal	of the event file game_sounds_greevil
+Courier.Acknowledge	unnamed	no library, script or cosmetic names it
+Courier.Spawn	unnamed	no library, script or cosmetic names it
+DOTA_Item.Arcane_Blink.NailedIt	needed	item_arcane_blink, cast
+DOTA_Item.BladeMail.Damage	open	code of Hoodwink_Caltrops_Debuff names it, which has no number
+DOTA_Item.BladeMail.Deactivate	unnamed	no library, script or cosmetic names it
+DOTA_Item.BlinkDagger.NailedIt	needed	item_blink, its BlinkDagger
+DOTA_Item.Buckler.Activate	unnamed	no library, script or cosmetic names it
+DOTA_Item.Butterfly	needed	item_butterfly, cast
+DOTA_Item.DiffusalBlade.Kill	unnamed	no library, script or cosmetic names it
+DOTA_Item.ExMachina.Cast	open	code of Dazzle_Good_Juju names it, which has no number
+DOTA_Item.InfusedRaindrop	open	the server names it outside of spells and items
+DOTA_Item.IronTalon.Activate	open	code of Iron_Talon names it, which has no number
+DOTA_Item.LinkensSphere.Activate	needed	modifier_roshan_spell_block, death
+DOTA_Item.MKB.Minibash	unnamed	no library, script or cosmetic names it
+DOTA_Item.MagicLamp.Cast	open	the server names it outside of spells and items
+DOTA_Item.Maim	open	code of DarkCarnival_MorphlingAutomaton_TrollWarlordFervor names it, and other code of the server
+DOTA_Item.Manta.End	unnamed	no library, script or cosmetic names it
+DOTA_Item.MedallionOfCourage.Activate	open	code of Medallion_Of_Courage names it, which has no number
+DOTA_Item.MedallionOfCourage.Enemy	open	the client names it
+DOTA_Item.MeteorHammer.Damage	needed	item_meteor_hammer, its Burn
+DOTA_Item.MeteorHammer.Impact	needed	item_fallen_sky, its Land; item_meteor_hammer, its Land
+DOTA_Item.Nullifier.Slow	open	the server names it outside of spells and items
+DOTA_Item.Overwhelming_Blink.NailedIt	open	the server names it outside of spells and items
+DOTA_Item.PhoenixAsh.Cast	open	the server names it outside of spells and items
+DOTA_Item.RepairKit.Target	open	code of Repair_kit names it, which has no number
+DOTA_Item.SilverEdge.Target	open	code of Angels_Demise names it, which has no number
+DOTA_Item.SmokeOfDeceit.End	needed	modifier_smoke_of_deceit, gone
+DOTA_Item.SmokeOfDeceit.Secondary	open	the server names it outside of spells and items
+DOTA_Item.Swift_Blink.NailedIt	open	the server names it outside of spells and items
+DOTA_Item.TranquilBoots.Activate	unnamed	no library, script or cosmetic names it
+Damage.Building	open	the server names it outside of spells and items
+Damage.Building.Protected	open	the server names it outside of spells and items
+Damage_Melee.Hero	unnamed	no library, script or cosmetic names it
+Dire.ancient.Destruction	unnamed	no library, script or cosmetic names it
+DireTideGameStart.DireSide	unnamed	no library, script or cosmetic names it
+DireTideGameStart.RadiantSide	unnamed	no library, script or cosmetic names it
+DisableResistance.EarlyDebuffEnd	open	the server names it outside of spells and items
+DiscoBall.Spawn	seasonal	of the event file game_sounds_greevil
+DiscoParty.Track1	seasonal	of the event file game_sounds_greevil
+DiscoParty.Track2	seasonal	of the event file game_sounds_greevil
+DiscoParty.Track3	seasonal	of the event file game_sounds_greevil
+DiscoParty.Track4	seasonal	of the event file game_sounds_greevil
+DiscoParty.Track5	seasonal	of the event file game_sounds_greevil
+Dota.UpdateVOClamped	unnamed	no library, script or cosmetic names it
+Dota.UpdateVOClampedPanning	unnamed	no library, script or cosmetic names it
+Dota.UpdateVODefault	unnamed	no library, script or cosmetic names it
+Dota.UpdateVOSpatialStereo	unnamed	no library, script or cosmetic names it
+DotaSOS.TestBeep	unnamed	no library, script or cosmetic names it
+Draft.10Seconds	unnamed	no library, script or cosmetic names it
+Draft.5Seconds	unnamed	no library, script or cosmetic names it
+Draft.Countdown	open	the client names it
+Draft.PickMade	unnamed	no library, script or cosmetic names it
+Draft.YourPick	unnamed	no library, script or cosmetic names it
+Evade_Melee.Player	open	the server names it outside of spells and items
+Evade_Projectile.Player	open	the server names it outside of spells and items
+Evade_Tower.Player	open	the server names it outside of spells and items
+FINDMATCH_FOUND	unnamed	no library, script or cosmetic names it
+FINDMATCH_JOIN	open	the client names it
+FINDMATCH_QUIT	unnamed	no library, script or cosmetic names it
+FINDMATCH_SEARCH	unnamed	no library, script or cosmetic names it
+Frostivus.Item.Campfire.Cast	seasonal	of the event file game_sounds_greevil
+Frostivus.Item.Coal.Cast	seasonal	of the event file game_sounds_greevil
+Frostivus.Item.Coal.Target	seasonal	of the event file game_sounds_greevil
+Frostivus.Item.Snowball.Cast	seasonal	of the event file game_sounds_greevil
+Frostivus.Item.Snowball.Target	seasonal	of the event file game_sounds_greevil
+Frostivus.PointScored.Enemy	seasonal	of the event file game_sounds_greevil
+Frostivus.PointScored.Team	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Fireworks.Cast	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Fireworks.Delay1	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Fireworks.Delay2	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Fireworks.Explode	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Fireworks.ExplodeLevel2	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Fireworks.ExplodeLevel3	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Snowball.Cast	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Snowball.Target	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Snowman.Destroyed	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Snowman.Spawn	seasonal	of the event file game_sounds_greevil
+FrostivusConsumable.Tree.Target	seasonal	of the event file game_sounds_greevil
+FrostivusGameStart.DireSide	seasonal	of the event file game_sounds_greevil
+FrostivusGameStart.RadiantSide	seasonal	of the event file game_sounds_greevil
+Game.HappyBirthday	unnamed	no library, script or cosmetic names it
+Game_End_Scoreboard_Appear	unnamed	no library, script or cosmetic names it
+General.Acknowledge	unnamed	no library, script or cosmetic names it
+General.Attack	silent	it has no clip
+General.ButtonClick	open	the client names it
+General.ButtonClickRelease	open	the client names it
+General.Buttonrollover	unnamed	no library, script or cosmetic names it
+General.CantAttack	open	the client names it
+General.CantAttackBuildings	open	the client names it
+General.CantMove	open	the client names it
+General.CastFail_AbilityDisabledByRoot	open	the client names it
+General.CastFail_AbilityIsHidden	open	the client names it
+General.CastFail_BadSourceLocation	open	the client names it
+General.CastFail_Custom	open	the client names it
+General.CastFail_InvalidTarget_Ancient	open	the client names it
+General.CastFail_InvalidTarget_Building	open	the client names it
+General.CastFail_InvalidTarget_Courier	open	the client names it
+General.CastFail_InvalidTarget_Creep	open	the client names it
+General.CastFail_InvalidTarget_Enemy	open	the client names it
+General.CastFail_InvalidTarget_Hero	open	the client names it
+General.CastFail_InvalidTarget_Item	open	the client names it
+General.CastFail_InvalidTarget_MagicImmune	needed	courier_transfer_items, its TransferItems
+General.CastFail_InvalidTarget_Mechanical	open	the client names it
+General.CastFail_InvalidTarget_Other	open	the client names it
+General.CastFail_InvalidTarget_OwnIllusion	unnamed	no library, script or cosmetic names it
+General.CastFail_InvalidTarget_Rune	open	the client names it
+General.CastFail_InvalidTarget_Self	unnamed	no library, script or cosmetic names it
+General.CastFail_InvalidTarget_Summoned	open	the client names it
+General.CastFail_InvalidTarget_Teammate	open	the client names it
+General.CastFail_NeedTargetTree	open	the client names it
+General.CastFail_NoTarget	open	the client names it
+General.Chicken	unnamed	no library, script or cosmetic names it
+General.CoinsBig	open	the server names it outside of spells and items
+General.CommandRestricted	open	the client names it
+General.CourierGivesItem	open	the server names it outside of spells and items
+General.Disarmed	open	the client names it
+General.FemaleLevelUp	unnamed	no library, script or cosmetic names it
+General.Fish_flap	unnamed	no library, script or cosmetic names it
+General.Frog	unnamed	no library, script or cosmetic names it
+General.GameStart	silent	it has no clip
+General.Illusion.Create	open	the client names it
+General.InvalidTarget_AttackImmune	open	the client names it
+General.InvalidTarget_CantBeDenied	open	the client names it
+General.InvalidTarget_CantDenyHealthTooHigh	open	the client names it
+General.InvalidTarget_CantPickUpItems	open	the client names it
+General.InvalidTarget_CantPickUpRunes	open	the client names it
+General.InvalidTarget_HeroCantBeDenied	open	the client names it
+General.InvalidTarget_Invulnerable	open	the client names it
+General.InvalidTarget_Shop	open	the client names it
+General.Item_CantDisassemble_StashOutOfRange	open	the client names it
+General.Item_CantDrop	open	the client names it
+General.Item_CantGive_Enemy	open	the client names it
+General.Item_CantMove_Slot	unnamed	no library, script or cosmetic names it
+General.Item_CantMove_Stash	open	the client names it
+General.Item_CantPickUp	open	the client names it
+General.Item_CantPickUpMultiple	open	the client names it
+General.Item_CantSell	open	the client names it
+General.Item_CantSell_Dead	open	the client names it
+General.Item_CantSell_NoShop	open	the client names it
+General.LevelUp.Bonus	open	the server names it outside of spells and items
+General.MaleLevelUp	unnamed	no library, script or cosmetic names it
+General.MorphIn	open	the client names it
+General.MorphOut	open	the client names it
+General.PingHeart	unnamed	no library, script or cosmetic names it
+General.PingHeroMissing	open	the client names it
+General.PingHeroReturned	open	the client names it
+General.PingRune	open	the client names it
+General.PingWaypoint	unnamed	no library, script or cosmetic names it
+General.RunePickUp	unnamed	no library, script or cosmetic names it
+General.Sheep	unnamed	no library, script or cosmetic names it
+General.SideShopNotInRange	open	the client names it
+General.Write	open	the client names it
+Gift_Received_Stinger	unnamed	no library, script or cosmetic names it
+Gift_Unwrap_Stinger	unnamed	no library, script or cosmetic names it
+GolemTower.Dire.Attack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+GolemTower.Dire.ProjectileImpact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+GolemTower.Layer	unnamed	no library, script or cosmetic names it
+GolemTower.Radiant.Attack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+GolemTower.Radiant.ProjectileImpact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Greevil.AttackHookExtend	seasonal	of the event file game_sounds_greevil
+Greevil.AttackHookImpact	seasonal	of the event file game_sounds_greevil
+Greevil.AttackHookRetract	seasonal	of the event file game_sounds_greevil
+Greevil.AttackHookRetractStop	seasonal	of the event file game_sounds_greevil
+Greevil.Black_Hole	seasonal	of the event file game_sounds_greevil
+Greevil.Black_Hole.Stop	seasonal	of the event file game_sounds_greevil
+Greevil.BladeFury.Impact	seasonal	of the event file game_sounds_greevil
+Greevil.BladeFuryStart	seasonal	of the event file game_sounds_greevil
+Greevil.BladeFuryStop	seasonal	of the event file game_sounds_greevil
+Greevil.Bloodlust.Cast	seasonal	of the event file game_sounds_greevil
+Greevil.Bloodlust.Target	seasonal	of the event file game_sounds_greevil
+Greevil.Bloodlust.Target.FP	seasonal	of the event file game_sounds_greevil
+Greevil.ColdSnap	seasonal	of the event file game_sounds_greevil
+Greevil.ColdSnap.Cast	seasonal	of the event file game_sounds_greevil
+Greevil.ColdSnap.Freeze	seasonal	of the event file game_sounds_greevil
+Greevil.Decrepify	seasonal	of the event file game_sounds_greevil
+Greevil.Diabolic_Edict	seasonal	of the event file game_sounds_greevil
+Greevil.Diabolic_Edict_lp	seasonal	of the event file game_sounds_greevil
+Greevil.Earthshock	seasonal	of the event file game_sounds_greevil
+Greevil.EchoSlam	seasonal	of the event file game_sounds_greevil
+Greevil.EchoSlamEcho	seasonal	of the event file game_sounds_greevil
+Greevil.EchoSlamSmall	seasonal	of the event file game_sounds_greevil
+Greevil.FatalBonds	seasonal	of the event file game_sounds_greevil
+Greevil.FatalBondsDamage	seasonal	of the event file game_sounds_greevil
+Greevil.FleshGolem.Aura	seasonal	of the event file game_sounds_greevil
+Greevil.FleshGolem.Cast	seasonal	of the event file game_sounds_greevil
+Greevil.FleshGolem.End	seasonal	of the event file game_sounds_greevil
+Greevil.IceWall.Cast	seasonal	of the event file game_sounds_greevil
+Greevil.IceWall.Slow	seasonal	of the event file game_sounds_greevil
+Greevil.LagunaBlade	seasonal	of the event file game_sounds_greevil
+Greevil.LagunaBladeImpact	seasonal	of the event file game_sounds_greevil
+Greevil.LeechSeed.Cast	seasonal	of the event file game_sounds_greevil
+Greevil.LeechSeed.Target	seasonal	of the event file game_sounds_greevil
+Greevil.LeechSeed.Tick	seasonal	of the event file game_sounds_greevil
+Greevil.MagicMissile	seasonal	of the event file game_sounds_greevil
+Greevil.MagicMissileImpact	seasonal	of the event file game_sounds_greevil
+Greevil.Maledict_Cast	seasonal	of the event file game_sounds_greevil
+Greevil.Maledict_CastFail	seasonal	of the event file game_sounds_greevil
+Greevil.Maledict_Loop	seasonal	of the event file game_sounds_greevil
+Greevil.Maledict_Tick	seasonal	of the event file game_sounds_greevil
+Greevil.NaturesAttendantsCast	seasonal	of the event file game_sounds_greevil
+Greevil.PoisonNova	seasonal	of the event file game_sounds_greevil
+Greevil.PoisonNovaImpact	seasonal	of the event file game_sounds_greevil
+Greevil.Purification	seasonal	of the event file game_sounds_greevil
+Greevil.Rot	seasonal	of the event file game_sounds_greevil
+Greevil.ShadowStrike	seasonal	of the event file game_sounds_greevil
+Greevil.Shadow_Wave	seasonal	of the event file game_sounds_greevil
+Greevil.Strike.End	seasonal	of the event file game_sounds_greevil
+Greevil.Strike.Start	seasonal	of the event file game_sounds_greevil
+Greevil.Toggle	seasonal	of the event file game_sounds_greevil
+Greevil.Transformed	seasonal	of the event file game_sounds_greevil
+HUD.DebuffAlert	unnamed	no library, script or cosmetic names it
+Hero.Pudge.Arcana.Streak	open	the server names it outside of spells and items
+HeroPicker.Selected	unnamed	no library, script or cosmetic names it
+Hero_Abaddon.AphoticShield.Target	open	the server names it outside of spells and items
+Hero_Abaddon.Curse.Proc	needed	abaddon_frostmourne, its Frostmourne
+Hero_AbyssalUnderlord.DarkRift.Aftershock	open	the server names it outside of spells and items
+Hero_AbyssalUnderlord.DarkRift.Cancel	open	code of AbyssalUnderlord_Cancel_DarkRift names it, which has no number
+Hero_AbyssalUnderlord.DarkRift.Complete	open	the server names it outside of spells and items
+Hero_AbyssalUnderlord.DarkRift.Target	open	code of AbyssalUnderlord_DarkRift names it, which has no number
+Hero_AbyssalUnderlord.Firestorm	needed	abyssal_underlord_firestorm, its Thinker
+Hero_AbyssalUnderlord.Firestorm.Target	open	the server names it outside of spells and items
+Hero_AbyssalUnderlord.Pit.Target	open	the server names it outside of spells and items
+Hero_AbyssalUnderlord.Pit.TargetHero	needed	abyssal_underlord_pit_of_malice, its Ensnare
+Hero_AbyssalUnderlord.PitOfMalice.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_AbyssalUnderlord.PitOfMalice.TI8_layer	unnamed	no library, script or cosmetic names it
+Hero_Alchemist.ChemicalRage	open	the server names it outside of spells and items
+Hero_Alchemist.ChemicalRage.Attack	unnamed	no library, script or cosmetic names it
+Hero_Alchemist.ChemicalRage.PreAttack	unnamed	no library, script or cosmetic names it
+Hero_Alchemist.Scepter.Cast	open	the server names it outside of spells and items
+Hero_Ancient_Apparition.ChillingTouch.Cast	needed	ancient_apparition_chilling_touch, its ChillingTouch2
+Hero_Ancient_Apparition.ChillingTouch2.Target	needed	ancient_apparition_chilling_touch, its ChillingTouch2
+Hero_Ancient_Apparition.ColdFeetFreeze	needed	ancient_apparition_cold_feet, its ColdFeet
+Hero_Ancient_Apparition.IceBlastRelease.Cast.Self	needed	ancient_apparition_ice_blast_release, cast
+Hero_Ancient_Apparition.IceBlastRelease.Tick	open	the server names it outside of spells and items
+Hero_Ancient_Apparition.IceVortex.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Antimage.Attack.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Antimage.Blink_in.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Antimage.Counterspell.Absorb	open	the server names it outside of spells and items
+Hero_Antimage.Counterspell.Target	open	the server names it outside of spells and items
+Hero_Antimage.Footsteps.Persona	unnamed	no library, script or cosmetic names it
+Hero_Antimage.ManaBreak.Empowered	open	the server names it outside of spells and items
+Hero_Antimage.ManaBreak.LowMana	open	the server names it outside of spells and items
+Hero_Antimage.ManaVoidCast.Persona	unnamed	no library, script or cosmetic names it
+Hero_Antimage.PreAttack.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ArcWarden.RuneForge.Cast	open	code of ArcWarden_Scepter names it, which has no number
+Hero_ArcWarden.TempestDouble.FP	open	the server names it outside of spells and items
+Hero_Axe.Attack.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Axe.Attack.Automaton.Layer	unnamed	no library, script or cosmetic names it
+Hero_Axe.Attack.Jungle	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Axe.Automaton.Cull.Layer	unnamed	no library, script or cosmetic names it
+Hero_Axe.Automaton.Foley	unnamed	no library, script or cosmetic names it
+Hero_Axe.Automaton.Footsteps	unnamed	no library, script or cosmetic names it
+Hero_Axe.Automaton.Footsteps.Layer	unnamed	no library, script or cosmetic names it
+Hero_Axe.BerserkersCall.Item.Shoutmask	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Axe.CounterHelix_Blood_Chaser	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Axe.Culling_Blade_Success.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Axe.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Axe.JungleWeapon.Dunk	needed	axe_culling_blade, its JungleWeaponGesture
+Hero_Axe.PreAttack.Jungle	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Beastmaster.DrumsOfSlom.Strike	open	code of Beastmaster_DrumsOfSlom names it, which has no number
+Hero_Beastmaster.InnerBeast.Berserk	needed	beastmaster_inner_beast, cast
+Hero_Beastmaster.Primal_Roar.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Beastmaster.Primal_Roar.ti7_layer	unnamed	no library, script or cosmetic names it
+Hero_Beastmaster.Wild_Axes_Damage	open	the server names it outside of spells and items
+Hero_Bex.CosmicHorrors.Impact	open	the server names it outside of spells and items
+Hero_Bex.CosmicHorrors.Spawn	open	the server names it outside of spells and items
+Hero_Bex.CosmicHorrors.SpawnOnDamage	silent	it has no clip
+Hero_Bex.CosmicHorrors.Split	open	the server names it outside of spells and items
+Hero_Bex.EldritchGrasp.Pull	open	the server names it outside of spells and items
+Hero_Bex.EldritchGrasp.PullImpact	needed	modifier_bex_eldritch_grasp_pull, other code
+Hero_Bex.EldritchGrasp.Release	needed	modifier_bex_eldritch_grasp, each beat
+Hero_Bex.HowlingMass.Damage	needed	modifier_bex_howling_mass, each beat
+Hero_Bex.HowlingMass.End	open	the server names it outside of spells and items
+Hero_Bex.HowlingMass.Tentacle.Launch	needed	modifier_bex_howling_mass, each beat
+Hero_Bex.Madness.Attack	open	the server names it outside of spells and items
+Hero_Bex.Madness.Target	open	the server names it outside of spells and items
+Hero_Bex.Madness.Trigger	needed	modifier_bex_madness_debuff, gone
+Hero_Bex.Madness.Trigger.FP	open	code of DarkCarnival_MorphlingAutomaton_MadnessDebuff names it, and other code of the server
+Hero_Bex.Shriek.Impact	needed	bex_shriek, missile; modifier_bex_shriek_radial, each beat
+Hero_Bex.Tendril.Spawn	needed	bex_tendril, missile
+Hero_Bloodseeker.Thirst.Cast	needed	bloodseeker_thirst, cast
+Hero_Boodseeker.Bloodmist	open	code of Bloodseeker_BloodMist names it, which has no number
+Hero_BrewMaster.CinderBrew.Ignite	open	the server names it outside of spells and items
+Hero_BrewMaster.CinderBrew.SelfAttack	unnamed	no library, script or cosmetic names it
+Hero_Brewmaster.Barrel.Explode	needed	brewmaster_cinder_brew, missile
+Hero_Brewmaster.CinderBrew.Target.Creep	needed	brewmaster_cinder_brew, missile
+Hero_Brewmaster.Foley	unnamed	no library, script or cosmetic names it
+Hero_Brewmaster.LiquidCourage	needed	brewmaster_liquid_courage, missile
+Hero_Brewmaster.LiquidCourage.Cast	needed	brewmaster_liquid_courage, cast
+Hero_Brewmaster.LiquidCourage.Self	needed	brewmaster_liquid_courage, cast
+Hero_Brewmaster.PrimalSplit.Return	needed	brewmaster_primal_split, its PrimalSplit
+Hero_Brewmaster.ThunderClap.Target	needed	brewmaster_thunder_clap, cast
+Hero_Bristleback.Automaton.Footsteps	unnamed	no library, script or cosmetic names it
+Hero_Bristleback.Automaton.Footsteps.Layer	unnamed	no library, script or cosmetic names it
+Hero_Bristleback.Bristleback	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Bristleback.Goo.Cast.Layer	unnamed	no library, script or cosmetic names it
+Hero_Bristleback.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Bristleback.PistonProngs.Bristleback	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Bristleback.PistonProngs.IdleLoop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Bristleback.PistonProngs.QuillSpray.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Bristleback.SnotRocket.Cast	needed	bristleback_bristleback, its Bristleback
+Hero_Bristleback.ViscousGoo.Cast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Broodmother.SilkenBola.Cast	open	code of Broodmother_Silken_Bola names it, which has no number
+Hero_Broodmother.SilkenBola.Target	open	code of Broodmother_Silken_Bola names it, which has no number
+Hero_Broodmother.SpawnSpiderlings	needed	broodmother_spawn_spiderlings, its SpawnSpiderlingsShard; modifier_broodmother_spawn_spiderite_debuff, gone
+Hero_Broodmother.StickySnare	needed	broodmother_sticky_snare, its StickySnare
+Hero_Broodmother.StickySnare.Cast	needed	broodmother_sticky_snare, its StickySnare
+Hero_Broodmother.StickySnare.Damage	needed	modifier_broodmother_sticky_snare_root, each beat
+Hero_Broodmother.WebLoop	open	the server names it outside of spells and items
+Hero_Centaur.DoubleEdge.Precast.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Centaur.DoubleEdge.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Centaur.DoubleEdge.TI9_layer	unnamed	no library, script or cosmetic names it
+Hero_Centaur.Foley	unnamed	no library, script or cosmetic names it
+Hero_Centaur.Retaliate.Cast	needed	centaur_return, cast
+Hero_Centaur.Stampede.Stun	open	the server names it outside of spells and items
+Hero_ChaosKnight.Armageddon.Cast	open	the server names it outside of spells and items
+Hero_ChaosKnight.Foley	unnamed	no library, script or cosmetic names it
+Hero_ChaosKnight.RealityRift.Cast.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ChaosKnight.RealityRift.ti7_layer	unnamed	no library, script or cosmetic names it
+Hero_Chen.DivineFavor.Target	open	code of Chen_TestOfFaith names it, which has no number
+Hero_Chen.HandOfGod.Channel	open	the server names it outside of spells and items
+Hero_Chen.HandOfGod.Channel.End	needed	chen_hand_of_god, end of channel
+Hero_Chen.HandOfGodHealCreep	needed	chen_hand_of_god, cast
+Hero_Chen.SummonConvert	unnamed	no library, script or cosmetic names it
+Hero_Chen.TeleportIn	needed	chen_divine_favor, its Teleport
+Hero_Chen.TeleportLoop	open	the client names it
+Hero_Chen.TeleportOut	needed	chen_divine_favor, its Teleport
+Hero_Clinkz.SearingArrows	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Clinkz.SearingArrows.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Clinkz.SearingArrows.Impact.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Clinkz.SearingArrows.Impact.Layer	unnamed	no library, script or cosmetic names it
+Hero_Clinkz.SearingArrows.Layer	unnamed	no library, script or cosmetic names it
+Hero_Clinkz.Skeleton_Archer.Spawn	needed	clinkz_burning_army, its Thinker; modifier_clinkz_wind_walk, gone
+Hero_Clinkz.TarBomb.Cast	open	code of Clinkz_Tar_Bomb names it, which has no number
+Hero_Clinkz.TarBomb.Target	open	code of Clinkz_Tar_Bomb names it, which has no number
+Hero_Crystal.ChoirOfIcewrack	unnamed	no library, script or cosmetic names it
+Hero_Crystal.CrystalNova.Yulsaria	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Crystal.FreezingField.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_CrystalMaiden.Movement	unnamed	no library, script or cosmetic names it
+Hero_Crystal_Persona.Footsteps	unnamed	no library, script or cosmetic names it
+Hero_Crystal_Persona.Ult_Howl	unnamed	no library, script or cosmetic names it
+Hero_DarkWillow.Bramble.Destroy	needed	dark_willow_bramble_maze, its Thinker
+Hero_DarkWillow.Bramble.Spawn	needed	dawnbreaker_solar_guardian, its Thinker
+Hero_DarkWillow.BrambleLoop	needed	dawnbreaker_solar_guardian, its Thinker
+Hero_DarkWillow.Fear.FP	needed	dark_willow_terrorize, its Thinker
+Hero_DarkWillow.Fear.Target	needed	dark_willow_terrorize, its Thinker
+Hero_DarkWillow.Fear.Wisp	needed	dark_willow_terrorize, its Thinker
+Hero_DarkWillow.Ley.Count	needed	modifier_dark_willow_cursed_crown, each beat
+Hero_DarkWillow.Ley.Stun	needed	modifier_dark_willow_cursed_crown, each beat
+Hero_Dark_Seer.Death	silent	it has no clip
+Hero_Dark_Seer.Ion_Shield_Start.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Dark_Seer.Ion_Shield_end	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Dark_Seer.Ion_Shield_end.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Dark_Seer.Ion_Shield_lp	open	the client names it
+Hero_Dark_Seer.NormalPunch.Lv1	needed	dark_seer_normal_punch, its Collision
+Hero_Dark_Seer.NormalPunch.Lv2	open	the server names it outside of spells and items
+Hero_Dark_Seer.NormalPunch.Lv3	open	the server names it outside of spells and items
+Hero_Dark_Seer.Wall_of_Replica_lp	open	the client names it
+Hero_Dawnbreaker.Blaze	needed	dawnbreaker_luminosity, its Buff
+Hero_Dawnbreaker.Celestial_Hammer.Burn	needed	modifier_dawnbreaker_converge, put on
+Hero_Dawnbreaker.Celestial_Hammer.Damage	needed	dawnbreaker_celestial_hammer, missile
+Hero_Dawnbreaker.Celestial_Hammer.Impact	open	code of Item_DarkCarnival_Relic_PulsarExplosion_Hammer names it, and other code of the server
+Hero_Dawnbreaker.Celestial_Hammer.Trail	needed	dawnbreaker_celestial_hammer, missile
+Hero_Dawnbreaker.Fire_Wreath.Smash	open	code of DarkCarnival_MorphlingAutomaton_Starbreaker names it, and other code of the server
+Hero_Dawnbreaker.Solar_Guardian.Damage	open	the server names it outside of spells and items
+Hero_Dawnbreaker.Solar_Guardian.Interrupt	open	the server names it outside of spells and items
+Hero_Dawnbreaker.Solar_Guardian.Stun	open	the server names it outside of spells and items
+Hero_Dazzle.BadJuJu.Cast	open	code of Dazzle_Bad_Juju names it, which has no number
+Hero_DeathProphet.CarrionSwarm.Damage	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DeathProphet.CarrionSwarm.Damage.Mortis	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DeathProphet.CarrionSwarm.Mortis	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DeathProphet.Exorcism	open	the client names it
+Hero_Disruptor.Glimpse.End	needed	disruptor_glimpse, its Thinker
+Hero_Disruptor.KineticField.End	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Disruptor.KineticField.Pinfold	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Disruptor.StaticStorm.End	needed	disruptor_static_storm, its StaticStormThinker
+Hero_DoomBringer.Doom.Creep	needed	modifier_doom_bringer_doom, gone; modifier_doom_bringer_doom, put on
+Hero_DoomBringer.InfernalBlade.PreAttack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DoomBringer.InfernalBlade.PreAttack.2021	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DoomBringer.InfernalBlade.PreShred	unnamed	no library, script or cosmetic names it
+Hero_DoomBringer.InfernalBlade.ShredLayer	unnamed	no library, script or cosmetic names it
+Hero_DoomBringer.InfernalBlade.Target.2021	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DoomBringer.LvlDeath	unnamed	no library, script or cosmetic names it
+Hero_DragonKnight.DragonTail.Cast.Kindred	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DragonKnight.DragonTail.DragonFormCast	needed	dragon_knight_dragon_tail, cast
+Hero_DragonKnight.ElderDragonShoot1.Attack	open	the server names it outside of spells and items
+Hero_DragonKnight.ElderDragonShoot2.Attack	open	the server names it outside of spells and items
+Hero_DragonKnight.ElderDragonShoot3.Attack	open	the server names it outside of spells and items
+Hero_DragonKnight.Wings	unnamed	no library, script or cosmetic names it
+Hero_Drow.Glacier.End	needed	drow_ranger_glacier, its Aura
+Hero_DrowRanger.ArcanaProgressHudDeath	open	the client names it
+Hero_DrowRanger.ArcanaProgressHudKill	open	the client names it
+Hero_DrowRanger.ArcanaProgressHudSlash	open	panorama/styles/hud/dota_hud_drow_ranger_arcana.vcss_c names it
+Hero_DrowRanger.Attack.ArcLayer	unnamed	no library, script or cosmetic names it
+Hero_DrowRanger.Attack.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_DrowRanger.Marksmanship.Target	unnamed	no library, script or cosmetic names it
+Hero_DrowRanger.Multishot.Attack	open	the server names it outside of spells and items
+Hero_DrowRanger.Multishot.FrostArrows	unnamed	no library, script or cosmetic names it
+Hero_DrowRanger.ProjectileImpact.Crit.Arcana	open	code of DrowRanger_Arcana names it, which has no number
+Hero_DrowRanger.Reload	unnamed	no library, script or cosmetic names it
+Hero_DrowRanger.Reload.Loadout	unnamed	no library, script or cosmetic names it
+Hero_EarthShaker.Arcana.EchoLayer	unnamed	no library, script or cosmetic names it
+Hero_EarthShaker.Arcana.run_alt1	unnamed	no library, script or cosmetic names it
+Hero_EarthShaker.Arcana.run_alt2	unnamed	no library, script or cosmetic names it
+Hero_EarthShaker.BlinkLayer	unnamed	no library, script or cosmetic names it
+Hero_EarthShaker.EchoSlam.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.EchoSlam.Single	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.EchoSlam.Single.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.EchoSlamEcho	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.EchoSlamEcho.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.EchoSlamSmall	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.EchoSlamSmall.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.FissureDestroy	needed	earthshaker_fissure, its Thinker
+Hero_EarthShaker.Gravelmaw	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.Gravelmaw.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.Totem.Attack.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.Totem.Attack.Immortal.Layer	unnamed	no library, script or cosmetic names it
+Hero_EarthShaker.Totem.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthShaker.Totem.TI6.Layer	needed	modifier_earthshaker_enchant_totem, gone; modifier_earthshaker_enchant_totem, put on again
+Hero_EarthSpirit.BoulderSmash.Cast	unnamed	no library, script or cosmetic names it
+Hero_EarthSpirit.BoulderSmash.Silence	unnamed	no library, script or cosmetic names it
+Hero_EarthSpirit.GeomagneticGrip.Damage	needed	earth_spirit_geomagnetic_grip, its GeomagneticGrip
+Hero_EarthSpirit.GeomagneticGrip.Stun	open	the server names it outside of spells and items
+Hero_EarthSpirit.Magnetize.Debris	open	the server names it outside of spells and items
+Hero_EarthSpirit.Magnetize.StoneBolt	needed	modifier_earth_spirit_magnetize, each beat
+Hero_EarthSpirit.Magnetize.Target.Tick	needed	modifier_earth_spirit_magnetize, each beat
+Hero_EarthSpirit.RollingBoulder.Damage	open	the server names it outside of spells and items
+Hero_EarthSpirit.RollingBoulder.Destroy	needed	earth_spirit_rolling_boulder, other code; modifier_earth_spirit_rolling_boulder_caster, death
+Hero_EarthSpirit.RollingBoulder.Stone	needed	earth_spirit_rolling_boulder, missile
+Hero_EarthSpirit.RollingBoulder.StoneBell	unnamed	no library, script or cosmetic names it
+Hero_EarthSpirit.RollingBoulder.Target	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EarthSpirit.RollingBoulder.Target.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Earthsaker.EchoProjectile.Target	silent	it has no clip
+Hero_Earthsaker.EchoProjectile.Target.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Earthshaker.Arcana.ComboCounter	open	the client names it
+Hero_Earthshaker.Arcana.ComboDamageSummary	open	the client names it
+Hero_Earthshaker.Arcana.ComboDamageTick	open	the client names it
+Hero_Earthshaker.Arcana.GlobalLayer1	needed	earthshaker_echo_slam, cast
+Hero_Earthshaker.Arcana.GlobalLayer2	needed	earthshaker_echo_slam, cast
+Hero_Earthshaker.BlinkDagger.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Earthshaker.EchoSlam.ArcanaLayer	unnamed	no library, script or cosmetic names it
+Hero_ElderTitan.AncestralSpirit.Buff	open	the server names it outside of spells and items
+Hero_ElderTitan.AncestralSpirit.Damage	needed	elder_titan_ancestral_spirit, its AncestralSpirit
+Hero_ElderTitan.AncestralSpirit.Loop	needed	elder_titan_ancestral_spirit, cast; elder_titan_ancestral_spirit, its AncestralSpirit
+Hero_ElderTitan.EarthSplitter.Destroy	needed	elder_titan_earth_splitter, its Thinker
+Hero_ElderTitan.EchoStomp	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ElderTitan.EchoStomp.Channel.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ElderTitan.EchoStomp.Channel.ti7_layer	unnamed	no library, script or cosmetic names it
+Hero_ElderTitan.EchoStomp.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ElderTitan.EchoStomp.ti7_layer	unnamed	no library, script or cosmetic names it
+Hero_ElderTitan.Footstep.Echo	unnamed	no library, script or cosmetic names it
+Hero_EmberSpirit.Attack.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EmberSpirit.FireRemnant.Create	needed	ember_spirit_fire_remnant, missile
+Hero_EmberSpirit.FireRemnant.Explode	needed	ember_spirit_activate_fire_remnant, missile
+Hero_EmberSpirit.FlameGuard.Loop	open	the client names it
+Hero_EmberSpirit.Nunchacku	unnamed	no library, script or cosmetic names it
+Hero_EmberSpirit.PreAttack.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EmberSpirit.Remnant.Appear	unnamed	no library, script or cosmetic names it
+Hero_EmberSpirit.SleightOfFist.Damage	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_EmberSpirit.SleightOfFist.Damage.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Enchantress.Impetus.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Enchantress.Impetus.Layer	unnamed	no library, script or cosmetic names it
+Hero_Enchantress.ImpetusDamage	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Enchantress.ImpetusDamage.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Enchantress.ImpetusDamage.Layer	unnamed	no library, script or cosmetic names it
+Hero_Enchantress.Untouchable	open	the client names it
+Hero_Enigma.BlackHole.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Enigma.BlackHole.Cast.Chasm	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_FacelessVoid.Chronosphere.MaceOfAeons	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_FacelessVoid.Chronosphere.ti11	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_FacelessVoid.TimeDilation.Cast.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_FacelessVoid.TimeDilation.Cast.ti7_layer	unnamed	no library, script or cosmetic names it
+Hero_FacelessVoid.TimeWalk.Aeons	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Furion.CurseOfTheForest.Cast	unnamed	no library, script or cosmetic names it
+Hero_Furion.CurseOfTheForest.Damage	unnamed	no library, script or cosmetic names it
+Hero_Furion.CurseOfTheForest.Target	unnamed	no library, script or cosmetic names it
+Hero_Furion.Teleport_Appear	needed	furion_teleportation, windup
+Hero_Furion.Teleport_Disappear	needed	furion_teleportation, windup
+Hero_Furion.TreantSpawn	unnamed	no library, script or cosmetic names it
+Hero_Furion.WrathOfNature_Cast.Self	needed	furion_wrath_of_nature, cast
+Hero_Furion.WrathOfNature_Damage	needed	furion_wrath_of_nature, its Thinker
+Hero_Furion.WrathOfNature_Damage.Creep	needed	furion_wrath_of_nature, its Thinker
+Hero_Grimstroke.DarkArtistry.Damage	needed	grimstroke_dark_artistry, missile
+Hero_Grimstroke.DarkArtistry.Damage.Creep	needed	grimstroke_dark_artistry, missile
+Hero_Grimstroke.InkCreature.Attach	needed	grimstroke_ink_creature, its InkCreature
+Hero_Grimstroke.InkCreature.Damage	needed	grimstroke_ink_creature, its Latched
+Hero_Grimstroke.InkCreature.Death	open	the server names it outside of spells and items
+Hero_Grimstroke.InkCreature.Returned	needed	grimstroke_ink_creature, missile
+Hero_Grimstroke.InkOver.Target	open	code of Grimstroke_Ink_Over names it, which has no number
+Hero_Grimstroke.InkSwell.Damage	open	the server names it outside of spells and items
+Hero_Grimstroke.InkSwell.Stun	open	the server names it outside of spells and items
+Hero_Grimstroke.InkSwell.Target	open	the server names it outside of spells and items
+Hero_Grimstroke.SoulChain.Leash	open	the server names it outside of spells and items
+Hero_Grimstroke.SoulChain.Partner	open	the server names it outside of spells and items
+Hero_Gyrocopter.ART_Barrage.Launch	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Gyrocopter.CallDown.Damage	needed	gyrocopter_call_down, its Down
+Hero_Gyrocopter.CallDown.Fire.Self	open	code of Item_DarkCarnival_Relic_AviatorsRadio_CallDown names it, and other code of the server
+Hero_Gyrocopter.HomingMissile	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Gyrocopter.HomingMissile.Enemy	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Gyrocopter.HomingMissile.Enemy.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Gyrocopter.HomingMissile.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Gyrocopter.Rocket_Barrage.Impact	needed	modifier_gyrocopter_rocket_barrage, each beat
+Hero_Gyrocopter.Rocket_Barrage.Launch	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Hoodwink.AcornShot.Bounce	needed	hoodwink_acorn_shot, its DelayThinker
+Hero_Hoodwink.AcornShot.Slow	open	the client names it
+Hero_Hoodwink.Boomerang.Return	needed	hoodwink_hunters_boomerang, missile
+Hero_Hoodwink.Boomerang.Slow	open	code of Hoodwink_Hunters_Mark names it, which has no number
+Hero_Hoodwink.Boomerang.Slow.Creep	open	code of Hoodwink_Hunters_Mark names it, which has no number
+Hero_Hoodwink.Bushwhack.Impact	needed	hoodwink_decoy, missile
+Hero_Hoodwink.Bushwhack.Target	needed	modifier_arc_warden_flux, put on
+Hero_Hoodwink.Sharpshooter.Impact	needed	hoodwink_sharpshooter, missile
+Hero_Hoodwink.Sharpshooter.MaxCharge	needed	modifier_hoodwink_sharpshooter_windup, each beat
+Hero_Huskar.BerserkersBlood.Cast	unnamed	no library, script or cosmetic names it
+Hero_Huskar.Burning_Spear.Cast	open	the server names it outside of spells and items
+Hero_Huskar.Life_Break.Impact	needed	huskar_life_break, missile
+Hero_Invoker.Cataclysm.Charge	needed	invoker_sun_strike, its Cataclysm
+Hero_Invoker.Cataclysm.Ignite	open	the server names it outside of spells and items
+Hero_Invoker.ChaosMeteor.Destroy	unnamed	no library, script or cosmetic names it
+Hero_Invoker.ColdSnap.Freeze	open	the server names it outside of spells and items
+Hero_Invoker.DeafeningBlast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Invoker.Glacier.Cast	needed	invoker_ice_wall, cast; invoker_ice_wall, its AD
+Hero_Invoker.Glacier.Root	needed	invoker_ghost_walk, its Debuff; modifier_invoker_ice_wall_slow_debuff, each beat
+Hero_Invoker.Glacier.Spawn	needed	furion_wrath_of_nature, its Thinker
+Hero_Invoker.IceWall.Slow	needed	invoker_ghost_walk, its Debuff; modifier_invoker_ice_wall_slow_debuff, each beat
+Hero_Invoker.IdleLoop	unnamed	no library, script or cosmetic names it
+Hero_Invoker.Kid.Footsteps	unnamed	no library, script or cosmetic names it
+Hero_Invoker.Kid.Taunt2025	unnamed	no library, script or cosmetic names it
+Hero_Invoker.SunStrike.Charge.Apex	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Invoker.SunStrike.Ignite.Apex	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Invoker.Tornado.Cast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Jakiro.DualBreath.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Jakiro.IcePath.Detonate	needed	jakiro_ice_path, its Thinker
+Hero_Jakiro.IcePath.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Jakiro.LiquidFrost	open	the server names it outside of spells and items
+Hero_Juggernaut.ArcanaHaste.Anim	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.ArcanaTrigger	needed	modifier_juggernaut_omnislash, gone
+Hero_Juggernaut.ArcanaTrigger.Loadout	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.ArcanaTrigger.Loadout_1	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.BladeDance.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Juggernaut.BladeDance.Layer	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.BladeFuryStart	open	the client names it
+Hero_Juggernaut.BladeFuryStop	open	the client names it
+Hero_Juggernaut.FortunesTout.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Juggernaut.FortunesTout.Cast.Layer	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.FortunesTout.Loop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Juggernaut.FortunesTout.Stop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Juggernaut.FortunesTout.Stop.Layer	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.HealingWard.Loop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Juggernaut.HealingWard.Stop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Juggernaut.Impact	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.OmniSlash.Damage	unnamed	no library, script or cosmetic names it
+Hero_Juggernaut.SwiftSlash	needed	modifier_juggernaut_omnislash, each beat
+Hero_KeeperOfTheLight.ManaLeak.Stun	open	code of KeeperOfTheLight_ManaLeak names it, which has no number
+Hero_KeeperOfTheLight.ManaLeak.Target	open	code of KeeperOfTheLight_ManaLeak names it, which has no number
+Hero_KeeperOfTheLight.ManaLeak.Target.FP	open	code of KeeperOfTheLight_ManaLeak names it, which has no number
+Hero_KeeperOfTheLight.Recall.End	open	code of KeeperOfTheLight_Recall names it, which has no number
+Hero_KeeperOfTheLight.Recall.Fail	open	code of KeeperOfTheLight_Recall names it, which has no number
+Hero_KeeperOfTheLight.Recall.Target	open	code of KeeperOfTheLight_Recall names it, which has no number
+Hero_KeeperOfTheLight.SolarBind.FP	needed	modifier_keeper_of_the_light_radiant_bind, gone; modifier_keeper_of_the_light_radiant_bind, put on
+Hero_KeeperOfTheLight.Wisp.Active	needed	keeper_of_the_light_will_o_wisp, its Aura
+Hero_KeeperOfTheLight.Wisp.Aura	needed	keeper_of_the_light_will_o_wisp, its Aura
+Hero_KeeperOfTheLight.Wisp.Destroy	needed	keeper_of_the_light_will_o_wisp, its Aura
+Hero_KeeperOfTheLight.Wisp.Target	open	the server names it outside of spells and items
+Hero_Kez.EchoSlash.Katana.End	open	the server names it outside of spells and items
+Hero_Kez.FalconRush.Sai.Rush	needed	modifier_kez_falcon_rush, each beat
+Hero_Kez.FalconRush.Sai.Target	needed	kez_falcon_rush, missile
+Hero_Kez.GrapplingClaw.Katana.Slow	open	the server names it outside of spells and items
+Hero_Kez.GrapplingClaw.Katana.Target	needed	kez_grappling_claw, missile
+Hero_Kez.Katana.Bleed	open	code of Kez_Katana_Bleed names it, which has no number
+Hero_Kez.Katana.Impale.Target	open	the server names it outside of spells and items
+Hero_Kez.Parry.Sai.Block	open	code of DarkCarnival_TightRope_DaggerThrower names it, and other code of the server
+Hero_Kez.RaptorDance.Katana.Slash	open	code of DarkCarnival_MorphlingAutomaton_KezRaptorDance names it, and other code of the server
+Hero_Kez.RaptorDance.Katana.Slash.Layer	unnamed	no library, script or cosmetic names it
+Hero_Kez.RaptorDance.Katana.Target	open	code of DarkCarnival_MorphlingAutomaton_KezRaptorDance names it, and other code of the server
+Hero_Kez.Sai.Attack	unnamed	no library, script or cosmetic names it
+Hero_Kez.Sai.BasicCrit	open	the server names it outside of spells and items
+Hero_Kez.Sai.Crit	open	the server names it outside of spells and items
+Hero_Kez.Sai.Crit.Parry	open	the server names it outside of spells and items
+Hero_Kez.Sai.PreAttack	unnamed	no library, script or cosmetic names it
+Hero_Kez.Sai.Proc	needed	modifier_kez_shodo_sai_mark, put on
+Hero_Kez.Sai.Proc.Creep	needed	modifier_kez_shodo_sai_mark, put on
+Hero_Kez.SwitchWeapon.Scepter.Refresh	needed	kez_echo_slash, other code; kez_falcon_rush, other code
+Hero_Kez.WeaponCard	open	the client names it
+Hero_Kunkaa.Tidebringer	open	the client names it
+Hero_Kunkka.InverseBayonet	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Kunkka.SharkBell	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Kunkka.SharkShip	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Kunkka.SharkShip.Crash	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Kunkka.TidalWave.Target	open	the server names it outside of spells and items
+Hero_Kunkka.TidebringerDamage	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Largo.AmphibianRhapsody.ClickTrack	open	the client names it
+Hero_Largo.AmphibianRhapsody.InSync.Layer	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Miss	needed	largo_amphibian_rhapsody, its DoubleTime; largo_amphibian_rhapsody, its FightSong
+Hero_Largo.AmphibianRhapsody.Song0	open	scripts/npc/heroes/npc_dota_hero_largo.txt names it
+Hero_Largo.AmphibianRhapsody.Song0.Stop	retired	only code of another mode names it, DarkCarnival_MorphlingAutomaton_BullbellyBlitz
+Hero_Largo.AmphibianRhapsody.Song1	open	scripts/npc/heroes/npc_dota_hero_largo.txt names it
+Hero_Largo.AmphibianRhapsody.Song1.Stop	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Song3	open	scripts/npc/heroes/npc_dota_hero_largo.txt names it
+Hero_Largo.AmphibianRhapsody.Song3.Stop	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Song4	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Song4.Stop	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Song5	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Song5.Stop	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Song6	unnamed	no library, script or cosmetic names it
+Hero_Largo.AmphibianRhapsody.Song6.Stop	unnamed	no library, script or cosmetic names it
+Hero_Largo.Attack2	unnamed	no library, script or cosmetic names it
+Hero_Largo.Frogstomp.Stomp.x2	open	the server names it outside of spells and items
+Hero_Largo.Frogstomp.Stun	needed	largo_frogstomp, its Thinker
+Hero_Largo.InstrumentBash.Layer	unnamed	no library, script or cosmetic names it
+Hero_LegionCommander.Attack.Gore	unnamed	no library, script or cosmetic names it
+Hero_LegionCommander.Bellow.Cast	open	code of LegionCommander_Intimidate names it, which has no number
+Hero_LegionCommander.Duel.Cast.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_LegionCommander.Duel.FP	needed	legion_commander_duel, cast; modifier_legion_commander_duel, gone
+Hero_LegionCommander.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_LegionCommander.Overwhelming.Creep	needed	legion_commander_overwhelming_odds, cast
+Hero_LegionCommander.Overwhelming.Hero	open	code of LegionCommander_OverwhelmingOdds_DC names it, and other code of the server
+Hero_LegionCommander.Overwhelming.Location.Layer	unnamed	no library, script or cosmetic names it
+Hero_LegionCommander.Overwhelming.Location.Monster	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_LegionCommander.Overwhelming.Location.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Leshrac.Diabolic_Edict_lp	open	the client names it
+Hero_Leshrac.Nihilism.Cast	open	the client names it
+Hero_Leshrac.Nihilism.Target	open	the client names it
+Hero_Leshrac.Pulse_Nova	open	the client names it
+Hero_Leshrac.Split_Earth.Tormented	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lich.ChainFrost.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lich.ChainFrostImpact.Creep	open	code of DarkCarnival_Lich_LinearChainFrost names it, and other code of the server
+Hero_Lich.ChainFrostImpact.Hero	needed	lich_chain_frost, missile
+Hero_Lich.ChainFrostImpact.LF	unnamed	no library, script or cosmetic names it
+Hero_Lich.ChainFrostLoop.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lich.FrostBlast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lich.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lich.SinisterGaze.Cast.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lich.SinisterGaze.Target.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lich.SinisterGaze.TargetLayer.TI10	unnamed	no library, script or cosmetic names it
+Hero_LifeStealer.Assimilate.Destroy	open	the server names it outside of spells and items
+Hero_LifeStealer.Assimilate.Target	open	code of Life_Stealer_Assimilate names it, which has no number
+Hero_LifeStealer.Consume.Layer	unnamed	no library, script or cosmetic names it
+Hero_LifeStealer.Consume.Mech	needed	life_stealer_consume, cast
+Hero_LifeStealer.Consume.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_LifeStealer.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_LifeStealer.OpenWounds.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lina.DragonSlave.FireHair	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lina.LagunaBlade.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lina.LagunaBladeImpact.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lina.Overheat.Explosion	open	code of DC_ConjuersCatalyst_Overheat names it, which has no number
+Hero_Lion.FingerOfDeath.2025	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lion.FingerOfDeath.2025.Layer	unnamed	no library, script or cosmetic names it
+Hero_Lion.FingerOfDeath.Precast.2025	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lion.FingerOfDeath.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lion.FingerOfDeathImpact.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lion.Fishstick.Target	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lion.FoD.Cast.TI8_layer	unnamed	no library, script or cosmetic names it
+Hero_Lion.FoD.Target.TI8_layer	unnamed	no library, script or cosmetic names it
+Hero_Lion.Hex.Fishstick	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lion.Impale.Projectile.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Lion.ImpaleTargetLand	needed	modifier_lion_impale, other code
+Hero_Lion.KillCounter	unnamed	no library, script or cosmetic names it
+Hero_Lion.Punch.Attack	open	the server names it outside of spells and items
+Hero_Lion.Punch.Attack.Impact	unnamed	no library, script or cosmetic names it
+Hero_Lion.Punch.PreAttack	unnamed	no library, script or cosmetic names it
+Hero_LoneDruid.BattleCry.Bear	unnamed	no library, script or cosmetic names it
+Hero_LoneDruid.SpiritLink.Bear	needed	lone_druid_spirit_link, cast; lone_druid_spirit_link, other code
+Hero_LoneDruid.SpiritLink.Cast	needed	lone_druid_spirit_link, cast; lone_druid_spirit_link, other code
+Hero_LoneDruid.SpiritLink.Fear	needed	lone_druid_spirit_link, cast
+Hero_LoneDruid.TrueForm.Attack	unnamed	no library, script or cosmetic names it
+Hero_LoneDruid.TrueForm.PreAttack	unnamed	no library, script or cosmetic names it
+Hero_LoneDruid.TrueForm.Recast	open	code of LoneDruid_DruidForm_Transform names it, which has no number
+Hero_LoneDruid.TrueForm.RecastComplete	unnamed	no library, script or cosmetic names it
+Hero_Luna.Eclipse.NoTarget	open	the server names it outside of spells and items
+Hero_Luna.Eclipse.Target	needed	modifier_luna_eclipse, each beat
+Hero_Lycan.Howl.Team	unnamed	no library, script or cosmetic names it
+Hero_Lycan.Wolf.Hamstring	open	the server names it outside of spells and items
+Hero_Magnataur.Attack.Anvil	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Magnataur.Attack.Post	unnamed	no library, script or cosmetic names it
+Hero_Magnataur.HornToss.Damage	open	the server names it outside of spells and items
+Hero_Magnataur.ReversePolarity.Stun	needed	magnataur_reverse_polarity, its ReversePolarity
+Hero_Magnataur.ShockWave.Cast.Anvil	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Magnataur.ShockWave.Particle.Anvil	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Magnataur.ShockWave.Target	open	the server names it outside of spells and items
+Hero_Magnataur.Sockwave.Erupt	needed	magnataur_shockwave, its Erupt
+Hero_Marci.Flurry.PreAttack	unnamed	no library, script or cosmetic names it
+Hero_Marci.Grapple.Impact	needed	marci_grapple, its ThrowImpact
+Hero_Marci.Grapple.Impact.Ally	open	the server names it outside of spells and items
+Hero_Marci.Grapple.Stun	needed	marci_grapple, its ThrowImpact
+Hero_Marci.Rebound.Ally	open	the server names it outside of spells and items
+Hero_Marci.Rebound.Damage	open	code of Marci_Lunge_Arc names it, which has no number
+Hero_Marci.Rebound.Leap	needed	marci_companion_run, missile
+Hero_Marci.Unleash.Charged.2D	needed	modifier_marci_unleash_flurry, put on
+Hero_Marci.Unleash.Pulse	open	the server names it outside of spells and items
+Hero_Mars.ArenaOfBlood	needed	mars_arena_of_blood, its Thinker
+Hero_Mars.ArenaOfBlood.Crumble	unnamed	no library, script or cosmetic names it
+Hero_Mars.ArenaOfBlood.End	needed	mars_arena_of_blood, its Thinker
+Hero_Mars.Block_Projectile	open	the server names it outside of spells and items
+Hero_Mars.Phalanx.Attack	open	the server names it outside of spells and items
+Hero_Mars.Phalanx.Target	open	the server names it outside of spells and items
+Hero_Mars.Phalanx.Target.Creep	open	the server names it outside of spells and items
+Hero_Mars.Shield.Block	open	code of Mars_Bulwark_Active_DC names it, and other code of the server
+Hero_Mars.Shield.BlockSmall	open	the server names it outside of spells and items
+Hero_Mars.Shield.Cast.Small	open	code of PineCone_ShieldBash names it, which has no number
+Hero_Mars.Shield.Crit	open	code of PineCone_ShieldBash names it, which has no number
+Hero_Mars.Spear.Flames	needed	mars_spear, missile
+Hero_Mars.Spear.Knockback	needed	mars_spear, missile
+Hero_Mars.Spear.Root	needed	mars_spear, missile
+Hero_Medusa.Attack.VenomousVolley	open	the server names it outside of spells and items
+Hero_Medusa.AttackSplit	open	the server names it outside of spells and items
+Hero_Medusa.GorgonsGrasp.Impact	needed	medusa_gorgon_grasp, its Thinker
+Hero_Medusa.ManaShield.Off	unnamed	no library, script or cosmetic names it
+Hero_Medusa.ManaShield.Proc	open	the server names it outside of spells and items
+Hero_Medusa.MysticSnake.Return	open	the server names it outside of spells and items
+Hero_Medusa.StoneGaze.Target	needed	medusa_stone_gaze, its Slow
+Hero_Meepo.CrystalTap	unnamed	no library, script or cosmetic names it
+Hero_Meepo.CrystalsLayer01	unnamed	no library, script or cosmetic names it
+Hero_Meepo.CrystalsLayer02	unnamed	no library, script or cosmetic names it
+Hero_Meepo.Earthbind.Target	open	the server names it outside of spells and items
+Hero_Meepo.Fling.Meepo	needed	meepo_fling_release, cast
+Hero_Meepo.Fling.Target	needed	meepo_divided_we_stand, missile
+Hero_Meepo.Fling.Target.Slow	unnamed	no library, script or cosmetic names it
+Hero_Meepo.MegaMeepo.Cast	open	the server names it outside of spells and items
+Hero_Meepo.MegaMeepo.Target	open	the server names it outside of spells and items
+Hero_Meepo.Poof	open	scripts/npc/heroes/npc_dota_hero_meepo.txt names it
+Hero_Meepo.Poof.Channel.Crystal	unnamed	no library, script or cosmetic names it
+Hero_Meepo.Poof.Channel.Divining	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.Damage	open	the server names it outside of spells and items
+Hero_Meepo.Poof.End.Crystal00	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End.Crystal01	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End.Crystal02	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End.Crystal03	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End.Crystal04	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End.Crystal05	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End01	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End02	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End03	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End04	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Poof.End05	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Meepo.Ransack	open	the server names it outside of spells and items
+Hero_Meepo.Taunt.Layer1	unnamed	no library, script or cosmetic names it
+Hero_Meepo.Taunt.Layer2	unnamed	no library, script or cosmetic names it
+Hero_Melee.Miss	open	the server names it outside of spells and items
+Hero_Mirana.Arrow	unnamed	no library, script or cosmetic names it
+Hero_Mirana.CelestialQuiver	open	the server names it outside of spells and items
+Hero_Mirana.Leap.MoonGriffon	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Mirana.Leap.Owlcat	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Mirana.Leap.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Mirana.SolarFlare.Cast	open	code of Mirana_SolarFlare names it, which has no number
+Hero_Mirana.SolarFlare.Target	open	code of Mirana_SolarFlare names it, which has no number
+Hero_Mirana.Starstorm.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Mirana.Starstorm.Impact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Mirana.Starstorm.Impact.Layer	unnamed	no library, script or cosmetic names it
+Hero_MonkeyKing.Boundless.Jump	needed	monkey_king_boundless_strike, its ShardMovement
+Hero_MonkeyKing.Spring.Impact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_MonkeyKing.Spring.Impact.Water	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_MonkeyKing.Spring.Target	needed	monkey_king_boundless_strike, cast; monkey_king_boundless_strike, its ShardMovement
+Hero_MonkeyKing.Spring.Water	unnamed	no library, script or cosmetic names it
+Hero_MonkeyKing.Strike.Impact.EndPos.Immortal	unnamed	no library, script or cosmetic names it
+Hero_MonkeyKing.Strike.Impact.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Morphling.AdaptiveStrikeAgi.Target	needed	morphling_adaptive_strike_agi, missile
+Hero_Morphling.AdaptiveStrikeStr.Cast	retired	only code of another mode names it, DarkCarnival_MorphlingAutomaton_StrAdaptiveStrike
+Hero_Morphling.AdaptiveStrikeStr.Target	needed	morphling_adaptive_strike_agi, missile
+Hero_Morphling.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Muerta.Attack.DoubleShot	open	the server names it outside of spells and items
+Hero_Muerta.DeadShot.Fear	needed	modifier_muerta_dead_shot_fear, gone; modifier_muerta_dead_shot_fear, put on
+Hero_Muerta.DeadShot.Ricochet	needed	muerta_dead_shot, missile
+Hero_Muerta.DeadShot.Ricochet.Impact	needed	muerta_dead_shot, missile
+Hero_Muerta.DeadShot.Slow	open	the client names it
+Hero_Muerta.DeadShot.Tree	needed	muerta_dead_shot, missile
+Hero_Muerta.Ofrenda.Destroy	open	code of Muerta_Ofrenda names it, which has no number
+Hero_Muerta.Ofrenda.Spawn	open	code of Muerta_Ofrenda names it, which has no number
+Hero_Muerta.PartingShot.Cast	open	code of Muerta_PartingShot names it, which has no number
+Hero_Muerta.PartingShot.Soul	open	code of Muerta_PartingShot names it, which has no number
+Hero_Muerta.PartingShot.SoulReturn	open	code of Muerta_PartingShot_ProjectileReturn names it, which has no number
+Hero_Muerta.PartingShot.Start	open	code of Muerta_PartingShot names it, which has no number
+Hero_Muerta.PartingShot.Stun	open	code of Muerta_PartingShot names it, which has no number
+Hero_Muerta.PierceTheVeil.PreAttack	unnamed	no library, script or cosmetic names it
+Hero_Muerta.Revenants.Damage.Creep	open	code of Muerta_Revenant_Thinker names it, which has no number
+Hero_Muerta.Revenants.Damage.Hero	open	code of Muerta_Revenant_Thinker names it, which has no number
+Hero_Muerta.Revenants.End	open	code of Muerta_Revenant_Thinker names it, which has no number
+Hero_Muerta.SpectralBlast.Ethereal	unnamed	no library, script or cosmetic names it
+Hero_Muerta.SpectralBlast.Impact	needed	muerta_spectral_slug, missile
+Hero_Muerta.Supernatural.GainedStack	open	the server names it outside of spells and items
+Hero_Muerta.Taunt.2024	unnamed	no library, script or cosmetic names it
+Hero_NagaSiren.RipTide.Precast	unnamed	no library, script or cosmetic names it
+Hero_Necrolyte.ReapersScythe.Cast.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Necrolyte.ReapersScythe.Cast.ti7_layer	unnamed	no library, script or cosmetic names it
+Hero_Nevermore.ROS.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Nevermore.ROS.Arcana.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Nevermore.ROS_Cast_Flames	unnamed	no library, script or cosmetic names it
+Hero_Nevermore.ROS_Flames	unnamed	no library, script or cosmetic names it
+Hero_Nevermore.Raze_Flames	unnamed	no library, script or cosmetic names it
+Hero_Nevermore.Shadowraze.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Nightstalker.CripplingFear.Aura.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Nightstalker.Trickling_Fear_lp	open	the client names it
+Hero_Nightstalker.Void.Nihility	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_NyxAssassin.Burrow.Out.River	needed	nyx_assassin_unburrow, cast
+Hero_NyxAssassin.Impale.Target	unnamed	no library, script or cosmetic names it
+Hero_NyxAssassin.Impale.TargetLand	unnamed	no library, script or cosmetic names it
+Hero_NyxAssassin.ManaBurn.Cast	open	code of Nyx_Assassin_ManaBurn names it, which has no number
+Hero_NyxAssassin.SpikedCarapace.Stun	open	the server names it outside of spells and items
+Hero_NyxAssassin.Vendetta.Crit	open	the server names it outside of spells and items
+Hero_ObsidianDestroyer.ArcaneOrb.Impact	open	the server names it outside of spells and items
+Hero_ObsidianDestroyer.Equilibrium.Cast	unnamed	no library, script or cosmetic names it
+Hero_ObsidianDestroyer.Equilibrium.Damage	unnamed	no library, script or cosmetic names it
+Hero_ObsidianDestroyer.EssenceFlux.Cast	needed	obsidian_destroyer_equilibrium, cast
+Hero_ObsidianDestroyer.SanityEclipse.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ObsidianDestroyer.SanityEclipse.TI8Layer	unnamed	no library, script or cosmetic names it
+Hero_OgreMagi.Arcana.ComboCounter	open	the client names it
+Hero_OgreMagi.Arcana.ComboDamageSummary	open	the client names it
+Hero_OgreMagi.Arcana.ComboDamageTick	open	the client names it
+Hero_OgreMagi.Arcana.Run.Location	unnamed	no library, script or cosmetic names it
+Hero_OgreMagi.Arcana.Run.Rare	unnamed	no library, script or cosmetic names it
+Hero_OgreMagi.Attack.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_OgreMagi.Attack.TI8_layer	unnamed	no library, script or cosmetic names it
+Hero_OgreMagi.Bloodlust.Target.FP	needed	ogre_magi_bloodlust, cast
+Hero_OgreMagi.Fireblast.x1	needed	ogre_magi_fireblast, its Multicast
+Hero_OgreMagi.Fireblast.x2	needed	ogre_magi_fireblast, its Multicast
+Hero_OgreMagi.Fireblast.x3	needed	ogre_magi_fireblast, its Multicast
+Hero_OgreMagi.Ignite.Damage	needed	modifier_ice_shaman_incendiary_bomb, each beat; modifier_ogre_magi_ignite, each beat
+Hero_Omniknight.GuardianAngel	unnamed	no library, script or cosmetic names it
+Hero_Omniknight.HammerOfPurity.Cast	unnamed	no library, script or cosmetic names it
+Hero_Omniknight.HammerOfPurity.Crit	unnamed	no library, script or cosmetic names it
+Hero_Omniknight.HammerOfPurity.Heal	unnamed	no library, script or cosmetic names it
+Hero_Omniknight.HammerOfPurity.Target	open	the server names it outside of spells and items
+Hero_Omniknight.Purification.Wingfall	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Omniknight.Purification.Wingfall.Layer	unnamed	no library, script or cosmetic names it
+Hero_Omniknight.Repel.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Oracle.FalsePromise.Damaged	needed	oracle_false_promise, its FalsePromise
+Hero_Oracle.FalsePromise.FP	needed	oracle_false_promise, cast; oracle_false_promise, its FalsePromise
+Hero_Oracle.FalsePromise.Healed	needed	oracle_false_promise, its FalsePromise
+Hero_Oracle.FortunesEnd.Attack	needed	oracle_fortunes_end, end of channel
+Hero_Oracle.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pangolier.Carom.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pangolier.Fortune	open	the server names it outside of spells and items
+Hero_Pangolier.Fortune.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pangolier.Gyroshell.Carom	needed	modifier_pangolier_gyroshell, other code; modifier_pangolier_rollup, other code
+Hero_Pangolier.Gyroshell.Stun.Creep	open	the server names it outside of spells and items
+Hero_Pangolier.HeartPiercer	open	code of Pangolier_HeartPiercer names it, which has no number
+Hero_Pangolier.HeartPiercer.Creep	open	code of Pangolier_HeartPiercer names it, which has no number
+Hero_Pangolier.LuckyShot.Proc	needed	modifier_pangolier_luckyshot_disarm, put on; pangolier_lucky_shot, its LuckyShot
+Hero_Pangolier.LuckyShot.Proc.Creep	needed	modifier_pangolier_luckyshot_disarm, put on; pangolier_lucky_shot, its LuckyShot
+Hero_Pangolier.Swashbuckle	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pangolier.Swashbuckle.Attack	unnamed	no library, script or cosmetic names it
+Hero_Pangolier.Swashbuckle.Damage	needed	pangolier_swashbuckle, missile
+Hero_Pangolier.Swashbuckle.Musket	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pangolier.TailThump.Shield	open	the server names it outside of spells and items
+Hero_PhantomAssassin.Arcana_Layer	unnamed	no library, script or cosmetic names it
+Hero_PhantomAssassin.Attack.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_PhantomAssassin.Blur.Break	needed	modifier_phantom_assassin_blur_active, each beat
+Hero_PhantomAssassin.Blur.Refresh	open	the server names it outside of spells and items
+Hero_PhantomAssassin.CoupDeGrace.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_PhantomAssassin.CoupDeGrace.Mech	open	the server names it outside of spells and items
+Hero_PhantomAssassin.PreAttack.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_PhantomLancer.Attack.Gore	unnamed	no library, script or cosmetic names it
+Hero_PhantomLancer.Concord.Impact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_PhantomLancer.Concord.Impact.Layer	unnamed	no library, script or cosmetic names it
+Hero_PhantomLancer.Concord.Layer	unnamed	no library, script or cosmetic names it
+Hero_PhantomLancer.Concord.Throw	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_PhantomLancer.Doppelganger.Appear	open	code of PhantomLancer_Dopplewalk_Phase names it, which has no number
+Hero_PhantomLancer.Doppelwalk	unnamed	no library, script or cosmetic names it
+Hero_Phoenix.FireSpirits.ProjectileHit	open	the server names it outside of spells and items
+Hero_Phoenix.SolarForge.Layer	unnamed	no library, script or cosmetic names it
+Hero_Phoenix.SunRay.Cast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Phoenix.SuperNova.Cast	open	code of AghsFort_Creature_Phoenix_Sun names it, and other code of the server
+Hero_PrimalBeast.Onslaught.Hit	open	the server names it outside of spells and items
+Hero_PrimalBeast.RockThrow.Stun	needed	primal_beast_rock_throw, missile
+Hero_PrimalBeast.Uproar.MaxStacks	needed	modifier_primal_beast_uproar, other code
+Hero_PrimalBeast.Uproar.Projectile	unnamed	no library, script or cosmetic names it
+Hero_PrimalBeast.Uproar.Projectile.Split	needed	primal_beast_uproar, its Thinker
+Hero_PrimalBeast.Uproar.Scepter	unnamed	no library, script or cosmetic names it
+Hero_PrimalBeast.Uproar.Target	needed	primal_beast_uproar, missile
+Hero_Puck.Dream_Coil.Layer	unnamed	no library, script or cosmetic names it
+Hero_Puck.Dream_Coil.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Puck.Dream_Coil_Snap	needed	puck_dream_coil, its Thinker
+Hero_Pudge.ArcanaChainSkip	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Attack.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.ChainFoley.Arcana	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Dismember.Arc.Whoosh	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Dismember.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Dismember.Cast	silent	it has no clip
+Hero_Pudge.Dismember.Cast.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Dismember.Damage.Arcana	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Dismember.Gore.Arcana	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Dismember.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Dismember.Persona.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.DismemberSwings.Persona	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Eject	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Eject.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Eject.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Footstep.PersonaLayer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Footsteps.Persona	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Hook.Cast.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Hook.Cast.Persona.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Hook.Landed	silent	it has no clip
+Hero_Pudge.Hook.Landed.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Hook.Retract.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Hook.Target.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Hook.Target.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Hook.Target.Persona.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Hook.Target.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.HookDrag.Arcana	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Rot.Horrorfest	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Rot.Horrorfest.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Rot.Horrorfest.Layer2	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Rot.Persona	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pudge.Rot.Persona.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pudge.Swallow	open	code of Pudge_Swallow names it, which has no number
+Hero_Pugna.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pugna.NetherBlast.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pugna.NetherBlast.TI9.Layer	unnamed	no library, script or cosmetic names it
+Hero_Pugna.NetherBlastPreCast.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pugna.NetherWard.Attack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pugna.NetherWard.Attack.Wight	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pugna.NetherWard.Target	needed	modifier_pugna_nether_ward, death
+Hero_Pugna.NetherWard.Wight	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Pugna.Oblivion.Charge	open	the server names it outside of spells and items
+Hero_QueenOfPain.Arcana.AltRun	unnamed	no library, script or cosmetic names it
+Hero_QueenOfPain.Arcana.ComboDamageSummary	open	the client names it
+Hero_QueenOfPain.ArcanaAttack	open	code of QueenOfPain_Arcana names it, which has no number
+Hero_QueenOfPain.Blink_in.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_QueenOfPain.Blink_in.Layer	unnamed	no library, script or cosmetic names it
+Hero_QueenOfPain.Blink_in.Shard	needed	queenofpain_blink, cast
+Hero_QueenOfPain.Blink_out.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_QueenOfPain.Blink_out.Shard	needed	queenofpain_blink, cast
+Hero_QueenOfPain.ShadowStrike.Target	silent	it has no clip
+Hero_QueenOfPain.ShadowStrike.Target.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_QueenOfPain.SonicWave.Arcana.Target	open	the client names it
+Hero_QueenOfPain.SonicWave.ArcanaLayer	open	the server names it outside of spells and items
+Hero_QueenOfPain.SonicWave.Precast.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Range.Miss	open	the server names it outside of spells and items
+Hero_Rattletrap.Battery_Assault	open	the client names it
+Hero_Rattletrap.Battery_Assault_Impact	open	the server names it outside of spells and items
+Hero_Rattletrap.ChainMail.Consume	needed	item_chainmail, cast
+Hero_Rattletrap.Hookshot.Damage	needed	modifier_rattletrap_hookshot, gone
+Hero_Rattletrap.Hookshot.Impact	needed	rattletrap_hookshot, missile
+Hero_Rattletrap.Power_Cog.Destroy	open	the server names it outside of spells and items
+Hero_Rattletrap.Power_Cogs_Impact	open	the server names it outside of spells and items
+Hero_Rattletrap.Rocket_Flare.Explode	needed	rattletrap_rocket_flare, its RocketFlare
+Hero_Rattletrap.Rocket_Flare.Fire.FP	needed	rattletrap_rocket_flare, cast; rattletrap_rocket_flare, its Overclock
+Hero_Razor.ArcanaProgress	open	the client names it
+Hero_Razor.ArcanaProgressComplete	open	the client names it
+Hero_Razor.ArcanaProgressHud	unnamed	no library, script or cosmetic names it
+Hero_Razor.Attack.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Razor.Attack.Layer	unnamed	no library, script or cosmetic names it
+Hero_Razor.PlasmaField.SeveringLash	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Razor.PreAttack.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Razor.ProjectileImpact.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Razor.SeveringCrest.Loop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Razor.Storm.Loop	open	the client names it
+Hero_Razor.StormEnd	open	the client names it
+Hero_Razor.UnstableCurrent.Strike	open	the server names it outside of spells and items
+Hero_Riki.Blink_Strike.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Riki.Invisibility	unnamed	no library, script or cosmetic names it
+Hero_Riki.SleepDart.Cast	open	code of Riki_Poison_Dart names it, which has no number
+Hero_Riki.SleepDart.Damage	open	code of Riki_Poison_Dart names it, which has no number
+Hero_Riki.SleepDart.Target	open	code of Riki_Poison_Dart names it, which has no number
+Hero_Riki.Smoke_Screen.ti8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Riki.Smoke_Screen.ti8_layer	unnamed	no library, script or cosmetic names it
+Hero_RingMaster.Foley	unnamed	no library, script or cosmetic names it
+Hero_RingMaster.Impalement.Stab	needed	modifier_ringmaster_impalement_bleed, each beat
+Hero_RingMaster.Impalement.Target	needed	ringmaster_impalement, missile
+Hero_RingMaster.Impalement.Target.Hero	needed	ringmaster_impalement, missile
+Hero_RingMaster.Impalement.Target.Layer	unnamed	no library, script or cosmetic names it
+Hero_RingMaster.TheWheel.Deploy	open	the client names it
+Hero_RingMaster.TheWheel.Deploy.Layer	unnamed	no library, script or cosmetic names it
+Hero_RingMaster.TheWheel.Destroy	needed	ringmaster_wheel, its Mesmerize
+Hero_RingMaster.TheWheel.Target	open	the server names it outside of spells and items
+Hero_Ringmaster.CrystalBall.Cast	open	code of Ringmaster_CrystalBall names it, which has no number
+Hero_Ringmaster.CrystalBall.Scan	open	code of Ringmaster_CrystalBall_Truesight names it, which has no number
+Hero_Ringmaster.CrystalBall.Target	open	code of Ringmaster_CrystalBall_Truesight names it, which has no number
+Hero_Ringmaster.DarkCarnivalSouvenirs.SouvenirGained	open	the server names it outside of spells and items
+Hero_Ringmaster.Glitch2	unnamed	no library, script or cosmetic names it
+Hero_Ringmaster.StrongmanTonic.Impact	needed	ringmaster_strongman_tonic, missile
+Hero_Ringmaster.Unicycle.Crash	needed	modifier_ringmaster_unicycle_movement, each beat
+Hero_Ringmaster.Unicycle.Dismount	open	code of DarkCarnival_Cogliacci_UnicycleMove names it, and other code of the server
+Hero_Ringmaster.WeightedPie.Impact	open	code of PieCatapult_PieLaunch names it, which has no number
+Hero_Ringmaster.WeightedPie.Projectile	open	code of Ringmaster_WeightedPie names it, which has no number
+Hero_Ringmaster.Whip.Cast	needed	ringmaster_tame_the_beasts, its Thinker
+Hero_Ringmaster.WhoopeeCushion.Landed	needed	modifier_visage_gravekeepers_cloak, other code; ringmaster_whoopee_cushion, its Active
+Hero_Rubick.Movement.Flourish	unnamed	no library, script or cosmetic names it
+Hero_Rubick.NullField.Defense	open	code of Rubick_NullField names it, which has no number
+Hero_Rubick.NullField.Offense	open	code of Rubick_NullField names it, which has no number
+Hero_Rubick.SpellSteal.Cast.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Rubick.SpellSteal.Complete	open	the server names it outside of spells and items
+Hero_Rubick.Telekinesis.Stun	open	the server names it outside of spells and items
+Hero_Sandking.EpiPulse	unnamed	no library, script or cosmetic names it
+Hero_ShadowDemon.Disseminate.Damage	open	the server names it outside of spells and items
+Hero_ShadowDemon.ShadowPoison.Impact	open	the server names it outside of spells and items
+Hero_ShadowDemon.Soul_Catcher.Cast	open	code of Shadow_Demon_Soul_Catcher names it, which has no number
+Hero_ShadowShaman.Hex.Target.Monster	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ShadowShaman.Shackles	open	the client names it
+Hero_ShadowShaman.SheepHex.Target	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_ShadowShaman.Urnaconda	needed	shadow_shaman_urnaconda, missile
+Hero_Shared.ReefFootsteps	silent	it has no clip
+Hero_Shared.WaterFootsteps	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Shredder.Bomb	needed	modifier_shredder_reactive_armor_bomb, gone
+Hero_Shredder.Chakram.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Shredder.Chakram.Target	needed	shredder_chakram, its 2; shredder_chakram, missile
+Hero_Shredder.Chakram.Tree	needed	shredder_chakram, its 2; shredder_chakram, missile
+Hero_Shredder.ControlledBurn.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Shredder.ControlledBurn.Layer	unnamed	no library, script or cosmetic names it
+Hero_Shredder.ReactiveArmor	open	code of Item_DarkCarnival_Relic_LifelineChain_Armor names it, and other code of the server
+Hero_Shredder.TimberChain.Damage	needed	shredder_timber_chain, its Ally
+Hero_Shredder.TimberChain.Impact	needed	shredder_timber_chain, its Ally; shredder_timber_chain, its AllyLaunch
+Hero_Shredder.TimberChain.Retract	needed	modifier_shredder_timber_chain, other code; shredder_timber_chain, its Ally
+Hero_Shredder.WhirlingDeath.Damage	open	the server names it outside of spells and items
+Hero_Silencer.Curse.Impact	needed	modifier_silencer_global_silence, put on again; silencer_curse_of_the_silent, cast
+Hero_Silencer.Curse_Tick	needed	modifier_silencer_curse_of_the_silent, each beat
+Hero_Silencer.GlaivesOfWisdom.Damage	open	the server names it outside of spells and items
+Hero_Silencer.LastWord.Damage	needed	modifier_silencer_last_word, each beat
+Hero_SkeletonKing.ArcanaGesture	open	the server names it outside of spells and items
+Hero_SkeletonKing.ArcanaProgressHud	open	the client names it
+Hero_SkeletonKing.ArcanaRun.Drag	unnamed	no library, script or cosmetic names it
+Hero_SkeletonKing.ArcanaRun.Ring	unnamed	no library, script or cosmetic names it
+Hero_SkeletonKing.Attack.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_SkeletonKing.Attack.TI8_layer	unnamed	no library, script or cosmetic names it
+Hero_SkeletonKing.CriticalStrike.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_SkeletonKing.Cursed.Target	open	code of SkeletonKing_SpectralBlade_Curse names it, which has no number
+Hero_SkeletonKing.Reincarnate.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_SkeletonKing.Reincarnate.Stinger.Arcana	unnamed	no library, script or cosmetic names it
+Hero_SkywrathMage.MysticFlare.Empyrean	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_SkywrathMage.MysticFlare.Scepter	unnamed	no library, script or cosmetic names it
+Hero_SkywrathMage.MysticFlare.Target	open	the server names it outside of spells and items
+Hero_Slardar.Slithereen_Crush_Tako	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slardar.Sprint.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slardar.Sprint.TI9_layer	unnamed	no library, script or cosmetic names it
+Hero_Slark.DarkPact.Cast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slark.DarkPact.Cast.Layer	unnamed	no library, script or cosmetic names it
+Hero_Slark.DarkPact.PreCast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slark.DarkPact.PreCast.Layer	unnamed	no library, script or cosmetic names it
+Hero_Slark.Pounce.Cast.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slark.Pounce.Impact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slark.Pounce.Impact.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slark.Pounce.Leash.Immortal	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Slark.SaltwaterShiv.PreAttack	open	the server names it outside of spells and items
+Hero_Slark.SaltwaterShiv.Target	open	the server names it outside of spells and items
+Hero_Snapfire.Foley	unnamed	no library, script or cosmetic names it
+Hero_Snapfire.Melee	unnamed	no library, script or cosmetic names it
+Hero_Snapfire.Shotgun.Target	open	the server names it outside of spells and items
+Hero_Snapfire.SpitOut.Projectile	needed	snapfire_spit_creep, its ArcingUnit
+Hero_Sniper.Attack.DT20	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sniper.Attack.Layer	unnamed	no library, script or cosmetic names it
+Hero_Sniper.DuckTarget	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sniper.HeadShot	silent	it has no clip
+Hero_Sniper.MKG_ShrapnelShatter	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sniper.MKG_ShrapnelShoot	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sniper.MKG_attack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sniper.MKG_impact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Spectre.Arcana.AltRun	unnamed	no library, script or cosmetic names it
+Hero_Spectre.Arcana.Gesture	unnamed	no library, script or cosmetic names it
+Hero_Spectre.ArcanaProgressComplete	open	the client names it
+Hero_Spectre.ArcanaProgressNormal	open	the client names it
+Hero_Spectre.Attack.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Spectre.DaggerCast.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Spectre.ShadowStep.Reality	needed	spectre_reality, missile
+Hero_Spirit_Breaker.Charge.Impact	needed	spirit_breaker_charge_of_darkness, missile
+Hero_Spirit_Breaker.ChargeOfDarkness.FP	needed	spirit_breaker_charge_of_darkness, cast
+Hero_Spirit_Breaker.GreaterBash.Creep	needed	spirit_breaker_charge_of_darkness, missile; spirit_breaker_greater_bash, its CascadingBashes
+Hero_Spirit_Breaker.Magnet.Redirect	open	the server names it outside of spells and items
+Hero_StormSpirit.ElectricVortex	open	the client names it
+Hero_StormSpirit.Orchid_BallLightning	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_StormSpirit.Overload	open	the server names it outside of spells and items
+Hero_StormSpirit.StaticRemnantExplode	needed	storm_spirit_static_remnant, its StaticRemnantThinker
+Hero_Sven.Automaton.Footsteps	unnamed	no library, script or cosmetic names it
+Hero_Sven.Automaton.Footsteps.Layer	unnamed	no library, script or cosmetic names it
+Hero_Sven.GodsStrength.Attack	unnamed	no library, script or cosmetic names it
+Hero_Sven.GodsStrength.PreAttack	unnamed	no library, script or cosmetic names it
+Hero_Sven.GreatCleave.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sven.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sven.IronWill	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Sven.Layer.GodsStrength	unnamed	no library, script or cosmetic names it
+Hero_Sven.SignetLayer	unnamed	no library, script or cosmetic names it
+Hero_Sven.Taunt2024	unnamed	no library, script or cosmetic names it
+Hero_Sven.WarCry.Shield	unnamed	no library, script or cosmetic names it
+Hero_Sven.WarCry.Signet	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Techies.Attack.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Techies.Fireworks	unnamed	no library, script or cosmetic names it
+Hero_Techies.MinefieldSign.Detonate	needed	techies_minefield_sign, its Aura
+Hero_Techies.MinefieldSign.Trigger	needed	techies_minefield_sign, its Scepter
+Hero_Techies.RemoteMine.Activate	unnamed	no library, script or cosmetic names it
+Hero_Techies.RemoteMine.Detonate.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Techies.RemoteMine.Toss	open	code of Techies_RemoteMines names it, which has no number
+Hero_Techies.Snort	unnamed	no library, script or cosmetic names it
+Hero_Techies.StasisTrap.Plant	open	code of Techies_SnareTrap names it, which has no number
+Hero_Techies.StickyBomb.Plant	needed	techies_sticky_bomb, its Countdown
+Hero_Techies.StickyBomb.Priming	needed	techies_sticky_bomb, its StickyBombThrow
+Hero_Techies.Suicide	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Techies.Suicide.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_TemplarAssassin.HiddenReach.Cast	open	the server names it outside of spells and items
+Hero_TemplarAssassin.HiddenReach.Portals	unnamed	no library, script or cosmetic names it
+Hero_TemplarAssassin.HiddenReach.TeleportIn	unnamed	no library, script or cosmetic names it
+Hero_TemplarAssassin.Meld.Move	open	the server names it outside of spells and items
+Hero_TemplarAssassin.PsiBlade.Resonance	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_TemplarAssassin.Refraction.Absorb	unnamed	no library, script or cosmetic names it
+Hero_TemplarAssassin.Refraction.Damage	needed	modifier_templar_assassin_refraction_damage, other code
+Hero_Terrorblade.Foley	unnamed	no library, script or cosmetic names it
+Hero_Terrorblade.Metamorphosis.Fear	needed	terrorblade_metamorphosis, its Thinker
+Hero_Terrorblade.Metamorphosis.Scepter	needed	terrorblade_metamorphosis, its Thinker
+Hero_Terrorblade.morph_Death	unnamed	no library, script or cosmetic names it
+Hero_Terrorblade.morph_Foley	unnamed	no library, script or cosmetic names it
+Hero_Terrorblade.morph_Footstep	unnamed	no library, script or cosmetic names it
+Hero_Terrorblade_Morphed.Attack	unnamed	no library, script or cosmetic names it
+Hero_Terrorblade_Morphed.preAttack	unnamed	no library, script or cosmetic names it
+Hero_Terrorblade_Morphed.projectileImpact	unnamed	no library, script or cosmetic names it
+Hero_Tidehunter.Arcana.Fish.FishEaten	open	the client names it
+Hero_Tidehunter.Arcana.Fish.FishEatenGoalAchieved	open	the client names it
+Hero_Tidehunter.Arcana.Ravage.HitHeroAboveThreshold	open	the client names it
+Hero_Tidehunter.Arcana.Ravage.HitHeroBelowThreshold	open	the client names it
+Hero_Tidehunter.Arcana.Ravage.HitHeroFiveOrAbove	open	the client names it
+Hero_Tidehunter.Arcana.run_alt	unnamed	no library, script or cosmetic names it
+Hero_Tidehunter.ArmsOfTheDeep	open	code of Tidehunter_ArmOfTheDeep names it, which has no number
+Hero_Tidehunter.ArmsOfTheDeep.Stun	open	code of Tidehunter_ArmOfTheDeep names it, which has no number
+Hero_Tidehunter.Automaton.Footsteps	unnamed	no library, script or cosmetic names it
+Hero_Tidehunter.Automaton.Footsteps.Layer	unnamed	no library, script or cosmetic names it
+Hero_Tidehunter.DeadInTheWater.Destroy	open	code of Tidehunter_Anchor_Unit names it, which has no number
+Hero_Tidehunter.DeadInTheWater.Drag	needed	modifier_tidehunter_dead_in_the_water, each beat
+Hero_Tidehunter.Gush.AghsProjectile	open	code of PushWave names it, which has no number
+Hero_Tidehunter.IdleLoop.Automaton	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tidehunter.LeviathansCatch	open	code of Tidehunter_Fish names it, which has no number
+Hero_Tidehunter.Ravage.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tidehunter.Ravage.ArcanaLayer	unnamed	no library, script or cosmetic names it
+Hero_Tinker.DefensiveMatrix.Cast	open	code of Tinker_Defensive_Matrix names it, which has no number
+Hero_Tinker.DefensiveMatrix.Target	needed	item_sphere, its Absorb
+Hero_Tinker.GridEffect	unnamed	no library, script or cosmetic names it
+Hero_Tinker.Heat-Seeking_Missile.Impact	open	code of Tinker_HeatSeekingMissile names it, which has no number
+Hero_Tinker.Heat-Seeking_Missile_Dud	open	code of Tinker_HeatSeekingMissile names it, which has no number
+Hero_Tinker.March_of_the_Machines.Cast.Rollermawster	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tinker.March_of_the_Machines.Cosmic	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tinker.March_of_the_Machines.Cosmic.Layer	unnamed	no library, script or cosmetic names it
+Hero_Tinker.MechaBoots.Loop	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_TinkerTurret.Impact	open	code of Tinker_Turret_Drop_Thinker names it, which has no number
+Hero_Tiny.CraggyExterior	unnamed	no library, script or cosmetic names it
+Hero_Tiny.Death_01	open	the server names it outside of spells and items
+Hero_Tiny.Death_02	open	the server names it outside of spells and items
+Hero_Tiny.Death_03	open	the server names it outside of spells and items
+Hero_Tiny.Death_04	open	the server names it outside of spells and items
+Hero_Tiny.Footsteps1	unnamed	no library, script or cosmetic names it
+Hero_Tiny.Footsteps2	unnamed	no library, script or cosmetic names it
+Hero_Tiny.Footsteps3	unnamed	no library, script or cosmetic names it
+Hero_Tiny.Prestige.Grab	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tiny.Prestige.Target	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tiny.Prestige.Throw	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tiny_Prestige.Attack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tiny_Prestige.PreAttack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tiny_Tree.PreAttack	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Treant.Foley	unnamed	no library, script or cosmetic names it
+Hero_Treant.LeechSeed.Target	unnamed	no library, script or cosmetic names it
+Hero_Treant.LeechSeed.Tick	needed	modifier_treant_leech_seed_slow, gone; modifier_treant_leech_seed_slow, put on
+Hero_Treant.LivingArmor.Target.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Treant.LivingArmor.Target.ti7_layer	unnamed	no library, script or cosmetic names it
+Hero_Treant.NaturesGrasp.Damage	needed	modifier_treant_natures_grasp_damage, each beat; treant_natures_grasp, its Bonus
+Hero_Treant.NaturesGrasp.Destroy	needed	treant_natures_grasp, its Thinker
+Hero_Treant.NaturesGrasp.Spawn	needed	treant_natures_grasp, its Thinker
+Hero_Treant.NaturesGrasp.Spawn.Layer	unnamed	no library, script or cosmetic names it
+Hero_Treant.NaturesGuise.Off	needed	treant_natures_guise, its Walking
+Hero_TrollWarlord.BattleTrance.Cast.Team	unnamed	no library, script or cosmetic names it
+Hero_TrollWarlord.BerserkersRage.Stun	open	code of DarkCarnival_MorphlingAutomaton_TrollWarlordFervor names it, and other code of the server
+Hero_TrollWarlord.Rampage.Cast	open	code of Troll_Warlord_Rampage names it, which has no number
+Hero_TrollWarlord.Rampage.Cast.Team	open	code of Troll_Warlord_Rampage names it, which has no number
+Hero_Tusk.DrinkingBuddies.Cast	needed	tusk_drinking_buddies, cast; tusk_drinking_buddies, its Pull
+Hero_Tusk.FrozenSigil.Cast	open	code of Tusk_FrozenSigil names it, which has no number
+Hero_Tusk.IceShards.Cast.Penguin	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tusk.IceShards.Penguin	unnamed	no library, script or cosmetic names it
+Hero_Tusk.Snowball.Ally	needed	tusk_snowball, its Friendly
+Hero_Tusk.Snowball.Stun	open	the server names it outside of spells and items
+Hero_Tusk.Snowball.Stun.Small	open	the server names it outside of spells and items
+Hero_Tusk.TagTeam.Layer	unnamed	no library, script or cosmetic names it
+Hero_Tusk.TagTeam.Target	open	the server names it outside of spells and items
+Hero_Tusk.WalrusPunch.Cast	open	the server names it outside of spells and items
+Hero_Tusk.WalrusPunch.Damage	needed	modifier_tusk_walrus_punch_air_time, other code
+Hero_Tusk.WalrusPunch.Target.2023	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Tusk.WalrusPunch.layer	unnamed	no library, script or cosmetic names it
+Hero_Underlord.Portal.Destroy	unnamed	no library, script or cosmetic names it
+Hero_Underlord.Portal.Out	open	code of Underlord_Portal_Warp_Channel names it, which has no number
+Hero_Undying.Bite.Target	open	the server names it outside of spells and items
+Hero_Undying.Decay.Cast.PaleAugur	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Undying.Decay.Target	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Undying.Decay.Target.PaleAugur	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Undying.Decay.Transfer	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Undying.Decay.Transfer.PaleAugur	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Undying.FleshGolem.Aura	unnamed	no library, script or cosmetic names it
+Hero_Undying.Foley	unnamed	no library, script or cosmetic names it
+Hero_Undying.Mausoleum	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Undying.SoulRip.Ally	unnamed	no library, script or cosmetic names it
+Hero_Undying.SoulRip.Enemy	unnamed	no library, script or cosmetic names it
+Hero_Undying.Taunt.Golem	open	scripts/workshop_import_templates/template_undying_flesh_golem.txt names it
+Hero_Undying.Tombstone.Destruction	unnamed	no library, script or cosmetic names it
+Hero_Undying.Tombstone.Enter	needed	undying_tombstone, its TombstoneGrab; undying_tombstone, its TombstoneUnitGrab
+Hero_Undying.Tombstone.Exit	needed	undying_tombstone, its Bunker; undying_tombstone, its TombstoneGrab
+Hero_Undying.Tombstone.Spawn.DT	unnamed	no library, script or cosmetic names it
+Hero_Undying_Golem.Attack	open	the server names it outside of spells and items
+Hero_Undying_Golem.Footsteps	unnamed	no library, script or cosmetic names it
+Hero_Ursa.Earthshock.Layer.TI10	unnamed	no library, script or cosmetic names it
+Hero_Ursa.Earthshock.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Ursa.Enrage.Shard	unnamed	no library, script or cosmetic names it
+Hero_VengefulSpirit.MagicMissile.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_VengefulSpirit.MagicMissileImpact.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_VengefulSpirit.Missile.Cast.TI8.Layer	unnamed	no library, script or cosmetic names it
+Hero_VengefulSpirit.Missile.Target.TI8.Layer	unnamed	no library, script or cosmetic names it
+Hero_Venomancer.IdleLoop.Mech	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Venomancer.Latent_Poison	open	code of Venomancer_Latent_Poison names it, which has no number
+Hero_Venomancer.NoxiousPlague.Damage	needed	modifier_venomancer_noxious_plague_primary, each beat; modifier_venomancer_noxious_plague_secondary, each beat
+Hero_Venomancer.NoxiousPlague.Damage2nd	unnamed	no library, script or cosmetic names it
+Hero_Venomancer.PlagueWard	silent	it has no clip
+Hero_Venomancer.PoisonNovaImpact	open	code of PoisonNova_Thinker names it, which has no number
+Hero_Venomancer.Snakebite.Punish	open	the server names it outside of spells and items
+Hero_Viper.NetherToxin	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Viper.NetherToxin.Damage	needed	modifier_viper_nethertoxin, each beat
+Hero_Viper.NetherToxin.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Viper.NoseDive.Impact	needed	modifier_viper_nose_dive, other code
+Hero_Viper.PoisonBurst	needed	modifier_viper_poison_attack_slow, gone
+Hero_Visage.SilentGrave	needed	visage_silent_as_the_grave, cast
+Hero_Visage.SummonFamiliars.Recall	needed	visage_summon_familiars_recall, its Recall
+Hero_VoidSpirit.AetherRemnant.Destroy	needed	void_spirit_aether_remnant, its Unit
+Hero_VoidSpirit.AetherRemnant.Spawn_lp	needed	void_spirit_aether_remnant, its Unit
+Hero_VoidSpirit.AetherRemnant.Target	needed	modifier_void_spirit_aether_remnant_pull, gone
+Hero_VoidSpirit.AetherRemnant.Triggered	open	code of DarkCarnival_MorphlingAutomaton_AetherRemnant names it, and other code of the server
+Hero_VoidSpirit.AstralStep.MarkExplosionAOE	unnamed	no library, script or cosmetic names it
+Hero_VoidSpirit.AstralStep.Target	unnamed	no library, script or cosmetic names it
+Hero_VoidSpirit.Dissimilate.Stun	open	the server names it outside of spells and items
+Hero_VoidSpirit.Dissimilate.TeleportIn	open	code of Item_DarkCarnival_Relic_RiftAidKit_Passenger names it, and other code of the server
+Hero_VoidSpirit.Pulse.Target	open	code of VoidSpirit_ResonantPulse_Ring_DC names it, and other code of the server
+Hero_Warlock.FatalBondsDamage	open	code of Item_DarkCarnival_Relic_FatalBonds names it, and other code of the server
+Hero_Warlock.Incantations	unnamed	no library, script or cosmetic names it
+Hero_Warlock.ShadowWord	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Warlock.ShadowWord.TI9	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Warlock.ShadowWord.TI9_layer	unnamed	no library, script or cosmetic names it
+Hero_Windrunner.AltRun.Arcana	unnamed	no library, script or cosmetic names it
+Hero_Windrunner.Arcana.DamageTick	open	the client names it
+Hero_Windrunner.Arcana.FocusFireSuccess	open	the client names it
+Hero_Windrunner.Focusfire.Arcana.Layer	needed	modifier_windrunner_focusfire, each beat
+Hero_Windrunner.Powershot.Channel	unnamed	no library, script or cosmetic names it
+Hero_Windrunner.Powershot.FalconBow	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Windrunner.PowershotDamage	open	the server names it outside of spells and items
+Hero_Windrunner.ShackleshotBind.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Windrunner.ShackleshotBind.TI8_layer	unnamed	no library, script or cosmetic names it
+Hero_Windrunner.ShackleshotStun	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Windrunner.ShackleshotStun.TI8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Windrunner.ShackleshotStun.TI8_layer	unnamed	no library, script or cosmetic names it
+Hero_Winter_Wyvern.SplinterBlast.Splinter	open	code of AghsFort_BossWinterWyvern_Cold_Embrace_Thinker names it, and other code of the server
+Hero_Wisp.Relocate.Arc	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.Return.Arc	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.Spirits.Destroy	open	code of DarkCarnival_Aghanim_ReviveCrystal names it, and other code of the server
+Hero_Wisp.Spirits.Loop.Muerta	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.Spirits.Muerta.Layer	unnamed	no library, script or cosmetic names it
+Hero_Wisp.Spirits.Target	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.Spirits.Target.Muerta	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.Spirits.Target.Muerta.Layer	unnamed	no library, script or cosmetic names it
+Hero_Wisp.Spirits.TargetCreep	open	code of Item_DarkCarnival_Relic_WispSpirits names it, and other code of the server
+Hero_Wisp.TeleportIn	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.TeleportIn.Arc	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.TeleportOut	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Wisp.TeleportOut.Arc	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_WitchDoctor.Bonkers.Call	unnamed	no library, script or cosmetic names it
+Hero_WitchDoctor.Item.GrisGris	needed	item_grisgris, other code
+Hero_WitchDoctor.Maledict_CastFail	open	the server names it outside of spells and items
+Hero_WitchDoctor.Maledict_Loop	open	the client names it
+Hero_WitchDoctor.Maledict_Tick	needed	witch_doctor_maledict, its Maledict
+Hero_WitchDoctor.Malpractice.Target	needed	witch_doctor_maledict, missile
+Hero_WitchDoctor.Paralyzing_Cask_Bounce.Bonkers	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_WitchDoctor.Paralyzing_Cask_Bounce.ti8	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_WitchDoctor.Paralyzing_Cask_Bounce.ti8_layer	unnamed	no library, script or cosmetic names it
+Hero_WitchDoctor.Paralyzing_Cask_Cast.Bonkers	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_WitchDoctor.Voodoo_Restoration.Loop	open	the client names it
+Hero_Zeus.BlinkDagger.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Zuus.ArcLightning.Target	needed	modifier_zuus_heavenly_jump, each beat; zuus_arc_lightning, its ArcLightning
+Hero_Zuus.GodsWrath.PreCast.Arcana	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Zuus.GodsWrath.Target	needed	zuus_thundergods_wrath, its ThundergodsWrathThinker
+Hero_Zuus.LightningBolt.Cast.Righteous	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Zuus.LightningBolt.Cloud	open	the server names it outside of spells and items
+Hero_Zuus.LightningBolt.Righteous	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Hero_Zuus.LightningHands.Cast	open	the server names it outside of spells and items
+Hero_Zuus.LightningHands.Target	needed	zuus_arc_lightning, its ArcLightning
+Hero_Zuus.Righteous.Layer	unnamed	no library, script or cosmetic names it
+Hero_razor.Attack.Melee	open	code of Razor_Arcana names it, which has no number
+Hero_razor.Attack.Ring	unnamed	no library, script or cosmetic names it
+Hero_razor.lightning	needed	modifier_razor_eye_of_the_storm, each beat
+HotPotato.Ow	seasonal	of the event file game_sounds_greevil
+Icewrack_Pup.Alert	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.Breath	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.Flee	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.Footsteps	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.Happy	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.Pant	open	the server names it outside of spells and items
+Icewrack_Pup.Scritch	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.Ult.Howl	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.Yawn	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.idle_alt_bark	unnamed	no library, script or cosmetic names it
+Icewrack_Pup.idle_alt_shake	unnamed	no library, script or cosmetic names it
+InspectorCam.Activate	open	the client names it
+Item.AbyssalBlade.Blink	open	code of Horizon names it, which has no number
+Item.AsceticCap	unnamed	no library, script or cosmetic names it
+Item.BlackPowder	open	the server names it outside of spells and items
+Item.BloodGrenade.Target	needed	item_blood_grenade, its Thinker; item_bloodslinger, its Thinker
+Item.Brooch.Cast	unnamed	no library, script or cosmetic names it
+Item.Brooch.Target.Melee	unnamed	no library, script or cosmetic names it
+Item.Brooch.Target.Ranged	unnamed	no library, script or cosmetic names it
+Item.Bullwhip.Ally	open	code of Bullwhip names it, which has no number
+Item.CladdishSpyglass	unnamed	no library, script or cosmetic names it
+Item.DropRecipeShop	unnamed	no library, script or cosmetic names it
+Item.DropRecipeWorld	open	the server names it outside of spells and items
+Item.DropShop	unnamed	no library, script or cosmetic names it
+Item.GreevilWhistle	seasonal	of the event file game_sounds_greevil
+Item.GreevilWhistle.Return	seasonal	of the event file game_sounds_greevil
+Item.GuardianGreaves.Target	needed	item_guardian_greaves, cast
+Item.LotusOrb.Activate	open	the server names it outside of spells and items
+Item.PhilosophersStone.Consume	unnamed	no library, script or cosmetic names it
+Item.PickUpGemWorld	unnamed	no library, script or cosmetic names it
+Item.PickUpRecipeShop	unnamed	no library, script or cosmetic names it
+Item.PickUpRecipeWorld	unnamed	no library, script or cosmetic names it
+Item.PickUpRingWorld	unnamed	no library, script or cosmetic names it
+Item.PickUpShop	unnamed	no library, script or cosmetic names it
+Item.PigPole.Target	open	code of PigletPole names it, which has no number
+Item.StarEmblem.Enemy	unnamed	no library, script or cosmetic names it
+Item.Stormcrafter.Lightning	needed	item_stormcrafter, its Stormcrafter
+Item.TI11.DuelProjectile	seasonal	of the event file game_sounds_greevil
+Item.TI11.DuelProjectileImpact	seasonal	of the event file game_sounds_greevil
+Item.Wards.Activate	unnamed	no library, script or cosmetic names it
+Item.WitchBlade.Target	needed	item_stormcrafter, its Stormcrafter
+Item_HydrasBreath.Cast	needed	item_hydras_breath, cast
+Item_HydrasBreath.Impact	needed	item_hydras_breath, its Thinker
+Lantern.Off	open	code of Lamp_Use names it, which has no number
+LoneDruid_SpiritBear.Return	needed	lone_druid_spirit_bear_return, end of channel
+LoneDruid_SpiritBear.ReturnStart	needed	lone_druid_spirit_bear_return, end of channel
+LoneDruid_TrueForm_Footsteps	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx	open	the client names it
+Loot_Drop_Sfx_Ancient	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Arcana	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Common	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Immortal	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Legendary	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Minor	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Mythical	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Rare	unnamed	no library, script or cosmetic names it
+Loot_Drop_Sfx_Uncommon	unnamed	no library, script or cosmetic names it
+Loot_Drop_Stinger_Ancient	open	the client names it
+Loot_Drop_Stinger_Arcana	open	the client names it
+Loot_Drop_Stinger_Immortal	open	the client names it
+Loot_Drop_Stinger_Legendary	open	the client names it
+Loot_Drop_Stinger_Mythical	open	the client names it
+Loot_Drop_Stinger_Rare	open	the client names it
+Loot_Drop_Stinger_Short	open	the client names it
+Loot_Drop_Stinger_Uncommon	open	the client names it
+LotusPool.Channel	open	code of Passive_Lotus_Pool names it, which has no number
+Marci_Pet.Alert	unnamed	no library, script or cosmetic names it
+Marci_Pet.Breath	unnamed	no library, script or cosmetic names it
+Marci_Pet.Flee	unnamed	no library, script or cosmetic names it
+Marci_Pet.Footsteps	unnamed	no library, script or cosmetic names it
+Marci_Pet.Happy	unnamed	no library, script or cosmetic names it
+Marci_Pet.Pant	unnamed	no library, script or cosmetic names it
+Marci_Pet.Scritch	unnamed	no library, script or cosmetic names it
+Marci_Pet.Ult.Howl	unnamed	no library, script or cosmetic names it
+Marci_Pet.Yawn	unnamed	no library, script or cosmetic names it
+Marci_Pet.idle_alt_bark	unnamed	no library, script or cosmetic names it
+Marci_Pet.idle_alt_shake	unnamed	no library, script or cosmetic names it
+MegaCreeps.Dire	open	the server names it outside of spells and items
+MegaCreeps.Dire.Ancient	unnamed	no library, script or cosmetic names it
+MegaCreeps.Radiant	open	the server names it outside of spells and items
+MegaCreeps.Radiant.Ancient	unnamed	no library, script or cosmetic names it
+Melee.Attack	silent	it has no clip
+Miniboss.Tormenter.Base.Close	unnamed	no library, script or cosmetic names it
+Miniboss.Tormenter.Base.Open	unnamed	no library, script or cosmetic names it
+Miniboss.Tormenter.Reflect0	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Reflect1	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Reflect2	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Reflect3	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Reflect4	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Reflect5	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Reflect6	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Reflect7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Miniboss.Tormenter.Spawn	open	the server names it outside of spells and items
+Muerta_ReleaseEvent.UI_Assist_Feedback	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_InitialSlideIn_Feedback	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_InitialSlideIn_VO	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_InitialSlideIn_VO_AsMuerta	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_InitialSlideIn_VO_TargetIsMuerta	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_Kill_Feedback	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_Kill_VO	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_Killed_Feedback	unnamed	no library, script or cosmetic names it
+Muerta_ReleaseEvent.UI_Killed_VO	unnamed	no library, script or cosmetic names it
+NeutralItem.TeleportToStash	open	code of LootDrop_Thinker names it, which has no number
+NeutralLootDrop.Notification	unnamed	no library, script or cosmetic names it
+NeutralLootDrop.Spawn	open	the server names it outside of spells and items
+NeutralLootDrop.TierComplete	unnamed	no library, script or cosmetic names it
+NeutralStack.Success	open	the server names it outside of spells and items
+NewBloom2024.Dragon.Defeat	unnamed	no library, script or cosmetic names it
+NewBloom2024.Dragon.Idle	unnamed	no library, script or cosmetic names it
+NewBloom2024.Dragon.Rampage.2d	unnamed	no library, script or cosmetic names it
+NewBloom2024.Dragon.Rampage.Dire	cosmetic	scripts/items/items_game.txt gives it to a worn item
+NewBloom2024.Dragon.Rampage.Radiant	cosmetic	scripts/items/items_game.txt gives it to a worn item
+NewBloom2024.Dragon.Spawn	unnamed	no library, script or cosmetic names it
+Outpost.Reward	unnamed	no library, script or cosmetic names it
+ParticleDriven.Firecrackers	unnamed	no library, script or cosmetic names it
+ParticleDriven.Fountain.Loopable	unnamed	no library, script or cosmetic names it
+ParticleDriven.Rocket.Explode	unnamed	no library, script or cosmetic names it
+ParticleDriven.Rocket.Launch	unnamed	no library, script or cosmetic names it
+PauseMinigame.MusicalChairs.Stop	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.Dance.Track1	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.HeroHunt	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.HeroHunt.OtherHit	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.HeroHunt.OtherMiss	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.HeroHunt.Resolve	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.HeroHunt.SelfHit	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.HeroHunt.SelfMiss	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.Lose	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.NoAnswer	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.Selection	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.WhackAMeepo.Ow	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.WhackAMeepo.Popup	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.WhackAMeepo.Whack	seasonal	of the event file game_sounds_greevil
+PauseMinigame.TI10.Win	seasonal	of the event file game_sounds_greevil
+Protector.Destroy	open	the server names it outside of spells and items
+Quickbuy.Available	open	the client names it
+Quickbuy.ClearMarkForBuy	unnamed	no library, script or cosmetic names it
+Quickbuy.MarkForBuy	open	the client names it
+Radiant.ancient.Destruction	unnamed	no library, script or cosmetic names it
+Reef.Morning	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Reef.Night	cosmetic	scripts/items/items_game.txt gives it to a worn item
+RiverPaint.Cast	open	code of RiverPainter names it, which has no number
+Roshan.Footstep.VS	unnamed	no library, script or cosmetic names it
+Roshan.Knockback	needed	modifier_roshan_moving, each beat
+Roshan.Knockback.Creep	needed	modifier_roshan_moving, each beat
+Roshan.RevengeRoar.Local	open	the server names it outside of spells and items
+Roshan.Throw.Impact	needed	modifier_roshan_grab_thrown, gone
+RoshanDT.Beg.LF	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.Candy.Target	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.DeathLava	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.Fireball.Cast	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.Fireball.Start	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.Fireball.Target	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.Halloween_Apocalypse	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.Shell	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.SunStrike.Charge	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.SunStrike.Ignite	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.TakeoverScream.Layer	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.TakeoverSlam	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.TakeoverStinger	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.Toss	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.WaveOfForce.Cast	seasonal	of the event file game_sounds_roshan_hallowee
+RoshanDT.WaveOfForce.Start	seasonal	of the event file game_sounds_roshan_hallowee
+Rune.XP	needed	crystal_maiden_brilliance_aura, cast
+SCOREBOARD_APPEAR	unnamed	no library, script or cosmetic names it
+SeasonalConsumable.Balloon.Bounce	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Balloon.Inflate	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Balloon.Pop	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Balloon.Release	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Balloon.Spawn	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Dragon.Destroyed	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Dragon.Spawn	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Firecrackers.Explode	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.NewBloomTree.Target	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Pie.Impact	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.Pie.Projectile	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.HotPotato.Cast	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.HotPotato.Explode	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.HotPotato.Hot	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.HotPotato.Projectile	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.HotPotato.Target	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.Close	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.Emit	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.ItemVanish	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.Loop	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.Open	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.RevealedDog	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.RevealedForest	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.RevealedGiantHead	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.RevealedPhoenix	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.Portal.RevealedTrampoline	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.SoccerBall.Bounce	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.SoccerBall.Cast	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.SoccerBall.Fail	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.SoccerBall.Goal	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI10.SoccerBall.Impact	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Balloon.Bounce	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Balloon.Pop	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Balloon.Spawn	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Banner.Spawn	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Monkey.AngryMonkey	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Monkey.HappyMonkey	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Monkey.ProjectileImpact	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Monkey.ProjectileThrow	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Monkey.Spawn	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.Dig	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.GhostAttack	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.PudglingFart	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.PudglingGreeting	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.PudglingRot	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedBabyRoshan	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedDancingSkeleton	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedFrog	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedGhost	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_0	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_1	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_2	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_3	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_4	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_5	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_6	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_7	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedLoot_8	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedSkeleton	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedSpiders	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedSquirrel	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedTreasure	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.RevealedTurtle	seasonal	of the event file game_sounds_greevil
+SeasonalConsumable.TI9.Shovel.Stun	seasonal	of the event file game_sounds_greevil
+Shop.Available	open	the server names it outside of spells and items
+Shop.Unavailable	open	the client names it
+Shrine.Recharged	open	code of FillerThinker names it, which has no number
+Spirit_Breaker.Death	silent	it has no clip
+Spraywheel.Paint	open	the client names it
+TI11.Bubbles.Cast	seasonal	of the event file game_sounds_greevil
+TI9_ConsumableInstrument.Drum.Hit	seasonal	of the event file game_sounds_greevil
+TI9_ConsumableInstrument.Drum.Loop	seasonal	of the event file game_sounds_greevil
+TestBeep.1	unnamed	no library, script or cosmetic names it
+TestBeep.2	unnamed	no library, script or cosmetic names it
+TormenterBells.1	cosmetic	scripts/items/items_game.txt gives it to a worn item
+TormenterBells.2	cosmetic	scripts/items/items_game.txt gives it to a worn item
+TormenterBells.3	cosmetic	scripts/items/items_game.txt gives it to a worn item
+TormenterBells.4	cosmetic	scripts/items/items_game.txt gives it to a worn item
+TormenterBells.5	cosmetic	scripts/items/items_game.txt gives it to a worn item
+TormenterBells.6	cosmetic	scripts/items/items_game.txt gives it to a worn item
+TormenterBells.7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+TormenterBells.8	unnamed	no library, script or cosmetic names it
+Tower.Dire.Attack.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Tower.HeroImpact	open	the server names it outside of spells and items
+Tower.Radiant.Attack.TI10	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Tutorial.NPXDEM_1	retired	of the tutorial
+Tutorial.NPXDEM_10	retired	of the tutorial
+Tutorial.NPXDEM_11	retired	of the tutorial
+Tutorial.NPXDEM_2	retired	of the tutorial
+Tutorial.NPXDEM_3	retired	of the tutorial
+Tutorial.NPXDEM_4	retired	of the tutorial
+Tutorial.NPXDEM_5	retired	of the tutorial
+Tutorial.NPXDEM_6	retired	of the tutorial
+Tutorial.NPXDEM_7	retired	of the tutorial
+Tutorial.NPXDEM_8	retired	of the tutorial
+Tutorial.NPXDEM_9	retired	of the tutorial
+Tutorial.Next	unnamed	no library, script or cosmetic names it
+Tutorial.Notice.Speech	unnamed	no library, script or cosmetic names it
+Tutorial.TaskCompleted	unnamed	no library, script or cosmetic names it
+Tutorial.TaskProgress	unnamed	no library, script or cosmetic names it
+TwinGate.Channel.End	needed	twin_gate_portal_warp, end of channel
+UI.Bounty.Claimed	open	the client names it
+UI.Bounty.Failed	open	the client names it
+UI.Bounty.On	open	the server names it outside of spells and items
+UI.Bounty.Reminder	open	the client names it
+UI.Deny.Ranged	open	the server names it outside of spells and items
+Undying_Zombie.Spawn	open	code of DarkCarnival_UndyingClown_Tombstone_Aura names it, and other code of the server
+UnitMovement.OnIce.NoSkates	seasonal	of the event file game_sounds_greevil
+UnitMovement.OnIce.Skates	seasonal	of the event file game_sounds_greevil
+Unpause.Countdown	open	the client names it
+Visage_Familar.BellToll	unnamed	no library, script or cosmetic names it
+Visage_Familar.Recall.Begin	needed	visage_summon_familiars_recall, its Recall
+Visage_Familar.Recall.End	needed	visage_summon_familiars_recall, its Recall
+Visage_Familar.StoneForm.Cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Visage_Familar.StoneForm.Cast.Tolling	cosmetic	scripts/items/items_game.txt gives it to a worn item
+Waitingforplayers_Boost_Hit	unnamed	no library, script or cosmetic names it
+Waitingforplayers_Boost_Shared	unnamed	no library, script or cosmetic names it
+Warlock_Imp.Explode	open	code of Warlock_Imp_ExplodeThinker names it, which has no number
+WeaponImpact_Common.Wood	unnamed	no library, script or cosmetic names it
+announcer_ad_countdown_01	open	the client names it
+announcer_ad_countdown_02	open	the client names it
+announcer_ad_countdown_03	open	the client names it
+announcer_ad_countdown_04	open	the client names it
+announcer_ad_yourturn	open	the client names it
+chat_wheel_pitch_shift	unnamed	no library, script or cosmetic names it
+chat_wheel_sound	open	the client names it
+coins_wager.x1	unnamed	no library, script or cosmetic names it
+coins_wager.x2	unnamed	no library, script or cosmetic names it
+coins_wager.x3	unnamed	no library, script or cosmetic names it
+compendium_levelup	unnamed	no library, script or cosmetic names it
+compendium_points	open	the client names it
+crowd.lv_01	unnamed	no library, script or cosmetic names it
+crowd.lv_02	unnamed	no library, script or cosmetic names it
+crowd.lv_03	unnamed	no library, script or cosmetic names it
+crowd.lv_04	unnamed	no library, script or cosmetic names it
+diretide_treasure.sfx	open	the client names it
+diretide_treasure.underscore	open	the client names it
+diretide_treasure.underscore.end	silent	it has no clip
+drodo_Courier.Footsteps	unnamed	no library, script or cosmetic names it
+drodo_Courier.Impact	unnamed	no library, script or cosmetic names it
+drodo_Courier.fish_catch	unnamed	no library, script or cosmetic names it
+drodo_Courier.fish_slam	unnamed	no library, script or cosmetic names it
+drodo_Courier.flutter	unnamed	no library, script or cosmetic names it
+drodo_Courier.idle	unnamed	no library, script or cosmetic names it
+frostivus_ui_select	unnamed	no library, script or cosmetic names it
+greevil_courier.pant_big_idle	unnamed	no library, script or cosmetic names it
+greevil_courier.pant_big_soft	unnamed	no library, script or cosmetic names it
+hero_bloodseeker.rupture_FP	needed	modifier_bloodseeker_rupture, gone; modifier_bloodseeker_rupture, put on
+hero_jakiro.macropyre.scepter	unnamed	no library, script or cosmetic names it
+hero_viper.PoisonAttack.Target	cosmetic	scripts/items/items_game.txt gives it to a worn item
+hero_viper.PoisonAttack.Target.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+hero_viper.poisonAttack.Cast.ti7	cosmetic	scripts/items/items_game.txt gives it to a worn item
+hero_viper.viperStrikeImpact	open	the client names it
+high_five.cast	cosmetic	scripts/items/items_game.txt gives it to a worn item
+high_five.cast.2023	cosmetic	scripts/items/items_game.txt gives it to a worn item
+high_five.cast.layer	unnamed	no library, script or cosmetic names it
+high_five.fail	open	code of Plus_HighFiveRequested names it, which has no number
+high_five.impact	cosmetic	scripts/items/items_game.txt gives it to a worn item
+high_five.impact.2023	cosmetic	scripts/items/items_game.txt gives it to a worn item
+high_five.impact.layer	unnamed	no library, script or cosmetic names it
+item_essence_distiller.ally	needed	item_essence_distiller, cast; item_essence_distiller, its Thinker
+item_essence_distiller.enemy	needed	item_essence_distiller, cast; item_essence_distiller, its Thinker
+item_flayers_wineskin	unnamed	no library, script or cosmetic names it
+item_foragers_kit.harvest	needed	modifier_foragers_kit, each beat
+item_giants_maul.target	open	the server names it outside of spells and items
+item_helm_undying	open	code of Item_Helm_Of_The_Undying_Active names it, which has no number
+item_pyrrhic_cloak.target	open	code of PyrrhicCloak names it, which has no number
+item_pyrrhic_cloak.victim	open	the server names it outside of spells and items
+item_searing_signet.activate	open	the server names it outside of spells and items
+item_serrated_shiv	open	the server names it outside of spells and items
+item_sisters_pall.activate	open	the server names it outside of spells and items
+item_stonefeather.armor	needed	item_stonefeather_satchel, cast; item_stonefeather_satchel, other code
+item_stonefeather.speed	needed	item_stonefeather_satchel, cast; item_stonefeather_satchel, other code
+jungle_map.monsoon	open	the client names it
+jungle_map.monsoon.start	unnamed	no library, script or cosmetic names it
+lightning.thunder	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.Footsteps	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.Footsteps_land	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.Impact	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chains	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chains_big	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chains_idle	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chest_creak	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chest_creak_big	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chest_creak_idle	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chest_latch	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chest_latch_big	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.chest_latch_idle	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.gold	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.gold_big	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.scratch	unnamed	no library, script or cosmetic names it
+lockjaw_Courier.scratch_final	unnamed	no library, script or cosmetic names it
+minipudge.ChainFoley	unnamed	no library, script or cosmetic names it
+minipudge_Wings.Light	unnamed	no library, script or cosmetic names it
+n_black_dragon.Fireball.Target	needed	black_dragon_fireball, its Dive
+n_creep_OgreBruiser.Smash.Stun	needed	eimermole_miners_slam, its Thinker; ogre_bruiser_ogre_smash, cast
+n_creep_Spawnlord.Freeze	open	the server names it outside of spells and items
+n_creep_dragonspawnOverseer.Death	unnamed	no library, script or cosmetic names it
+n_creep_dragonspawnSorc.Death	unnamed	no library, script or cosmetic names it
+n_creep_junglestalkerCommon.Death	unnamed	no library, script or cosmetic names it
+n_creep_junglestalkerElder.Death	unnamed	no library, script or cosmetic names it
+n_frogs.ArmOfTheDeep.Stun	needed	frogmen_arm_of_the_deep, missile; frogmen_congregation_of_the_deep, missile
+n_frogs.WaterBubble.Destroy	open	the server names it outside of spells and items
+powerup_01	unnamed	no library, script or cosmetic names it
+powerup_02	unnamed	no library, script or cosmetic names it
+powerup_03	unnamed	no library, script or cosmetic names it
+powerup_04	unnamed	no library, script or cosmetic names it
+powerup_05	unnamed	no library, script or cosmetic names it
+powerup_06	unnamed	no library, script or cosmetic names it
+rune_idle_01	unnamed	no library, script or cosmetic names it
+rune_idle_02	unnamed	no library, script or cosmetic names it
+rune_idle_03	unnamed	no library, script or cosmetic names it
+rune_idle_04	unnamed	no library, script or cosmetic names it
+rune_idle_05	unnamed	no library, script or cosmetic names it
+soundboard.2021.banjo_charge	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2021.choo_choo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2021.gong	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2021.slide	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2021.uh_oh	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2022.chicken	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2022.elephant	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2022.horn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2022.ricochet	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.2022.ticktock	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.a_net_net_da	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.a_nu_ka_idi_suda	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.aa_aaaaah	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.aaah_aaah_chto	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.absolutely_perfect	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.all_dead	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.annoyed_penguin	unnamed	no library, script or cosmetic names it
+soundboard.applause	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.applause.escalating	open	the client names it
+soundboard.awkward_cn	unnamed	no library, script or cosmetic names it
+soundboard.ay_ay_ay	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ay_ay_ay_cn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.bai_tuo_shei_qu	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.bockbock	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.bozhe_kak_eto_bolno	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.bozhe_ti_posmotri	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.brutal	unnamed	no library, script or cosmetic names it
+soundboard.cancao_da_sereia	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.carry_lina_cn	unnamed	no library, script or cosmetic names it
+soundboard.casperrr_laugh_ru	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ceb.start	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ceb.stop	open	the client names it
+soundboard.cerca_de_la_mueeerrrteee	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.charge	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.chick_chick_boom	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.chicken	unnamed	no library, script or cosmetic names it
+soundboard.chocada_passada	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.chto_eto_kakaya_zhest	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.chut_chut_ne_hvatilo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.clica_clica_clica_clica_pesado	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.combined_sword_cn	unnamed	no library, script or cosmetic names it
+soundboard.combo_de_la_muerte	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.coming_through_with_the_woooo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crash	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.cricket	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_bleed	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_die	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_fall	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_pathetic	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_peons	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_real_queen	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_reckoning	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_somebody_do_something	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crownfall_imperia_tired	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.crybaby	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.da_da_da_nyet	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_are_we_the_idiots	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_by_the_gods	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_dont_pick_fights_with_a_god	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_i_will_not_die_this_day	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_i_win	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_im_in_your_head	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_im_sorry_who_are_you_again	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_its_not_that_funny	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_look_at_me_i_quit	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_look_who_showed_up	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_oh_its_not_that_bad	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_ooh_ho_ho_ho	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_ran_out_of_steam	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_well_done_haha_i_love_it	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_whew_that_was_hard	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_wow	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_you_killed_me	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.darkcarnival_youre_doing_terribly	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_death	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_do_you_love_me	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_do_you_love_me_2	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_fear_calls	unnamed	no library, script or cosmetic names it
+soundboard.ddb_for_eternity	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_form_up	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_good_can_come_of_this	unnamed	no library, script or cosmetic names it
+soundboard.ddb_isnt_it_magical_papa	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_let_me_in	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_monsters_about	unnamed	no library, script or cosmetic names it
+soundboard.ddb_nicktashas_knickers	unnamed	no library, script or cosmetic names it
+soundboard.ddb_no	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_run_little_mouse	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_stupid_brave	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_twenty_years_preparing	unnamed	no library, script or cosmetic names it
+soundboard.ddb_very_wise	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_we_will_be_patient	unnamed	no library, script or cosmetic names it
+soundboard.ddb_you_have_failed_me	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ddb_you_will_be_dead	unnamed	no library, script or cosmetic names it
+soundboard.ding_ding	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide.black_cat	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide.ghost	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide.laugh	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide.nightmare	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide.scream	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide.stabby	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide2020.reward1	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide2020.reward2	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide2020.reward3	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide2020.reward4	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide2020.reward5	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide2020.reward6	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.diretide2020.reward7	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.drum_roll	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.duiyou_ne	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.e_agora_ou_nunca	unnamed	no library, script or cosmetic names it
+soundboard.easiest_money	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.echo_slama_jama	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ehto_g_g	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.eita_blblbl	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.encontrado_controlado_e_punido	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.eto_ge_popayx_feeda	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.eto_nenormalno	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.eto_prosto_netchto	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.eto_sochno	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.eto_takaya_dushka	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.eughahaha	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.reward1	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.reward2	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.reward3	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.reward4	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.reward5	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.rewardteam1	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.rewardteam2	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.rewardteam3	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.rewardteam4	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fall2021eventgame.rewardteam5	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fast_penguin	unnamed	no library, script or cosmetic names it
+soundboard.fight_fight_fight	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.fight_was_amazing	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.finally_got_you_cn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.flex	unnamed	no library, script or cosmetic names it
+soundboard.frog	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.frostivus_magic	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_crab	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_goodness	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_learn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_mistakes	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_personality	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_unreal	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_very_proud_of_you	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gabe_wisdom	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gan_ma_ne_xiong_di	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gao_fu_shuai	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.glados.disappointed	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.glados.probability_1	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.glados.probability_17	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.glados.probability_99	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.godly_hook_cn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.gods_green_earth	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.goodness_gracious	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.greevil_laughs	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.guys_ive_got_this_ru	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.happy_penguin	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.hasta_luego	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.headshake	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.hihihi_hello_team_hello	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.his_brain_is_so_big	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.hit_just_hit_destroy_ru	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.hit_more_ru	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.holy_moly	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.hu_lu_wa	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.hui_tian_mie	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.i_love_dota_so_much	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.i_saw_everything_its_his_fault_ru	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.jia_you	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.joga_facil_joga_lindo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.kak_boyge_te_byechenya	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.kak_dela	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.kiss	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.krasavchik	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.kreasa_kreasa	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.la_trrrampa_mortal	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.lai_ni_da	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.laugh	unnamed	no library, script or cosmetic names it
+soundboard.lets_play_dota	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.lian_dou_xiu_wai_la	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.liu_liu_liu	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.looking_spicy	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.money_and_bones	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.mosquitoes_cn	unnamed	no library, script or cosmetic names it
+soundboard.nakupuuu	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.nao_tem_mais_bkb	unnamed	no library, script or cosmetic names it
+soundboard.naturalizado_deus	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.necca_noooo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.new_year_drums	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.new_year_firecrackers	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.new_year_firecrackers2	unnamed	no library, script or cosmetic names it
+soundboard.new_year_firecrackers3	unnamed	no library, script or cosmetic names it
+soundboard.new_year_gong	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.new_year_pig	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.next_level	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ni_qi_bu_qi	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ni_xing_ni	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.no_chill	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.not_good_enough	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.nothing_that_can_stop_this_man	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.oh_my_god_what_oh_oh	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.oh_my_god_woo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.oh_very_cute	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ok_lets_see_whats_next_ru	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.omg_no_not_like_this	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.omnomnomnomnomnom	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.one_punch_man_cn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.one_v_five_cn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ooh_por_dios	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.overestimating_cn	unnamed	no library, script or cosmetic names it
+soundboard.ow	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.oy_oy_bezhat	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.oy_oy_oy	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.partida_tensa_partida_complicada	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.party_horn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.patience	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.piao_liang	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.pitch.boing	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.pitch.heehaw	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.pitch.moo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.pitch.oops	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.pitch.orchit	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.pitch.woopwoo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.playing_to_win	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.po_liang_lu	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.prosto_mwuah	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.que_dota_e_esse_cara	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.respect_buybacks	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.rimshot	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.rrrrrampage	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.sad_bone	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.save_you_cn	unnamed	no library, script or cosmetic names it
+soundboard.see_you_later_nerds	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.sinister_wind_cn	unnamed	no library, script or cosmetic names it
+soundboard.sleighbells	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.snore	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.so_miserable	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.sparkling_celebration	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ta_daaaa	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.takaya_haliava	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.that_was_questionable	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.theyre_doing_it_omg	unnamed	no library, script or cosmetic names it
+soundboard.ti10_truesight.321_lets_go	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.did_we_actually_win	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.every_game_like_the_last	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.ive_won_the_international	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.keyboard_not_working	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.moolah	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.no_more_tips	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.snail_walks_into_a_bar	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.sounds_good	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.stupidest_way_to_die	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.such_a_smart_idea	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10_truesight.youre_damn_crazy	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10eventgame.reward1	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10eventgame.reward2	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10eventgame.reward3	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10eventgame.reward4	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti10eventgame.reward5	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti3.kor_house	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti3.kor_immortality	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti3.kor_roshan	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti3.kor_scan	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti3.kor_yes_no	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti3.kor_yolo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.crowd_groan	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.head_bonk	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.kookaburra	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.monkey_biz	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.orangutan_kiss	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.record_scratch	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.skeeter	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.ti9.ta_daa	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.tian_huo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.tiao_zou_le	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.tiene_que_defender	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.tomo_para_que_me_respeten	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.tres_dos_uno_adios	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.turtles_try	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.v_kakoy_zone	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.voice_of_god_marvel_at_the_spectacle	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.voice_of_god_never_give_up	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.voice_of_god_that_was_regrettable	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.voice_of_god_well_played	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.vot_eto_da	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.wan_bu_liao_la	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.what_just_happened	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.what_the_f_just_happened	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.whats_cooking	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.whoa_juicy	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.wo_shi_yi	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.wombo_combo_perfecto	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.wot_eto_bru	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.wow	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.wow_cn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.wow_que_dano	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.yahoo	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.youngster_cn	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.youre_a_hero	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.zai_jian_le_bao_bei	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.zhil_do_konsta	cosmetic	scripts/chat_wheel.txt sells it
+soundboard.zou_hao_bu_song	cosmetic	scripts/chat_wheel.txt sells it
+summer_event_tease_01	seasonal	of the event file game_sounds_greevil
+summer_event_tease_05	seasonal	of the event file game_sounds_greevil
+techies_super_explosion	unnamed	no library, script or cosmetic names it
+turtle_Courier.Footsteps	unnamed	no library, script or cosmetic names it
+turtle_Courier.Impact	unnamed	no library, script or cosmetic names it
+turtle_Courier.chest_bounce	unnamed	no library, script or cosmetic names it
+turtle_Courier.rear_up	unnamed	no library, script or cosmetic names it
+turtle_Courier.scratch	unnamed	no library, script or cosmetic names it
+tutorial_bridge_fall	unnamed	no library, script or cosmetic names it
+tutorial_cage_open	unnamed	no library, script or cosmetic names it
+tutorial_fence_smash	unnamed	no library, script or cosmetic names it
+tutorial_gate_open_metal	unnamed	no library, script or cosmetic names it
+tutorial_rockslide	unnamed	no library, script or cosmetic names it
+tutorial_smallfence_smash	unnamed	no library, script or cosmetic names it
+ui.RandomSpirit	unnamed	no library, script or cosmetic names it
+ui.abilitydraft_open	unnamed	no library, script or cosmetic names it
+ui.abilitydraft_theirpick	needed	modifier_rubick_telekinesis, gone
+ui.abilitydraft_yourpick	open	the client names it
+ui.abilitydraft_yourturn	open	the client names it
+ui.badge_levelup	open	the client names it
+ui.ban_captains	open	panorama/styles/hud/dota_hud_pregame.vcss_c names it
+ui.blacksmith_background	unnamed	no library, script or cosmetic names it
+ui.books.pageturns	open	the client names it
+ui.browser_click_common	unnamed	no library, script or cosmetic names it
+ui.browser_click_expand	unnamed	no library, script or cosmetic names it
+ui.browser_click_left	unnamed	no library, script or cosmetic names it
+ui.browser_click_refresh	unnamed	no library, script or cosmetic names it
+ui.browser_click_right	unnamed	no library, script or cosmetic names it
+ui.chat_tabs	unnamed	no library, script or cosmetic names it
+ui.click_alt	unnamed	no library, script or cosmetic names it
+ui.click_back	open	the client names it
+ui.click_forward	open	panorama/styles/hud/dota_hud_pregame.vcss_c names it
+ui.click_toptab	unnamed	no library, script or cosmetic names it
+ui.contextual_tip.popup	open	the client names it
+ui.contract_assign	unnamed	no library, script or cosmetic names it
+ui.contract_complete	unnamed	no library, script or cosmetic names it
+ui.contract_fail	unnamed	no library, script or cosmetic names it
+ui.courier_in_use	unnamed	no library, script or cosmetic names it
+ui.crafting_confirm_socket	unnamed	no library, script or cosmetic names it
+ui.crafting_gem_applied	open	the client names it
+ui.crafting_gem_create	unnamed	no library, script or cosmetic names it
+ui.crafting_gem_drop	unnamed	no library, script or cosmetic names it
+ui.crafting_item_applied	unnamed	no library, script or cosmetic names it
+ui.crafting_mech	unnamed	no library, script or cosmetic names it
+ui.crafting_newslot	unnamed	no library, script or cosmetic names it
+ui.crafting_pulse	unnamed	no library, script or cosmetic names it
+ui.crafting_slotslide	unnamed	no library, script or cosmetic names it
+ui.draft_order_advance	unnamed	no library, script or cosmetic names it
+ui.facet_menu.open	open	the client names it
+ui.facet_select	open	the client names it
+ui.filter_close	unnamed	no library, script or cosmetic names it
+ui.filter_open	unnamed	no library, script or cosmetic names it
+ui.guild_contract_selected	open	the client names it
+ui.guild_joined	open	panorama/styles/events/international_2025/international_2025_predictions.vcss_c names it
+ui.hero_showcase_failed	open	the client names it
+ui.herochallenge_complete	unnamed	no library, script or cosmetic names it
+ui.herochallenge_swap	unnamed	no library, script or cosmetic names it
+ui.highlight_misc	unnamed	no library, script or cosmetic names it
+ui.highlight_top	unnamed	no library, script or cosmetic names it
+ui.inv_delete	unnamed	no library, script or cosmetic names it
+ui.inv_drop	unnamed	no library, script or cosmetic names it
+ui.inv_drop_bone	unnamed	no library, script or cosmetic names it
+ui.inv_drop_chest	unnamed	no library, script or cosmetic names it
+ui.inv_drop_gun	unnamed	no library, script or cosmetic names it
+ui.inv_drop_highvalue	unnamed	no library, script or cosmetic names it
+ui.inv_drop_jug	unnamed	no library, script or cosmetic names it
+ui.inv_drop_key	unnamed	no library, script or cosmetic names it
+ui.inv_drop_leather	unnamed	no library, script or cosmetic names it
+ui.inv_drop_metalarmour	unnamed	no library, script or cosmetic names it
+ui.inv_drop_metalblade	unnamed	no library, script or cosmetic names it
+ui.inv_drop_metalheavy	unnamed	no library, script or cosmetic names it
+ui.inv_drop_metalsmall	unnamed	no library, script or cosmetic names it
+ui.inv_drop_pennant	unnamed	no library, script or cosmetic names it
+ui.inv_drop_quiver	unnamed	no library, script or cosmetic names it
+ui.inv_drop_robes	unnamed	no library, script or cosmetic names it
+ui.inv_drop_staff	unnamed	no library, script or cosmetic names it
+ui.inv_drop_stone	unnamed	no library, script or cosmetic names it
+ui.inv_drop_wood	unnamed	no library, script or cosmetic names it
+ui.inv_egg	unnamed	no library, script or cosmetic names it
+ui.inv_equip	unnamed	no library, script or cosmetic names it
+ui.inv_equip_bone	unnamed	no library, script or cosmetic names it
+ui.inv_equip_gun	unnamed	no library, script or cosmetic names it
+ui.inv_equip_highvalue	unnamed	no library, script or cosmetic names it
+ui.inv_equip_jug	unnamed	no library, script or cosmetic names it
+ui.inv_equip_leather	unnamed	no library, script or cosmetic names it
+ui.inv_equip_metalarmour	unnamed	no library, script or cosmetic names it
+ui.inv_equip_metalblade	unnamed	no library, script or cosmetic names it
+ui.inv_equip_metalheavy	unnamed	no library, script or cosmetic names it
+ui.inv_equip_metalsmall	unnamed	no library, script or cosmetic names it
+ui.inv_equip_quiver	unnamed	no library, script or cosmetic names it
+ui.inv_equip_robes	unnamed	no library, script or cosmetic names it
+ui.inv_equip_staff	unnamed	no library, script or cosmetic names it
+ui.inv_equip_stone	unnamed	no library, script or cosmetic names it
+ui.inv_equip_wood	unnamed	no library, script or cosmetic names it
+ui.inv_pickup	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_bone	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_chest	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_gun	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_highvalue	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_jug	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_key	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_leather	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_metalarmour	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_metalblade	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_metalheavy	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_metalsmall	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_pennant	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_quiver	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_robes	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_staff	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_stone	unnamed	no library, script or cosmetic names it
+ui.inv_pickup_wood	unnamed	no library, script or cosmetic names it
+ui.inv_sort	unnamed	no library, script or cosmetic names it
+ui.inv_ticket	unnamed	no library, script or cosmetic names it
+ui.inv_unequip	unnamed	no library, script or cosmetic names it
+ui.keybind_open	unnamed	no library, script or cosmetic names it
+ui.keybind_set	unnamed	no library, script or cosmetic names it
+ui.map_open	unnamed	no library, script or cosmetic names it
+ui.match_close	unnamed	no library, script or cosmetic names it
+ui.match_open	unnamed	no library, script or cosmetic names it
+ui.matchmaking_accept	open	the client names it
+ui.matchmaking_tick	unnamed	no library, script or cosmetic names it
+ui.matchmaking_untick	unnamed	no library, script or cosmetic names it
+ui.newbloomXP	unnamed	no library, script or cosmetic names it
+ui.npd_character_entrance	unnamed	no library, script or cosmetic names it
+ui.npd_check	unnamed	no library, script or cosmetic names it
+ui.npd_experience	unnamed	no library, script or cosmetic names it
+ui.npd_experience_training_needed	unnamed	no library, script or cosmetic names it
+ui.npd_play	unnamed	no library, script or cosmetic names it
+ui.npd_select	unnamed	no library, script or cosmetic names it
+ui.npd_start_main_menu	open	the client names it
+ui.npd_start_training	unnamed	no library, script or cosmetic names it
+ui.npd_welcome	open	panorama/styles/popups/popup_initial_skill.vcss_c names it
+ui.npd_welcome_back	open	the client names it
+ui.npe_badge	unnamed	no library, script or cosmetic names it
+ui.npe_objective_complete	unnamed	no library, script or cosmetic names it
+ui.npe_objective_given	unnamed	no library, script or cosmetic names it
+ui.option_toggle	open	the client names it
+ui.passport.end_team_drag	unnamed	no library, script or cosmetic names it
+ui.passport.start_team_drag	unnamed	no library, script or cosmetic names it
+ui.pick_captains	open	panorama/styles/battle_pass/crownfall/bp_crownfall_fighting_game_menu.vcss_c names it
+ui.pick_captains_vs	unnamed	no library, script or cosmetic names it
+ui.pick_repick	open	the client names it
+ui.pick_select	unnamed	no library, script or cosmetic names it
+ui.pick_spin	open	the client names it
+ui.profile_close	unnamed	no library, script or cosmetic names it
+ui.profile_open	unnamed	no library, script or cosmetic names it
+ui.quest_highlight	unnamed	no library, script or cosmetic names it
+ui.quest_select	unnamed	no library, script or cosmetic names it
+ui.remove_favourite	unnamed	no library, script or cosmetic names it
+ui.replay_dn_complete	unnamed	no library, script or cosmetic names it
+ui.replay_dn_start	unnamed	no library, script or cosmetic names it
+ui.report_dislike	open	the client names it
+ui.report_negative	open	the client names it
+ui.report_open	unnamed	no library, script or cosmetic names it
+ui.report_positive	open	the client names it
+ui.report_submit	unnamed	no library, script or cosmetic names it
+ui.ringmaster_souvenir_menu.open	open	the client names it
+ui.set_applied	unnamed	no library, script or cosmetic names it
+ui.set_favourite	unnamed	no library, script or cosmetic names it
+ui.set_preview	unnamed	no library, script or cosmetic names it
+ui.settings_open	unnamed	no library, script or cosmetic names it
+ui.spect_message_in	unnamed	no library, script or cosmetic names it
+ui.spect_pickup_in	open	the client names it
+ui.store_addtocart	unnamed	no library, script or cosmetic names it
+ui.store_back	unnamed	no library, script or cosmetic names it
+ui.store_common	unnamed	no library, script or cosmetic names it
+ui.switchview	unnamed	no library, script or cosmetic names it
+ui.tick	open	panorama/styles/hud/dota_hud_pregame.vcss_c names it
+ui.tournament_open	unnamed	no library, script or cosmetic names it
+ui.treasure.spin_music	open	the client names it
+ui.treasure.spin_music.end	open	the client names it
+ui.treasure.underscore	open	the client names it
+ui.treasure_01	open	the client names it
+ui.treasure_02	open	the client names it
+ui.treasure_03	open	the client names it
+ui.treasure_count	unnamed	no library, script or cosmetic names it
+ui.treasure_new.carousel_focus	open	the client names it
+ui.treasure_new.details_slide_in	open	the client names it
+ui.treasure_new.details_slide_out	open	the client names it
+ui.treasure_new.home_focus	open	the client names it
+ui.treasure_new.reveal01	open	the client names it
+ui.treasure_new.reveal02	open	the client names it
+ui.treasure_new.reveal03	open	the client names it
+ui.treasure_new.spin	open	the client names it
+ui.treasure_new.spin_music	open	the client names it
+ui.treasure_new.spin_music.end	open	the client names it
+ui.treasure_remove_hero	open	the client names it
+ui.treasure_reveal	open	the client names it
+ui.treasure_spin	open	the client names it
+ui.treasure_unlock.wav	unnamed	no library, script or cosmetic names it
+ui.trophy_levelup	open	the client names it
+ui.trophy_new	unnamed	no library, script or cosmetic names it
+ui.untick	open	panorama/styles/hud/dota_hud_pregame.vcss_c names it
+ui.winner_reveal	unnamed	no library, script or cosmetic names it
+ui_aghs_blessing_available_whoosh	unnamed	no library, script or cosmetic names it
+ui_aghs_blessing_locked_whoosh	open	the client names it
+ui_aghs_blessing_purchase	open	the client names it
+ui_aghs_invalid_purchase	open	the client names it
+ui_item_gifted	open	the client names it
+xp_fountain.channel	open	the server names it outside of spells and items
+xray.beep	open	scripts/sound_operator_stacks.txt names it

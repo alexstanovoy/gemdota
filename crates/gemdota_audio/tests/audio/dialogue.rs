@@ -86,7 +86,7 @@ fn line(book: BookId, who: Follow, concept: &str) -> Query<'_> {
     }
 }
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn allied_and_enemy_speech_are_distinct_and_hidden_speakers_never_preempt() {
     let (mut e, media, book, who) = setup();
     let query = line(book, who, "TLK_DOTA_SPAWN");
@@ -120,7 +120,7 @@ fn allied_and_enemy_speech_are_distinct_and_hidden_speakers_never_preempt() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn move_and_attack_share_a_cooldown_through_the_exact_last_sample() {
     let (mut e, media, book, who) = setup();
     let mut r = request(0, 10);
@@ -143,7 +143,7 @@ fn move_and_attack_share_a_cooldown_through_the_exact_last_sample() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn public_credit_feeds_the_installed_double_kill_rule_without_a_killer_position() {
     let (mut e, _, book, id) = fixture(
         "scripts/talker/response_rules_announcer_killing_spree.vrr",
@@ -199,7 +199,7 @@ fn public_credit_feeds_the_installed_double_kill_rule_without_a_killer_position(
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn mid_game_announcer_suppresses_unknown_streaks_and_a_shared_finish_does_not_credit_the_attacker()
 {
     let (mut e, _, _, _) = fixture(
@@ -265,7 +265,7 @@ fn mid_game_announcer_suppresses_unknown_streaks_and_a_shared_finish_does_not_cr
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn projected_speech_uses_disclosed_classname_and_rejects_an_enemy_order_request() {
     let (mut e, _, book, who) = setup();
     let mut view = View::default();
@@ -295,7 +295,7 @@ fn projected_speech_uses_disclosed_classname_and_rejects_an_enemy_order_request(
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn a_stop_marker_can_only_end_its_own_projected_source() {
     use heatel::{
         anim::{AnimEvent, EventData},
@@ -365,7 +365,7 @@ fn a_stop_marker_can_only_end_its_own_projected_source() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn an_unready_interrupt_cannot_steal_an_audible_line_or_bypass_order_privacy() {
     let (mut e, media, book, who) = setup();
     let private = line(book, who, "TLK_DOTA_MOVE");

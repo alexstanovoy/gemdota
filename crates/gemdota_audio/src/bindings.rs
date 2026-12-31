@@ -117,6 +117,9 @@ impl Trigger {
     pub const BUFF_ATTACK_RESULT: &'static str = "buff_attack";
     /// Fired when a buff-modified attack strikes its target.
     pub const BUFF_IMPACT_RESULT: &'static str = "buff_impact";
+    /// `applied:MODIFIER` and `removed:MODIFIER` happen once, as an ability or an item puts this
+    /// stock modifier on a unit in sight, and as it goes away.
+    const TURNS: [&'static str; 2] = ["applied", "removed"];
     /// Roles raised from what a unit does, by its template.
     pub const UNIT: [Self; 6] = [
         Self::PreAttack,
@@ -242,7 +245,12 @@ impl Trigger {
         ];
         let mut told = told.into_iter().flatten().chain(own);
         let is_after = matches!(Sequel::parse(label), Some(Sequel::After { .. }));
-        is_after || told.any(|told| told == label)
+        is_after || Self::is_turn(label) || told.any(|told| told == label)
+    }
+
+    fn is_turn(label: &str) -> bool {
+        let turn = label.split_once(':');
+        turn.is_some_and(|(turn, _)| Self::TURNS.contains(&turn))
     }
 
     fn results(outcomes: &BTreeMap<String, OutcomeId>) -> impl Iterator<Item = Self> {
@@ -327,6 +335,8 @@ pub struct Missing {
     pub trigger: Trigger,
     pub subject: String,
     pub event: String,
+    /// What named it. The scripts of the game itself name some sounds that it no longer has.
+    pub evidence: Evidence,
 }
 /// The `AbilitySound` of a script. It is the clip that a trivia question of the client plays, and
 /// the game starts no cast by it: a script copied from another hero still names that hero's.
@@ -351,6 +361,25 @@ pub struct Bindings {
     pub(crate) rows: BTreeMap<Trigger, BTreeMap<String, Vec<Binding>>>,
     pub missing: Vec<Missing>,
     pub ambiguous: Vec<Missing>,
+}
+
+/// An edge of the tables, and what the engine finds its rows by where its role alone does not tell:
+/// the modifier of an effect, or the values that time a sequel.
+#[cfg(feature = "cook")]
+fn labelled<'a>(edge: &'a str, key: &str) -> Result<(&'a str, Option<&'a str>), crate::AudioError> {
+    let refused = |why| Err(crate::AudioError::InvalidValue(why));
+    let (kind, rest) = edge.split_once(':').unwrap_or((edge, ""));
+    match kind {
+        "effect" | "applied" | "removed" if rest.is_empty() => {
+            refused(format!("the effect of {key} names no modifier"))
+        }
+        "effect" => Ok((kind, Some(rest))),
+        "after" | "rolls" if Sequel::parse(edge).is_none() => {
+            refused(format!("{edge} of {key} lacks a value of the ability"))
+        }
+        "applied" | "removed" | "after" | "rolls" => Ok((kind, Some(edge))),
+        _ => Ok((edge, None)),
+    }
 }
 
 #[cfg(feature = "cook")]
@@ -624,6 +653,7 @@ impl Bindings {
                         trigger: ItemUsed,
                         subject: key.into(),
                         event: event.into(),
+                        evidence: Evidence::Observed,
                     });
                     continue;
                 }
@@ -704,61 +734,8 @@ impl Bindings {
                 self.quiet.insert(key.to_owned());
                 continue;
             }
-            // What the engine finds a row by, where its role alone does not tell: the modifier of an
-            // effect, or the values that time a sequel.
-            let (edge, label) = match edge.split_once(':') {
-                Some(("effect", modifier)) => ("effect", Some(modifier)),
-                Some((kind @ ("after" | "rolls"), _)) => {
-                    if Sequel::parse(edge).is_none() {
-                        let detail = format!("{edge} of {key} lacks a value of the ability");
-                        return Err(AudioError::InvalidValue(detail));
-                    }
-                    (kind, Some(edge))
-                }
-                _ => (edge, None),
-            };
-            if edge == "effect" && label.is_none_or(str::is_empty) {
-                let detail = format!("the effect of {key} names no modifier");
-                return Err(AudioError::InvalidValue(detail));
-            }
-            let trigger = match edge {
-                "cut" => Trigger::TreeCut,
-                "plant" => Trigger::TreePlanted,
-                "cast" => Trigger::AbilityCast,
-                "phase" => Trigger::CastStart,
-                Trigger::ALLIES_WINDUP => self.outcome(edge)?,
-                "contact" => Trigger::Contact,
-                "point" => Trigger::PointStrike,
-                "from" => Trigger::ChannelOrigin,
-                "to" => Trigger::ChannelDestination,
-                "spawn" => Trigger::Spawned,
-                "return" => Trigger::Return,
-                "release" => Trigger::Release,
-                "zone" | "rolls" => Trigger::ZoneStart,
-                "after" => self.outcome(label.unwrap_or_default())?,
-                "effect" => Trigger::EffectStart,
-                "detonate" => Trigger::Detonated,
-                "ally" => Trigger::ItemAlly,
-                "enemy" => Trigger::ItemEnemy,
-                "damage" => Trigger::Damaged,
-                "heal" => Trigger::Healed,
-                "pulse" => Trigger::Pulse,
-                "proc" => Trigger::ItemProc,
-                "ability_proc" => Trigger::AbilityProc,
-                "ability_crit" => Trigger::AbilityCrit,
-                "chain" => Trigger::ChainStart,
-                "jump" => Trigger::ChainJump,
-                "channel" => Trigger::ChannelStart,
-                "use" => Trigger::ItemUsed,
-                "outcome" => Trigger::ItemOutcome,
-                _ => {
-                    let outcome = edge
-                        .strip_prefix("result:")
-                        .filter(|name| !name.is_empty())
-                        .ok_or_else(|| AudioError::InvalidValue(format!("unknown edge {edge}")))?;
-                    self.outcome(outcome)?
-                }
-            };
+            let (edge, label) = labelled(edge, key)?;
+            let trigger = self.edge_role(edge, label)?;
             let origin = match source {
                 "caster" => Origin::Caster,
                 "target" => Origin::Target,
@@ -802,6 +779,48 @@ impl Bindings {
             }
         }
         Ok(())
+    }
+
+    /// The role of an edge, which its label may tell apart.
+    fn edge_role(&mut self, edge: &str, label: Option<&str>) -> Result<Trigger, crate::AudioError> {
+        Ok(match edge {
+            "cut" => Trigger::TreeCut,
+            "plant" => Trigger::TreePlanted,
+            "cast" => Trigger::AbilityCast,
+            "phase" => Trigger::CastStart,
+            Trigger::ALLIES_WINDUP => self.outcome(edge)?,
+            "contact" => Trigger::Contact,
+            "point" => Trigger::PointStrike,
+            "from" => Trigger::ChannelOrigin,
+            "to" => Trigger::ChannelDestination,
+            "spawn" => Trigger::Spawned,
+            "return" => Trigger::Return,
+            "release" => Trigger::Release,
+            "zone" | "rolls" => Trigger::ZoneStart,
+            "after" | "applied" | "removed" => self.outcome(label.unwrap_or_default())?,
+            "effect" => Trigger::EffectStart,
+            "detonate" => Trigger::Detonated,
+            "ally" => Trigger::ItemAlly,
+            "enemy" => Trigger::ItemEnemy,
+            "damage" => Trigger::Damaged,
+            "heal" => Trigger::Healed,
+            "pulse" => Trigger::Pulse,
+            "proc" => Trigger::ItemProc,
+            "ability_proc" => Trigger::AbilityProc,
+            "ability_crit" => Trigger::AbilityCrit,
+            "chain" => Trigger::ChainStart,
+            "jump" => Trigger::ChainJump,
+            "channel" => Trigger::ChannelStart,
+            "use" => Trigger::ItemUsed,
+            "outcome" => Trigger::ItemOutcome,
+            _ => {
+                let outcome = edge.strip_prefix("result:");
+                let outcome = outcome.filter(|name| !name.is_empty()).ok_or_else(|| {
+                    crate::AudioError::InvalidValue(format!("unknown edge {edge}"))
+                })?;
+                self.outcome(outcome)?
+            }
+        })
     }
 
     /// The role that one public result raises, by its label.
@@ -980,6 +999,7 @@ impl Bindings {
                                 trigger,
                                 subject: key.clone(),
                                 event: row.event.clone(),
+                                evidence: row.evidence,
                             });
                         }
                         return false;
@@ -1128,6 +1148,10 @@ impl Hooks {
     /// Every role that a use of an ability or an item raises by its result, or later.
     pub fn results(&self) -> impl Iterator<Item = Trigger> {
         Trigger::results(&self.outcomes)
+    }
+    /// What a stock modifier raises as it is put on, and as it goes away.
+    pub fn turns(&self, modifier: &str) -> [Option<Trigger>; 2] {
+        Trigger::TURNS.map(|turn| self.result(&format!("{turn}:{modifier}")))
     }
     /// Every sequel of a spell that has a sound, and the role that it raises.
     pub fn sequels(&self) -> impl Iterator<Item = (Sequel<'_>, Trigger)> {
@@ -1349,7 +1373,7 @@ mod tests {
 
     #[test]
     fn an_effect_that_names_no_modifier_is_refused() {
-        for edge in ["effect", "effect:"] {
+        for edge in ["effect", "effect:", "applied", "applied:", "removed:"] {
             let row = format!("{edge}\tsome_spell\tA.Sound\ttarget\tfact:server");
             let error = refused(&row);
             let reason = "the effect of some_spell names no modifier";

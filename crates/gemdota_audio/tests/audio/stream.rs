@@ -173,7 +173,7 @@ fn a_stream_matches_the_whole_track(name: &str, cooked: bool, window: usize, sha
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn mobile_worker_automatically_pages_a_long_track_into_the_device_ring() {
     let src = Install::open();
     let mut cook = Cooker::default();

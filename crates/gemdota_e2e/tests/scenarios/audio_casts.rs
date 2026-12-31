@@ -105,6 +105,8 @@ pub(super) enum Aim {
     Ground,
     /// The very spot where the hero stands.
     Feet,
+    /// The very spot where the foe stands.
+    There,
 }
 
 /// The names of the sounds that one use started, sorted, and whether they are loud enough to hear.
@@ -231,6 +233,7 @@ impl Duel {
             Aim::Own => Target::Unit(own.id),
             Aim::Ground => Target::Pos(Vec2::from_ints(PLACE[0] + 150, PLACE[1])),
             Aim::Feet => Target::Pos(own.pos),
+            Aim::There => Target::Pos(hero(1).observation().pos),
         };
         let order = if key == ATTACK {
             Order::Attack(target)

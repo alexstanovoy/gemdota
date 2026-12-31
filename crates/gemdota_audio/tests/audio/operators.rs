@@ -4,7 +4,7 @@ use heatel::{Budget, kv3::Value};
 use std::sync::Arc;
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn installed_speaker_accumulator_uses_only_the_projected_group_and_rechecks_every_member() {
     let install = Install::open();
     let mut cooker = Cooker::default();
@@ -103,7 +103,7 @@ fn installed_speaker_accumulator_uses_only_the_projected_group_and_rechecks_ever
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn ui_panner_uses_the_stereo_curve_and_an_explicit_bypass() {
     let install = Install::open();
     let mut cooker = Cooker::default();

@@ -4,7 +4,7 @@ use heatel::{Budget, kv3::Value};
 use std::sync::Arc;
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn an_authored_remap_fades_the_loop_continuously_across_pause_and_stop() {
     let install = Install::open();
     let mut cook = Cooker::default();

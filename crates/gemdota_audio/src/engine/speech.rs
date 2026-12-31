@@ -399,7 +399,7 @@ impl AudioEngine {
             .speakers
             .entry((s.book, s.speaker))
             .or_default();
-        // Build 6997 client speech mute interval following actual line completion.
+        // The speech mute interval of the stock client following actual line completion.
         let mute = end.offset(u64::from(SAMPLE_RATE));
         history.mute = Some(mute);
         if line.cooldown > 0 {

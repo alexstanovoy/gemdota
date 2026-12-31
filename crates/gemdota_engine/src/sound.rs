@@ -6,6 +6,7 @@
 mod announcer;
 mod desk;
 mod draft;
+mod effects;
 mod facts;
 mod forecast;
 mod interface;
@@ -65,6 +66,8 @@ enum Part {
     Animation,
     /// What a spell does some time after its cast.
     Sequel,
+    /// An effect that is put on or goes away.
+    Effect,
 }
 
 /// A cue that may start with more clips than this, as the score does, is waited for until it names

@@ -14,7 +14,16 @@ pub(super) struct Desk {
     items: RegistryHooks<ItemId>,
     /// The role that each effect with a sound raises, by its stock modifier.
     effects: BTreeMap<EffectId, Trigger>,
+    /// The same for what is heard once, as an effect is put on or as it goes away.
+    turns: BTreeMap<EffectId, Turns>,
     sequels: BTreeMap<AbilityId, Vec<Later>>,
+}
+
+/// The roles that an effect raises once each.
+#[derive(Clone, Copy)]
+pub(super) struct Turns {
+    pub applied: Option<Trigger>,
+    pub removed: Option<Trigger>,
 }
 
 /// How often at most one cast may sound again.
@@ -137,10 +146,17 @@ impl Desk {
             .iter()
             .filter(|def| !def.retired && !def.key.is_empty())
             .map(|def| (def.id, def.key));
-        let effects = dotaoss_core::EFFECTS.iter().filter(|def| !def.retired);
-        let effects = effects.filter_map(|def| Some((def.id, hooks.result(def.key)?)));
+        let effects = || dotaoss_core::EFFECTS.iter().filter(|def| !def.retired);
+        let turns = effects().map(|def| {
+            let [applied, removed] = hooks.turns(def.key);
+            (def.id, Turns { applied, removed })
+        });
+        let turns = turns.filter(|(_, turns)| turns.applied.or(turns.removed).is_some());
+        let turns = turns.collect();
+        let effects = effects().filter_map(|def| Some((def.id, hooks.result(def.key)?)));
         Ok(Self {
             effects: effects.collect(),
+            turns,
             sequels: later,
             abilities: hooks.registry(abilities)?,
             items: hooks.registry(items)?,
@@ -191,6 +207,12 @@ impl Desk {
     /// What is heard for as long as this very effect lasts.
     pub fn effect(&self, effect: &EffectView) -> Option<HookId> {
         self.inflictor(effect.inflictor?, *self.effects.get(&effect.id)?)
+    }
+
+    /// What an effect raises as it is put on and as it goes away. None for one that is heard at
+    /// neither.
+    pub fn turns(&self, effect: EffectId) -> Option<Turns> {
+        self.turns.get(&effect).copied()
     }
 
     /// What is heard for as long as this missile flies.

@@ -1,4 +1,4 @@
-# Dota 7.42a build 6997, client timing and rr_debugresponses measurements.
+# Dota 7.42a, client timing and rr_debugresponses measurements.
 # Concept, trigger delay (ms), cooldown (ms), repeat restarts, interrupts, mute exempt, shared cooldown.
 TLK_DOTA_ATTACK	0	3000	0	0	0	TLK_DOTA_MOVE
 TLK_DOTA_BOTTLING	0	0	0	0	1	-

@@ -57,4 +57,5 @@ mod pack_budgets;
 mod roster_audit;
 mod sound;
 mod sound_audit;
+mod sound_coverage;
 mod world;

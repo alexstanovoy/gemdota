@@ -2,7 +2,7 @@ use heatel::{Budget, DirSource, Resource, Vpk, sound::SoundEventGraph};
 use std::collections::BTreeSet;
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn dota_archive_operator_and_graph_inventory() {
     let src = DirSource::new(std::env::var("DOTA_DIR").unwrap());
     let pak = Vpk::open(&src, "pak01_dir.vpk").unwrap();

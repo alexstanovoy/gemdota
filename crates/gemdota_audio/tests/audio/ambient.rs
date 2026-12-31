@@ -3,7 +3,7 @@ use gemdota_audio::*;
 use std::sync::Arc;
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn placement_changes_do_not_restart_a_surviving_ambient_loop() {
     use heatel::sound::soundscapes::SoundscapeEntry;
     let src = Install::open();

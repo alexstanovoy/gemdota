@@ -2,7 +2,7 @@ use crate::support::Install;
 use gemdota_audio::Routing;
 
 #[test]
-#[ignore = "requires the original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn path_order_priorities_and_pause_mix_follow_soundmixers() {
     let install = Install::open();
     let routing = Routing::read(
@@ -45,7 +45,7 @@ fn path_order_priorities_and_pause_mix_follow_soundmixers() {
 }
 
 #[test]
-#[ignore = "requires the original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn layer_attack_and_release_use_sample_endpoints_and_muted_voices_do_not_trigger() {
     use gemdota_audio::*;
     use std::sync::Arc;

@@ -3,7 +3,7 @@ use gemdota_audio::*;
 use std::sync::Arc;
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn authorized_axe_spawn_uses_rule_candidates_and_one_cursor_for_both_faces_and_pcm() {
     let src = Install::open();
     let mut read = |p: &str| src.read(p);
@@ -136,7 +136,7 @@ fn authorized_axe_spawn_uses_rule_candidates_and_one_cursor_for_both_faces_and_p
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn stock_phoneme_filter_and_morph_channels_are_sampled_independently_at_exact_times() {
     use heatel::face::PhonemeTable;
     use heatel::sound::token;

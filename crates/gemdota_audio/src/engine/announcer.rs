@@ -102,7 +102,7 @@ impl KillHistory {
             Credit::Individual(killer) => {
                 let player = self.players.entry(killer.seat).or_insert(default);
                 player.streak = player.streak.map(|n| n.saturating_add(1));
-                // Build 6997 dota_kill_streak_expire_time, in unpaused game time.
+                // Stock dota_kill_streak_expire_time, in unpaused game time.
                 if player
                     .last
                     .is_some_and(|t| at.0 - t.0 >= AudioTime::micros(6_000_000).0)

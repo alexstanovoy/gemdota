@@ -1,4 +1,4 @@
-# Build 6997, 38 public replay traces, exact fact and matching sound at the same tick.
+# Dota 7.42a, 38 public replay traces, exact fact and matching sound at the same tick. Every event is one of the installed game, which the cook tests check.
 # edge	key	event	source	starts	matches	example-match:tick
 ability	abaddon_death_coil	Hero_Abaddon.DeathCoil.Cast	caster	33	1	9109765222:37338
 ability	abyssal_underlord_firestorm	Hero_AbyssalUnderlord.Firestorm.Cast	caster	75	3	9106075316:3850

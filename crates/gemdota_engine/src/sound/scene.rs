@@ -1,5 +1,6 @@
 //! What earlier ticks disclosed and later facts refer to. A unit that fell or walked into fog
 //! keeps its last seen template, never a position it moved to unseen.
+use super::effects::Effects;
 use crate::api::{TickContext, has_non_attack_missile, is_attack_ability, orb_launch_attackers};
 use crate::facts::CueSubject;
 use alloc::{
@@ -336,6 +337,7 @@ pub(super) struct Scene {
     /// plays at the caster's position when the tether disappears.
     pub tether_origins: BTreeMap<EntityId, (Option<EntityId>, Option<Vec2>)>,
     pub loops: BTreeMap<Loop, audio::Key>,
+    pub effects: Effects,
     pub aftermath: Aftermath,
     windups: Vec<Windup>,
     /// Blasts yet to come at a place that this side was not told, and when they are due.

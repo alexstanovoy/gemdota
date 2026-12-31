@@ -1,4 +1,4 @@
-"""Check reviewed 6997 bindings against decoded replay TSVs.
+"""Check reviewed bindings against decoded replay TSVs.
 
 Each included event and its proposed fact must pair exactly on the same tick
 and emitter role in both directions across the whole corpus. This validates

@@ -464,7 +464,7 @@ fn typed_live_roles_do_not_replace_a_revoked_caster_with_the_target() {
     expect(
         heard,
         Expected::contract(
-            "build 6997 replay 9105888027 tick 23262, only the target is granted",
+            "replay 9105888027 tick 23262, only the target is granted",
             vec![(
                 "hero_bloodseeker.rupture".to_string(),
                 Source::Follow(target),

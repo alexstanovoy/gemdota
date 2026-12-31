@@ -1,4 +1,4 @@
-# Build 6997. Isolated capture observations (observed_6997.tsv). Unresolved co-occurrences are inventory only.
+# Dota 7.42a. What an isolated capture showed. Every event is one of the installed game, which the cook tests check. Unresolved co-occurrences are inventory only.
 # edge, subject, event, capture row or source
 gold		General.Coins	4
 deny		UI.Deny.Melee	7
@@ -181,16 +181,16 @@ ping	Attack	General.PingAttack	game_sounds
 ping	Defend	General.PingDefense	game_sounds
 ping	EnemyVision	General.PingEnemyWard	game_sounds
 ping	NeedVision	General.PingFriendlyWard	game_sounds
-no_kill	axe_culling_blade	Hero_Axe.Culling_Blade_Fail	6997 cast outcome
-point_strike	crystal_maiden_freezing_field	hero_Crystal.freezingField.explosion	6997 strike capture
-victory	legion_commander_duel	Hero_LegionCommander.Duel.Victory	6997 duel outcome
-destroyed	phoenix_supernova	Hero_Phoenix.SuperNova.Death	6997 sun destruction
-rebirth	phoenix_supernova	Hero_Phoenix.SuperNova.Explode	6997 sun survival
+no_kill	axe_culling_blade	Hero_Axe.Culling_Blade_Fail	capture cast outcome
+point_strike	crystal_maiden_freezing_field	hero_Crystal.freezingField.explosion	strike capture
+victory	legion_commander_duel	Hero_LegionCommander.Duel.Victory	capture duel outcome
+destroyed	phoenix_supernova	Hero_Phoenix.SuperNova.Death	capture sun destruction
+rebirth	phoenix_supernova	Hero_Phoenix.SuperNova.Explode	capture sun survival
 boss	Roshan	Roshan.RevengeRoar	CHAT_MESSAGE_ROSHAN_ROAR
-channel	ability_capture	Outpost.Channel	6997 channel onset
-channel	twin_gate_portal_warp	TwinGate.Channel	6997 channel onset
-channel_from	item_tpscroll	Portal.Loop_Disappear	6997 teleport channel
-channel_to	item_tpscroll	Portal.Loop_Appear	6997 teleport channel
+channel	ability_capture	Outpost.Channel	capture channel onset
+channel	twin_gate_portal_warp	TwinGate.Channel	capture channel onset
+channel_from	item_tpscroll	Portal.Loop_Disappear	capture teleport channel
+channel_to	item_tpscroll	Portal.Loop_Appear	capture teleport channel
 rune	illusion	Rune.Illusion	game_sounds
 # A shared sound may also be started by other actions. Verified direct examples by match and tick.
 item	item_magic_wand	DOTA_Item.MagicWand.Activate	9106851343:8704 caster
@@ -200,8 +200,8 @@ item	item_wind_waker	DOTA_Item.Cyclone.Activate	9106635325:92206 caster
 channel	item_starforge	DOTA_Item.MeteorHammer.Channel	9106083813:30672 caster
 item	item_tango_single	DOTA_Item.Tango.Activate	9106851343:22556 caster
 consume	item_tango	DOTA_Item.Tango.Activate	9106851343:8408 caster
-consume	item_bottle	Bottle.Drink	6997 bottle use
-proc	item_aeon_disk	DOTA_Item.ComboBreaker	6997 combo breaker buff
+consume	item_bottle	Bottle.Drink	capture bottle use
+proc	item_aeon_disk	DOTA_Item.ComboBreaker	capture combo breaker buff
 cast	dazzle_nothl_projection_end	Hero_Dazzle.NothlProjection.SoulReturn	9106851343:31532 caster
 cast	doom_bringer_doom	Hero_DoomBringer.Doom	9106444506:25810 target
 cast	enraged_wildkin_hurricane	n_creep_Wildkin.Tornado	9106444506:27326 target
@@ -215,8 +215,8 @@ phase	lion_finger_of_death	Hero_Lion.FingerOfDeath.Precast	9106066264:27620 cast
 phase	queenofpain_sonic_wave	Hero_QueenOfPain.SonicWave.Precast	9105888027:23178 caster
 strike	juggernaut_omni_slash	Hero_Juggernaut.OmniSlash	9106646764:23420 caster
 strike	clinkz_burning_barrage	Hero_Clinkz.Barrage.Attack	9106673868:41712 caster
-tree_cut		Tree.CutDown	6997 tree cut
-tree_grow		Tree.GrowBack	6997 tree regrowth
+tree_cut		Tree.CutDown	capture tree cut
+tree_grow		Tree.GrowBack	capture tree regrowth
 # Build 7029. Installed events whose edge the simulator tells. The last column names the soundevent file.
 death	npc_dota_goodguys_siege	Creep_Siege_Radiant.Destruction	game_sounds_creeps
 death	npc_dota_goodguys_siege_upgraded	Creep_Siege_Radiant.Destruction	game_sounds_creeps

@@ -12,7 +12,7 @@ use heatel::{
 };
 use std::collections::BTreeMap;
 
-// Build 6997 forward phoneme filter and baked envelope channel token.
+// Stock forward phoneme filter and baked envelope channel token.
 const FILTER_MICROS: i64 = 80_000;
 const MORPH_ENVELOPE: u32 = 0xbd33_1c40;
 

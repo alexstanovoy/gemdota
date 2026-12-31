@@ -246,7 +246,7 @@ fn every_ability_in_use_is_heard_or_was_heard_to_be_silent() {
             "kez_switch_weapons",
             "morphling_morph_replicate",
         ],
-        37,
+        36,
     );
     assert!(told_apart.iter().all(|key| open.contains(key)), "{open:?}");
     // Couriers, the ends of other spells, and what was cast fewer than twenty times. Among them are

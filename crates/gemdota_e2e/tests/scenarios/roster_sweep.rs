@@ -790,7 +790,7 @@ fn all_128_heroes_hydrate_pose_pick_portrait_hud_and_sound_bank() {
             let cast: BTreeSet<_> = abilities(gemdota_audio::Trigger::AbilityCast).collect();
             let results = bank.bindings.results().flat_map(abilities);
             let used: BTreeSet<_> = results.chain(cast.iter().copied()).collect();
-            (cast.len(), used.len()) == (576, 594)
+            (cast.len(), used.len()) == (576, 600)
         });
 
     // Offline Menu keeps combat ability particles uncompiled (`mount_stats.particle_defs == 0`);

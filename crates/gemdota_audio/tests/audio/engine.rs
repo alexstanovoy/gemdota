@@ -107,7 +107,7 @@ fn mix(
     out.into_iter().map(|s| s.map(f32::to_bits)).collect()
 }
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn install_stack_layers_start_at_exact_samples_and_pcm_is_pull_invariant() {
     let (bank, media) = stock();
     let mut e = engine(&bank);
@@ -160,7 +160,7 @@ fn install_stack_layers_start_at_exact_samples_and_pcm_is_pull_invariant() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn hidden_sources_have_no_effect_and_revocation_removes_the_delayed_layer() {
     let (bank, media) = stock();
     let event = bank.event(ROOTS[0]).unwrap();
@@ -202,7 +202,7 @@ fn hidden_sources_have_no_effect_and_revocation_removes_the_delayed_layer() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn policy_full_pool_reserves_before_stealing_and_rejects_a_lower_priority_incoming_voice() {
     let (bank, media) = stock();
     let mut e = engine(&bank);
@@ -255,7 +255,7 @@ fn policy_full_pool_reserves_before_stealing_and_rejects_a_lower_priority_incomi
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn policy_frozen_game_marker_ui_cancel_epoch_fence_and_frame_schedule_are_exact() {
     use std::num::NonZeroU32;
     let (bank, media) = stock();
@@ -326,7 +326,7 @@ fn policy_frozen_game_marker_ui_cancel_epoch_fence_and_frame_schedule_are_exact(
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn policy_orientation_follow_generation_and_exact_distance_gates() {
     let (bank, media) = stock();
     let mut e = engine(&bank);
@@ -377,7 +377,7 @@ fn policy_orientation_follow_generation_and_exact_distance_gates() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "cost probe, requires original build 6997 archives"]
+#[ignore = "cost probe, requires the installed game"]
 #[expect(
     clippy::disallowed_methods,
     reason = "host timing of the scenario only, outside audio logic"
@@ -512,7 +512,7 @@ fn cost_of_projected_fight_and_full_vmix_at_240_hz() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn readiness_rechecks_the_latest_public_position_and_keeps_game_phase_across_rate_changes() {
     let (bank, installed) = stock();
     let mut e = engine(&bank);
@@ -550,7 +550,7 @@ fn readiness_rechecks_the_latest_public_position_and_keeps_game_phase_across_rat
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn command_and_pcm_streams_match_across_checkpoint_with_camera_and_held_clip() {
     let (bank, media) = stock();
     let mut e = engine(&bank);
@@ -605,7 +605,7 @@ fn command_and_pcm_streams_match_across_checkpoint_with_camera_and_held_clip() {
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn pause_selects_the_authored_mix_and_restores_the_previous_bus_configuration() {
     let (bank, media) = stock();
     let mut e = engine(&bank);
@@ -633,7 +633,7 @@ fn pause_selects_the_authored_mix_and_restores_the_previous_bus_configuration() 
 }
 
 #[test]
-#[ignore = "requires original build 6997 archives"]
+#[ignore = "requires the installed game"]
 fn failed_decode_and_command_pressure_preserve_stop_capacity_and_account_for_the_gap() {
     let (bank, media) = stock();
     let mut e = engine(&bank);
