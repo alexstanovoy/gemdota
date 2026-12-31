@@ -32,7 +32,7 @@ use gemdota_engine::api::{
     Soundtrack, TickRate, compute_hero_inspect_stats,
 };
 use gemdota_particles::{
-    CpIndex, Hitbox, Hitboxes, ModelParts, Pick, Quat, Vec3,
+    CpIndex, Hitbox, ModelParts, Pick, Quat, Vec3,
     bridge::{self, AssetId, AssetKind, Decoded, Resources},
     turn_by,
 };
@@ -342,14 +342,15 @@ pub fn sequence_graph(
 }
 
 /// The boxes particles cover a body with, each in the space of its bone, at the size the model
-/// is drawn, with the set it is in: the whole body, the hands or the feet. None when it has none.
+/// is usually drawn, with the set it is in: the whole body, the hands or the feet. None when it has
+/// none.
 #[must_use]
 pub fn hitboxes(
     model: &Model,
     graph: &SequenceGraph,
     lod: Lod,
     scale: f32,
-) -> Option<Arc<Hitboxes>> {
+) -> Option<crate::cast::BodyBoxes> {
     let boxes = model
         .visible(lod, model.default_mask)
         .flat_map(|mesh| &mesh.hitboxes)
@@ -358,9 +359,9 @@ pub fn hitboxes(
                 .ordered_corners()
                 .map(|corner| Vec3::from_array(corner.map(|v| v as f32 / 65536.0)) * scale);
             let bone = u16::try_from(graph.bone(&hit.bone)?.index()).ok()?;
-            Some((hit.set.as_str(), Hitbox { bone, min, max }))
+            Some((hit.set.as_str().into(), Hitbox { bone, min, max }))
         });
-    Hitboxes::new(boxes)
+    crate::cast::BodyBoxes::new(boxes.collect())
 }
 
 /// Build or fetch a cached `PickMesh` for `(template, appearance.base.model, scale_q16)`.

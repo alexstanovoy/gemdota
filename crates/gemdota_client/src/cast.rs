@@ -54,10 +54,12 @@ use std::{
     sync::Arc,
 };
 
+mod boxes;
 mod gestures;
 mod roll;
 mod size;
 mod stage;
+pub use boxes::BodyBoxes;
 use gestures::{Gestures, Gesturing, Given, ModelGestures, Seen};
 use roll::Rolled;
 use size::{Body as SizedBody, BodyChanges, Changed};
@@ -272,8 +274,8 @@ pub struct ActorRig {
     /// What goes on about its body for as long as it is drawn.
     pub worn: Arc<[WornSystem]>,
     pub pick_mesh: Option<PickMesh>,
-    /// What particles cover its body by, scaled as it is drawn.
-    pub hitboxes: Option<Arc<Hitboxes>>,
+    /// What particles cover its body by, scaled as it is drawn at its usual size.
+    pub hitboxes: Option<BodyBoxes>,
     pub wearables: Vec<WearableSpec>,
     pub portrait: Option<PortraitSpec>,
     /// Authored bind-pose local `[x, y, z]` offsets of Lotus Pool `mango1..mango6` flower slots.
@@ -3381,6 +3383,7 @@ impl<'a> ActorPoses<'a> {
     /// The body of `unit` as it is drawn. None when it has no rig or its model no hitboxes.
     #[must_use]
     pub fn body(&self, unit: &UnitSample<'_>, terrain: &TerrainGrid) -> Option<Body> {
+        let size = self.cast.anims.get(&unit.observation().id)?.size;
         self.posed(unit, false, |rig, bones, scale| {
             let joints = bones.model().iter().map(|joint| {
                 let (_, orientation, translation) = joint.to_scale_rotation_translation();
@@ -3390,7 +3393,7 @@ impl<'a> ActorPoses<'a> {
                 }
             });
             Some(Body {
-                hitboxes: Arc::clone(rig.hitboxes.as_ref()?),
+                hitboxes: rig.hitboxes.as_ref()?.at(size)?,
                 joints: joints.collect(),
                 root: self.root(unit, terrain),
             })
