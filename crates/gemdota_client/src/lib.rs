@@ -6,6 +6,7 @@
 include!("../../../tools/product_guard.rs");
 
 pub mod alt_overlay;
+pub mod ambient;
 pub mod audio;
 pub mod cast;
 pub mod combat_floaters;
@@ -414,6 +415,7 @@ pub struct Client {
     cast: cast::Cast,
     effects: effects::EffectStage,
     trees: trees::Trees,
+    ambient: ambient::Ambient,
     alt_overlay: alt_overlay::AltOverlay,
     fog: fog::FogGrid,
     audio: audio::AudioStage,
@@ -554,6 +556,7 @@ impl Client {
             cast: cast::Cast::default(),
             effects: effects::EffectStage::default(),
             trees: trees::Trees::default(),
+            ambient: ambient::Ambient::default(),
             alt_overlay: alt_overlay::AltOverlay::default(),
             fog: fog::FogGrid::new(fog::FOG_GRID_SIZE),
             audio: audio::AudioStage::silent(at),
@@ -901,6 +904,7 @@ impl Client {
             self.ui_particle_sims.clear();
             self.portrait_effects = PortraitEffects::default();
             self.cast.reset();
+            self.ambient = ambient::Ambient::default();
             self.effects.reset_compiled();
             self.hud.clear();
             self.world_overlay.clear();
@@ -1761,8 +1765,13 @@ impl Client {
             && !self.hydrated.terrain_failed
             && (!self.hydrated.terrain_hydrated
                 || hydrate_map.is_some_and(|m| self.loaded_terrain_map_id != Some(m)));
+        // It may have left while the ground of its map stayed.
+        let need_ambient = !self.custom_terrain
+            && hydrate_map.is_some_and(|map| !self.ambient.is_of(map))
+            && hydrate::ready_world(pack, assets, app.boot_descriptor(), hydrate_map).is_some();
         let all_hydrated = (self.hydrated.keys_hydrated || self.hydrated.keys_failed)
             && !need_terrain
+            && !need_ambient
             && !need_hud
             && !need_minimap_swap
             && !need_world_overlay
@@ -1856,6 +1865,15 @@ impl Client {
                     hydrate_map.or_else(|| desc.map(|d| dotaoss_proto::MapId(d.primary_map_id)));
             }
         }
+
+        if (need_terrain || need_ambient)
+            && let Some(map) =
+                hydrate_map.or_else(|| desc.map(|desc| dotaoss_proto::MapId(desc.primary_map_id)))
+            && let Some(world) = hydrate::ready_world(pack, assets, desc, hydrate_map)
+        {
+            self.ambient.join(map, world);
+        }
+        let ambient_woke = self.ambient.wake(&mut self.hydrated, pack, assets);
 
         // 2. Stock Panorama screens mounted on demand for the active phase/modal.
         let mut hud_mounted = false;
@@ -2741,7 +2759,13 @@ impl Client {
         }
         self.hydrated.last_residency_version = version;
         self.check_missing_glyphs();
-        if hud_mounted || menu_mounted || particles_changed || ui_sizes_updated || fonts_upgraded {
+        if hud_mounted
+            || menu_mounted
+            || particles_changed
+            || ambient_woke
+            || ui_sizes_updated
+            || fonts_upgraded
+        {
             self.bump_scene_revision();
         }
         if let Some((routing, media, track, audio_epoch, world_epoch, seat)) = mounted_audio {
@@ -2976,6 +3000,24 @@ impl Client {
     #[must_use]
     pub fn particle_models(&self) -> &BTreeSet<hydrate::ParticleModel> {
         &self.hydrated.particle_models
+    }
+
+    /// Has `ambient` move by itself on the map instead of what did, which is left in its place.
+    #[cfg(feature = "snapshot")]
+    pub fn swap_ambient(&mut self, ambient: &mut ambient::Ambient) {
+        std::mem::swap(&mut self.ambient, ambient);
+    }
+
+    /// What whoever watches the match sees of its map.
+    #[must_use]
+    pub fn fog(&self) -> &fog::FogGrid {
+        &self.fog
+    }
+
+    /// What moves by itself on the map of the match.
+    #[must_use]
+    pub fn ambient(&self) -> &ambient::Ambient {
+        &self.ambient
     }
 
     /// A model, once it is loaded.
@@ -3323,6 +3365,7 @@ impl Client {
         // and swap only its minimap + spatial bounds in place on `hydrate_pack_inner`.
         self.loaded_hud_map_id = None;
         self.loaded_terrain_map_id = None;
+        self.ambient.leave_unless(None);
         self.fog.invalidate();
         self.bump_scene_revision();
     }

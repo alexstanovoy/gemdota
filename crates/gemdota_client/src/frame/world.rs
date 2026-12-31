@@ -2,8 +2,8 @@
 //! `DrawFrame` / `PreparedFrame` construction.
 use super::{portraits::pose_portrait_faces, subjects::FrameSubjects, surface::FrameSurface};
 use crate::{
-    ActiveSurface, Client, ClientError, PreparedFrame, alt_overlay, cast, combat_floaters, effects,
-    face, hydrate, view, world_overlay,
+    ActiveSurface, Client, ClientError, PreparedFrame, alt_overlay, ambient::AmbientView, cast,
+    combat_floaters, effects, face, hydrate, view, world_overlay,
 };
 use dotaoss_proto::{EntityId, UnitKind};
 use gemdota_assets::{
@@ -175,6 +175,17 @@ impl Client {
             let shown_match = snap.frame.as_ref().filter(|_| !suppress_world);
             let forest = shown_match.map(|frame| self.trees.forest(frame, &self.terrain));
             let markers = shown_match.filter(|_| target_surface == ActiveSurface::Hud);
+            let ambient = shown_match.map(|frame| {
+                let _span = tracing::trace_span!("ambient").entered();
+                self.ambient.draws(&AmbientView {
+                    map: frame.map_id(),
+                    game_micros,
+                    is_night: frame.night(),
+                    frustum: &view::Frustum::of(&camera),
+                    fog: &self.fog,
+                    bounds: fog_bounds_opt,
+                })
+            });
             let looked_at = self.camera.focus_at(at);
             let markers = markers.map(|frame| {
                 let overlay = &self.alt_overlay;
@@ -270,6 +281,7 @@ impl Client {
                     forest: forest.unwrap_or_default(),
                     point_lights,
                     actors,
+                    ambient: ambient.unwrap_or_default(),
                     fog_size,
                     fog_visibility,
                     particles,

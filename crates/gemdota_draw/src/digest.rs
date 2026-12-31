@@ -2,11 +2,12 @@
 //! (`blake3` over canonical little-endian serialization, rejecting NaN and
 //! normalizing `-0.0 -> +0.0`).
 use crate::{
-    ClipRegion, DrawError, Environment, FaceOffset, GameTime, Gradient, Instance, OverlayPageId,
-    ParticleRow, PointLightDraw, Quad, SheetRate, SpriteDraw, SpriteShape, View,
+    Bone, ClipRegion, DrawError, Environment, FaceOffset, GameTime, Gradient, Instance,
+    OverlayPageId, ParticleRow, PointLightDraw, Quad, SheetRate, SpriteDraw, SpriteShape, View,
 };
 use gemdota_assets::{Asset, Link, Model, StaticPropInstance, Texture, TreeSpot, World};
 use gemdota_gpu_types::{InstanceKey, Transform as BracketTransform};
+use std::sync::Arc;
 
 const DIGEST_DOMAIN: &[u8] = b"gemdota.draw_frame.v1";
 
@@ -254,6 +255,28 @@ pub struct Forest {
     pub planted: Vec<StaticPropInstance>,
 }
 
+/// What of a model some of the things that move on a map by themselves are drawn with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct AmbientKind {
+    pub model: Link<Model>,
+    pub skin: u16,
+    /// The mesh groups shown.
+    pub mask: u64,
+    /// How many of them the map has.
+    pub count: u32,
+}
+
+/// One of what moves on a map by itself, as it is this moment.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AmbientDraw {
+    /// Its number among those of the map.
+    pub prop: u32,
+    pub kind: AmbientKind,
+    pub instance: Instance,
+    /// Shared with all that are the same way.
+    pub pose: Arc<[Bone]>,
+}
+
 /// Complete, deterministic, GPU-independent CPU→GPU frame description.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DrawFrame {
@@ -267,6 +290,8 @@ pub struct DrawFrame {
     pub point_lights: Vec<PointLightDraw>,
     /// Sorted strictly by `ActorDraw::draw_key`.
     pub actors: Vec<ActorDraw>,
+    /// Those that may be in view, in the order of the map.
+    pub ambient: Vec<AmbientDraw>,
     pub fog_size: [u32; 2],
     /// Complete row-major R8 visibility grid (`fog_size[0] * fog_size[1]` bytes).
     pub fog_visibility: Vec<u8>,
@@ -755,6 +780,45 @@ impl CanonicalHasher {
         for actor in &frame.actors {
             self.actor(actor)?;
         }
+        self.ambient(&frame.ambient)
+    }
+
+    /// A map where nothing moves by itself adds nothing.
+    fn ambient(&mut self, ambient: &[AmbientDraw]) -> Result<(), DrawError> {
+        if ambient.is_empty() {
+            return Ok(());
+        }
+        self.u64(ambient.len() as u64);
+        for draw in ambient {
+            let AmbientDraw {
+                prop,
+                kind:
+                    AmbientKind {
+                        model,
+                        skin,
+                        mask,
+                        count,
+                    },
+                instance,
+                pose,
+            } = draw;
+            self.u32(*prop);
+            self.fixed_bytes(&model.digest());
+            self.u16(*skin);
+            self.u64(*mask);
+            self.u32(*count);
+            self.transform("ambient.instance.from", &instance.from)?;
+            self.transform("ambient.instance.to", &instance.to)?;
+            self.u16(instance.radius);
+            self.f32_slice("ambient.instance.tint", &instance.tint)?;
+            if let Some(cut) = instance.cut {
+                self.f32_slice("ambient.instance.cut", &[cut])?;
+            }
+            self.u64(pose.len() as u64);
+            for value in pose.iter().flat_map(|bone| bone.0).flatten() {
+                self.i32(value);
+            }
+        }
         Ok(())
     }
 
@@ -1198,6 +1262,7 @@ mod tests {
                 anim_digest: ResidencyKey::from_bytes(b"axe.idle"),
                 face: Vec::new(),
             }],
+            ambient: Vec::new(),
             fog_size: [2, 2],
             fog_visibility: vec![255, 128, 64, 0],
             particles: ParticleFrame::default(),
@@ -1287,6 +1352,38 @@ mod tests {
             inf_view.digest(),
             Err(DrawError::NonFinite("view.fog_light"))
         );
+    }
+
+    #[test]
+    fn all_that_an_ambient_draw_is_drawn_with_tells_it_apart() {
+        let mut frame = sample_frame();
+        let bare = frame.digest().unwrap();
+        frame.ambient = vec![AmbientDraw {
+            prop: 3,
+            kind: AmbientKind {
+                model: Link::from_digest([5; 16]),
+                skin: 0,
+                mask: 1,
+                count: 2,
+            },
+            instance: frame.actors[0].instance,
+            pose: Arc::from([]),
+        }];
+        let changes: [fn(&mut AmbientDraw); 5] = [
+            |_| {},
+            |draw| draw.prop += 1,
+            |draw| draw.instance.from.origin[0] += 1,
+            |draw| draw.instance.to.origin[0] += 1,
+            |draw| draw.instance.cut = Some(0.5),
+        ];
+        let mut digests = vec![bare];
+        for change in changes {
+            let mut other = frame.clone();
+            change(&mut other.ambient[0]);
+            let digest = other.digest().unwrap();
+            assert!(!digests.contains(&digest), "{:?}", other.ambient);
+            digests.push(digest);
+        }
     }
 
     #[test]

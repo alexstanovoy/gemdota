@@ -171,7 +171,10 @@ impl Client {
 
     /// Abort any in-flight local-match transition and surface a visible menu error.
     pub fn abort_pending_transition(&mut self, reason: impl Into<String>) {
-        if self.pending_transition.take().is_some() {
+        if let Some(aborted) = self.pending_transition.take() {
+            if self.ambient.is_of(aborted.cfg.map) {
+                self.ambient.leave_unless(self.active_map_id);
+            }
             let msg = format!("Asset load error: {}", reason.into());
             self.transition_committed = false;
             self.last_load_error = Some(msg.clone());
@@ -293,6 +296,8 @@ impl Client {
         hydrated.particle_models.clear();
         hydrated.compiled_fx_rev = 0;
         hydrated.particles_hydrated = false;
+        // The files of the next map may be late, and only what is not asked for is let go of now.
+        self.ambient.leave_unless(self.target_match_map_id());
         self.hydrate_pack_inner(at);
         self.bump_scene_revision();
         true

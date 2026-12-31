@@ -18,6 +18,7 @@ use gemdota_client::{
     effects::LiveEffect,
     hydrate::{HydrationCache, ParticleModel},
 };
+use gemdota_draw::{AmbientDraw, AmbientKind};
 use gemdota_engine::api::{
     AllyClick, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant, Perspective,
     Tick,
@@ -390,6 +391,8 @@ pub struct LastPresent {
     pub offscreen_particle_scene_rows: usize,
     pub blur_regions: Vec<BlurRegionSnapshot>,
     pub scene_panel_regions: Vec<ScenePanelRegionSnapshot>,
+    /// What moves on the map by itself, as far as it was drawn.
+    pub ambient: Vec<AmbientDraw>,
 }
 
 impl LastPresent {
@@ -492,6 +495,7 @@ impl LastPresent {
             offscreen_particle_scene_rows,
             blur_regions,
             scene_panel_regions,
+            ambient: prepared.draw.ambient.clone(),
         }
     }
 }
@@ -1038,6 +1042,8 @@ pub(crate) struct SceneSignature {
     actor_rigs: Vec<ActorRigKey>,
     particle_textures: Vec<Link<Texture>>,
     particle_models: Vec<ParticleModel>,
+    /// With whether its clip has come, before which it is not admitted.
+    ambient_bodies: Vec<(AmbientKind, bool)>,
 }
 
 const fn phase_tag(phase: gemdota_engine::api::Phase) -> u8 {
@@ -1106,6 +1112,7 @@ impl SceneSignature {
             actor_rigs,
             particle_textures,
             particle_models,
+            ambient_bodies: client.ambient().kinds().collect(),
         }
     }
 }
@@ -3206,4 +3213,46 @@ fn hash_draws(draws: &[Draw]) -> String {
         }
     }
     h.finalize().to_hex().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dotaoss_proto::MapId;
+    use gemdota_assets::{AmbientProp, StaticPropInstance};
+    use gemdota_client::ambient::Ambient;
+    use gemdota_engine::api::Manual;
+    use gemdota_feed::Match;
+
+    /// A scene that was made without them would be taken for whole, and never get them.
+    #[test]
+    fn a_scene_is_another_one_with_what_moves_on_its_map() {
+        let at = Manual::instant(0);
+        let mut client = Client::new(Match::network(), at, [1280, 720]);
+        let signed = |client: &Client| {
+            SceneSignature::from_client(PageFormat::R8Unorm, Batching::Direct, client)
+        };
+        let bare = signed(&client);
+        assert_eq!(signed(&client), bare);
+        let prop = AmbientProp {
+            model: Link::from_digest([7; 16]),
+            skin: 0,
+            mask: 1,
+            sequence: 0,
+            bone: 0,
+            phase: 0,
+            place: StaticPropInstance {
+                origin_q16: [0; 3],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+                radius: 100,
+                tint: [1.0; 4],
+            },
+            by_day: true,
+            by_night: true,
+            in_fog: true,
+        };
+        client.swap_ambient(&mut Ambient::of(MapId(0), &[prop], [0, 0]));
+        assert_ne!(signed(&client), bare);
+    }
 }

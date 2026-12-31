@@ -623,6 +623,76 @@ pub fn select_visible_point_lights(
     )
 }
 
+/// What a camera has in view.
+#[derive(Clone, Copy, Debug)]
+pub struct Frustum([[f32; 4]; 6]);
+
+impl Frustum {
+    #[must_use]
+    pub fn of(camera: &Camera) -> Self {
+        Self::from_matrix(projection_matrix(camera))
+    }
+
+    /// What a camera of this projection has in view.
+    #[must_use]
+    pub fn from_matrix(projection: Mat4) -> Self {
+        let vp = projection.to_cols_array_2d();
+        let row = |r: usize| [vp[0][r], vp[1][r], vp[2][r], vp[3][r]];
+        let w = row(3);
+        let raw_planes = [
+            [
+                w[0] + row(0)[0],
+                w[1] + row(0)[1],
+                w[2] + row(0)[2],
+                w[3] + row(0)[3],
+            ],
+            [
+                w[0] - row(0)[0],
+                w[1] - row(0)[1],
+                w[2] - row(0)[2],
+                w[3] - row(0)[3],
+            ],
+            [
+                w[0] + row(1)[0],
+                w[1] + row(1)[1],
+                w[2] + row(1)[2],
+                w[3] + row(1)[3],
+            ],
+            [
+                w[0] - row(1)[0],
+                w[1] - row(1)[1],
+                w[2] - row(1)[2],
+                w[3] - row(1)[3],
+            ],
+            row(2),
+            [
+                w[0] - row(2)[0],
+                w[1] - row(2)[1],
+                w[2] - row(2)[2],
+                w[3] - row(2)[3],
+            ],
+        ];
+        Self(raw_planes.map(|p| {
+            let len = libm::sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+            if len > 1e-6 && len.is_finite() {
+                let inv = len.recip();
+                [p[0] * inv, p[1] * inv, p[2] * inv, p[3] * inv]
+            } else {
+                [0.0; 4]
+            }
+        }))
+    }
+
+    /// Whether any of what is within `radius` of a place is in view.
+    #[must_use]
+    pub fn sees(&self, at: Vec3, radius: f32) -> bool {
+        let Self(planes) = self;
+        planes
+            .iter()
+            .all(|p| p[0] * at.x + p[1] * at.y + p[2] * at.z + p[3] >= -radius)
+    }
+}
+
 /// Frustum-cull `lights` against `camera`, rank them above `MAX_VISIBLE_POINT_LIGHTS` by visual
 /// contribution (luma × radius² / distance² × screen-center proximity, with canonical `id`
 /// tie-break), and return the kept lights in canonical ascending `id` order.
@@ -636,57 +706,13 @@ pub fn strongest_point_lights(
         return Vec::new();
     }
     let vp_mat = projection_matrix(camera);
-    let vp = vp_mat.to_cols_array_2d();
     let eye_raw = camera.eye().raw();
     let eye = Vec3::new(
         eye_raw[0] as f32 * Q16_INV,
         eye_raw[1] as f32 * Q16_INV,
         eye_raw[2] as f32 * Q16_INV,
     );
-    let row = |r: usize| [vp[0][r], vp[1][r], vp[2][r], vp[3][r]];
-    let w = row(3);
-    let raw_planes = [
-        [
-            w[0] + row(0)[0],
-            w[1] + row(0)[1],
-            w[2] + row(0)[2],
-            w[3] + row(0)[3],
-        ],
-        [
-            w[0] - row(0)[0],
-            w[1] - row(0)[1],
-            w[2] - row(0)[2],
-            w[3] - row(0)[3],
-        ],
-        [
-            w[0] + row(1)[0],
-            w[1] + row(1)[1],
-            w[2] + row(1)[2],
-            w[3] + row(1)[3],
-        ],
-        [
-            w[0] - row(1)[0],
-            w[1] - row(1)[1],
-            w[2] - row(1)[2],
-            w[3] - row(1)[3],
-        ],
-        row(2),
-        [
-            w[0] - row(2)[0],
-            w[1] - row(2)[1],
-            w[2] - row(2)[2],
-            w[3] - row(2)[3],
-        ],
-    ];
-    let planes: [[f32; 4]; 6] = raw_planes.map(|p| {
-        let len = libm::sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
-        if len > 1e-6 && len.is_finite() {
-            let inv = len.recip();
-            [p[0] * inv, p[1] * inv, p[2] * inv, p[3] * inv]
-        } else {
-            [0.0; 4]
-        }
-    });
+    let frustum = Frustum::from_matrix(vp_mat);
     let mut ranked: Vec<(f32, PointLightDraw)> = lights
         .filter_map(|light| {
             if !(light.radius > 0.0 && light.radius.is_finite()) {
@@ -699,11 +725,8 @@ pub fn strongest_point_lights(
             {
                 return None;
             }
-            for p in &planes {
-                let d = p[0] * origin[0] + p[1] * origin[1] + p[2] * origin[2] + p[3];
-                if d < -light.radius {
-                    return None;
-                }
+            if !frustum.sees(Vec3::from_array(origin), light.radius) {
+                return None;
             }
             let luma = (0.2126 * light.color[0].max(0.0)
                 + 0.7152 * light.color[1].max(0.0)

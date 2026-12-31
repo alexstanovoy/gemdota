@@ -1,7 +1,7 @@
 //! Actor model admission, status paints, face morph updates, and consumed match blob reclamation
 //! helpers for `Presenter` and `GpuScene`.
 use crate::{
-    Client, GpuScene, PresentError, Presenter, UPLOAD_STAGING_BYTES, gpu,
+    Client, GpuScene, PresentError, Presenter, UPLOAD_STAGING_BYTES, ambient::unbuilt, gpu,
     is_recoverable_residency_error,
 };
 use gemdota_assets::{
@@ -81,6 +81,7 @@ pub(crate) struct BlobReleaseWatermark {
     pub(crate) particle_pages: usize,
     pub(crate) uploaded_overlays: usize,
     pub(crate) actor_models: usize,
+    pub(crate) ambient_models: usize,
     pub(crate) cached_graphs: usize,
     pub(crate) pending_match_overlays: usize,
     pub(crate) ready_match_buckets: usize,
@@ -247,18 +248,10 @@ impl Presenter {
                 }
             }
         }
-        // A form may be of a model that others have, and be asked for by any unit at any time.
-        let forms = client.cast().forms().all().filter_map(|form| {
-            let AssetState::Ready(form) = app.assets()?.get(pack.key(form.appearance)?) else {
-                return None;
-            };
-            pack.lookup(form.base.model.id())
-        });
-        unbuilt_model_slots.extend(forms);
-        // A particle may ask for a skin of its model at any time.
-        let particle_models = client.particle_models().iter();
-        unbuilt_model_slots.extend(particle_models.filter_map(|m| pack.lookup(m.link.id())));
-        for &(model_link, _) in scene.actor_models.keys() {
+        let awaited = Self::models_asked_for_at_any_time(client, scene, (pack, assets));
+        unbuilt_model_slots.extend(awaited.filter_map(|model| pack.lookup(model.id())));
+        let actors = scene.actor_models.keys().map(|&(model, _)| model);
+        for model_link in actors.chain(scene.ambient_models.keys().map(|kind| kind.model)) {
             if let Some(slot) = pack.lookup(model_link.id())
                 && !unbuilt_model_slots.contains(&slot)
                 && assets.has_blob(slot)
@@ -268,6 +261,27 @@ impl Presenter {
                 newly_consumed.insert(slot);
             }
         }
+    }
+
+    /// What may be put on the GPU later in the match, for which its files have to stay.
+    fn models_asked_for_at_any_time<'a>(
+        client: &'a Client,
+        scene: &'a GpuScene,
+        (pack, assets): (&'a Pack, &'a Assets),
+    ) -> impl Iterator<Item = Link<Model>> + 'a {
+        // A form may be of a model that others have, and be asked for by any unit.
+        let forms = client.cast().forms().all().filter_map(move |form| {
+            let AssetState::Ready(form) = assets.get(pack.key(form.appearance)?) else {
+                return None;
+            };
+            Some(form.base.model)
+        });
+        // A particle may ask for any skin of its model.
+        let of_effects = client.particle_models().iter().map(|model| model.link);
+        let ambient = client.ambient().kinds().map(|(kind, _)| kind);
+        forms
+            .chain(of_effects)
+            .chain(unbuilt(ambient, &scene.ambient_models))
     }
 
     fn collect_consumed_match_slots(
@@ -316,6 +330,7 @@ impl Presenter {
             particle_pages: scene.particle_pages.len(),
             uploaded_overlays: scene.uploaded_overlay_slots.len(),
             actor_models: scene.actor_models.len(),
+            ambient_models: scene.ambient_models.len(),
             cached_graphs: self.client.cached_sequence_graph_count(),
             pending_match_overlays,
             ready_match_buckets: ready_match_buckets.len(),

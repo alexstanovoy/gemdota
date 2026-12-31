@@ -4,6 +4,7 @@
 //! Shared identically by `gemdota_native`, `gemdota_web`, and deterministic capture.
 include!("../../../tools/product_guard.rs");
 
+mod ambient;
 pub mod api;
 mod blobs;
 mod bodies;
@@ -20,6 +21,7 @@ pub use gemdota_client::{
 };
 pub use gemdota_draw::{DrawFrame, FrameDigest, OwnedPage, PageFormat};
 
+use ambient::ambient_bodies;
 use bodies::{BlobReleaseWatermark, PORTRAIT_POOL_RESERVE, key_of};
 use gemdota_assets::{
     AssetState, Assets, BootDescriptor, BucketId, Census, Completion, CursorImage, CursorKind,
@@ -30,8 +32,8 @@ use gemdota_audio::{
 };
 use gemdota_client::overlay_pages::OverlayPageSource;
 use gemdota_draw::{
-    ActorDraw, BackdropLayer, Bone, Forest, MAX_PARTICLE_DRAWS, OVERLAY_STATIC_PAGE_BASE,
-    OffscreenPasses, OverlayPageId, PortraitBackground, ResidencyKey,
+    ActorDraw, AmbientKind, BackdropLayer, Bone, Forest, MAX_PARTICLE_DRAWS,
+    OVERLAY_STATIC_PAGE_BASE, OffscreenPasses, OverlayPageId, PortraitBackground, ResidencyKey,
 };
 #[cfg(feature = "snapshot")]
 use gemdota_engine::api::InstanceKey;
@@ -188,6 +190,8 @@ pub(crate) struct GpuScene {
     actor_models: BTreeMap<(Link<Model>, u16), ModelId>,
     refused_actors: Refusals<(Link<Model>, u16)>,
     actor_pool_caps: BTreeMap<ModelId, usize>,
+    ambient_models: BTreeMap<AmbientKind, ModelId>,
+    refused_ambient: Refusals<AmbientKind>,
     particle_models: BTreeMap<ParticleModelKey, ParticleModelPool>,
     refused_particle_models: Refusals<ParticleModelKey>,
     blob_models: BTreeMap<BlobKey, BlobPool>,
@@ -1561,6 +1565,16 @@ impl Presenter {
         self.scene.as_ref().map_or(0, |s| s.particle_pages.len())
     }
 
+    /// What moves on a map by itself, as far as it is on the GPU.
+    #[cfg(feature = "snapshot")]
+    #[must_use]
+    pub fn ambient_pools(&self) -> Vec<AmbientKind> {
+        let scene = self.scene.as_ref();
+        scene.map_or_else(Vec::new, |scene| {
+            scene.ambient_models.keys().copied().collect()
+        })
+    }
+
     /// Read back GPU pixels, depth, draws, palettes, and particles for the last rendered frame.
     #[cfg(feature = "snapshot")]
     pub async fn snapshot(
@@ -1970,6 +1984,7 @@ impl Presenter {
                     && overlays_ready
                     && world_ready
                     && actors_ready
+                    && scene.has_ambient(&self.client)
                     // One that is on the screen already goes on while more effects arrive.
                     && (!self.client.holding_live_match_surface()
                         || scene.has_pages_of_effects(&self.client)),
@@ -2199,6 +2214,10 @@ impl Presenter {
             &scene.projection,
             &mut used_per_model,
         ));
+        if scene.world_admitted {
+            let pools = &scene.ambient_models;
+            bodies.extend(ambient_bodies(&prepared.draw.ambient, pools));
+        }
         bodies.extend(blob_bodies(
             &scene.drawn_blobs,
             &scene.blob_models,
@@ -2781,6 +2800,8 @@ impl GpuScene {
             actor_models: BTreeMap::new(),
             refused_actors: Refusals::default(),
             actor_pool_caps: BTreeMap::new(),
+            ambient_models: BTreeMap::new(),
+            refused_ambient: Refusals::default(),
             particle_models: BTreeMap::new(),
             refused_particle_models: Refusals::default(),
             blob_models: BTreeMap::new(),
@@ -2839,6 +2860,7 @@ impl GpuScene {
     fn is_another_try_due(&self) -> bool {
         let room = self.room();
         self.refused_actors.any_is_due(room)
+            || self.refused_ambient.any_is_due(room)
             || self.refused_particle_models.any_is_due(room)
             || self.refused_blobs.any_is_due(room)
             || self.refused_particles.any_is_due(room)
@@ -2911,6 +2933,7 @@ impl GpuScene {
     fn forget_refusals(&mut self) {
         self.refused_world.forget_all();
         self.refused_actors.forget_all();
+        self.refused_ambient.forget_all();
         self.refused_particle_models.forget_all();
         self.refused_blobs.forget_all();
         self.refused_scene_worlds.forget_all();
@@ -2938,6 +2961,11 @@ impl GpuScene {
         let actors = self.actor_models.iter();
         let actors = actors.filter(|((link, _), _)| is_pinned(link.id()));
         kept.models.extend(actors.map(|(_, model)| *model));
+        // It is of no use without its map, and may have the room that one lacks.
+        let ambient = client.ambient().kinds().map(|(kind, _)| kind);
+        let ambient = ambient.filter(|_| !self.is_world_refused());
+        let ambient = ambient.filter_map(|kind| self.ambient_models.get(&kind));
+        kept.models.extend(ambient);
         let of_match: BTreeSet<_> = client.particle_models().iter().map(|m| m.link).collect();
         let drawn: BTreeSet<_> = self.drawn_models.iter().map(|drawn| drawn.key).collect();
         let pools = self.particle_models.iter().filter(|(key, _)| {
@@ -2984,6 +3012,13 @@ impl GpuScene {
         });
         self.actor_pool_caps
             .retain(|&model, _| renderer.is_model_resident(model));
+        self.ambient_models.retain(|kind, model| {
+            let stays = renderer.is_model_resident(*model);
+            if !stays {
+                gone.insert(kind.model);
+            }
+            stays
+        });
         self.particle_models.retain(|key, pool| {
             let stays = renderer.is_model_resident(pool.model);
             if !stays {
@@ -3030,7 +3065,8 @@ impl GpuScene {
             uploaded_pictures(client, &self.uploaded_overlay_slots).collect();
         let actors = self.actor_models.keys().map(|&(link, _)| link);
         let of_effects = self.particle_models.keys().map(|key| key.link);
-        let models: BTreeSet<_> = actors.chain(of_effects).collect();
+        let ambient = self.ambient_models.keys().map(|kind| kind.model);
+        let models: BTreeSet<_> = actors.chain(of_effects).chain(ambient).collect();
         let is_held = |slot: usize| {
             let Some(id) = pack.entry_id(slot) else {
                 return true;
@@ -3279,6 +3315,7 @@ impl GpuScene {
 
         let room = self.room();
         let due_actors = self.refused_actors.due(room);
+        let due_ambient = self.refused_ambient.due(room);
         let due_particle_models = self.refused_particle_models.due(room);
         let due_particles = self.refused_particles.due(room);
 
@@ -3346,6 +3383,9 @@ impl GpuScene {
         let (_, admitted) =
             self.admit_particle_models(client, pack, assets, budget, counters.residency_failures)?;
         outcome.mutated_3d |= admitted;
+        let (_, admitted) =
+            self.admit_ambient(client, (pack, assets), budget, counters.residency_failures)?;
+        outcome.mutated_3d |= admitted;
 
         // 5. Admit newly-ready particle sprite textures (bounded by `budget` while holding).
         for &link in client.particle_texture_links() {
@@ -3371,6 +3411,7 @@ impl GpuScene {
         }
         if !budget.exhausted() {
             self.refused_actors.forget_unasked(due_actors);
+            self.refused_ambient.forget_unasked(due_ambient);
             self.refused_particle_models
                 .forget_unasked(due_particle_models);
             self.refused_particles.forget_unasked(due_particles);
@@ -3378,7 +3419,7 @@ impl GpuScene {
 
         self.renderer.prepare()?;
         // What the budget of this frame left out is for the next one.
-        if self.has_pages_of_effects(client) {
+        if self.has_pages_of_effects(client) && self.has_ambient(client) {
             self.last_synced_revision = revision;
             self.last_synced_assets = assets_resolved;
         }
@@ -3604,6 +3645,10 @@ impl GpuScene {
         if !was_world_admitted && self.world_admitted {
             self.renderer.flush_completed_world();
         }
+        // It goes with the world of its map, so it comes next to that, past all that stays.
+        let (ambient_done, admitted) =
+            self.admit_ambient(client, (pack, assets), budget, counters.residency_failures)?;
+        mutated_3d |= admitted;
 
         // 3. Bounded particle sprite texture admission within the same frame budget.
         let mut particles_done = true;
@@ -3634,6 +3679,7 @@ impl GpuScene {
 
         let all_done = overlays_done
             && actors_done
+            && ambient_done
             && models_done
             && world_done
             && particles_done
