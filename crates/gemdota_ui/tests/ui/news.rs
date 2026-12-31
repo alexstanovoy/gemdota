@@ -2,7 +2,7 @@
 //! lines of the chat.
 use super::real::install;
 use gemdota_ui::{
-    DocumentId, Image, PanelId, PlayerText, TextureId, Ui, UiText, UiTime, Viewport,
+    DocumentId, Image, LayoutUnit, PanelId, PlayerText, TextureId, Ui, UiText, UiTime, Viewport,
     hud::{
         Channel, ChatView, Deed, Hud, HudFacts, LineValue, Message, News, NewsLook, Participant,
         Side,
@@ -121,6 +121,38 @@ fn a_row_has_the_words_and_the_pictures_of_a_line_in_its_order() {
         said,
         [hero, "left", "RuneIcon", "Bounty rune", "40", coin, "each"]
     );
+}
+
+/// Of the lines with the picture of a rune only that of a bottled one in Russian has a space before it.
+#[test]
+fn the_picture_of_a_rune_stands_apart_from_the_words_where_the_line_has_a_space() {
+    let gap = |id: u32, language: &str| {
+        let mut hud = mount(id);
+        hud.ui.set_locale(install().locale_of(language));
+        let values = vec![
+            ("player_name", player("left")),
+            ("rune_icon", LineValue::Picture(picture())),
+            ("rune_name", line(&hud, "DOTA_HUD_Rune_Haste")),
+        ];
+        row_of(&mut hud, 1_000_000, "DOTA_HUD_BottledRune", values);
+        let edges = |piece: &gemdota_ui::Panel| {
+            let bounds = piece.geometry.bounds();
+            [bounds.origin[0], bounds.origin[0] + bounds.size[0]]
+        };
+        let row = find(&hud.ui, "Kill0");
+        let icon = hud.ui.resolve(row, "RuneIcon").unwrap();
+        let [left, _] = edges(hud.ui.panel(icon).unwrap());
+        let row = hud.ui.descendants(row).unwrap();
+        let words = row
+            .iter()
+            .filter(|piece| piece.geometry.visible && piece.kind == "TextRun");
+        let ends = words.map(|piece| edges(piece)[1]);
+        let before = ends.filter(|end| *end <= left).max().unwrap();
+        left - before
+    };
+    let [close, apart] = [gap(78, "english"), gap(79, "russian")];
+    // What the sheet has beside the picture, and as much as between two words.
+    assert_eq!([close, apart], [2, 5].map(LayoutUnit::px));
 }
 
 #[test]

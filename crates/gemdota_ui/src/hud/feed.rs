@@ -437,6 +437,7 @@ impl Line {
                         Some(LineValue::Picture(image)) => {
                             let picture = ui.resolve(host, "RuneIcon")?;
                             ui.bind_image(picture, Some(image.clone()))?;
+                            ui.set_panel_placement(picture, after(is_apart))?;
                             self.show(ui, picture)?;
                         }
                         Some(LineValue::Line(line)) if depth > 1 => {

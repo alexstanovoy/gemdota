@@ -315,6 +315,12 @@ impl MatchHud {
         Ok(of_side(team, lines).map(|line| Said::plain(line, team)))
     }
 
+    /// The picture of a rune in a line, by the name that the minimap knows it by.
+    fn rune_icon(&self, name: &str) -> Option<(&'static str, LineValue)> {
+        let picture = self.minimap_marks.icons.get(name).cloned()?;
+        Some(("rune_icon", LineValue::Picture(picture)))
+    }
+
     /// What a player got, or kept from the others.
     fn prize(&self, frame: &WorldFrame<'_>, news: &News) -> Result<Said, Error> {
         let (by, line, mut values) = match news {
@@ -335,15 +341,15 @@ impl MatchHud {
                     let each = self.token("DOTA_HUD_Gold_Each")?;
                     values.push(("gold", LineValue::Gold(gold, Some(each))));
                 }
-                let picture = self.minimap_marks.icons.get(minimap::of_rune(*kind));
-                let picture = picture.cloned();
-                values.extend(picture.map(|rune| ("rune_icon", LineValue::Picture(rune))));
+                values.extend(self.rune_icon(minimap::of_rune(*kind)));
                 (by, line, values)
             }
             News::Wisdom { by, experience } => {
                 let name = LineValue::Line(self.token("DOTA_HUD_Rune_XP")?);
-                let values = [("rune_name", name), ("xp", LineValue::Number(*experience))];
-                (by, "DOTA_HUD_ActivatedRune", Vec::from(values))
+                let mut values =
+                    Vec::from([("rune_name", name), ("xp", LineValue::Number(*experience))]);
+                values.extend(self.rune_icon(minimap::OF_WISDOM));
+                (by, "DOTA_HUD_ActivatedRune", values)
             }
             News::Aegis { by, fate } => {
                 let line = match fate {

@@ -89,10 +89,13 @@ const fn of_kind(kind: UnitKind) -> Option<(&'static str, i32)> {
         UnitKind::Roshan => ("minimap_roshancamp", MINIMAP_SIZES.roshan),
         UnitKind::Tormentor => ("minimap_tormentor", MINIMAP_SIZES.tormentor),
         UnitKind::Watcher => ("minimap_watcher", MINIMAP_SIZES.watcher),
-        UnitKind::Shrine => ("minimap_rune_xp", POWER_RUNE_SIZE),
+        UnitKind::Shrine => (OF_WISDOM, POWER_RUNE_SIZE),
         _ => return None,
     })
 }
+
+/// What a Shrine of Wisdom is marked with.
+pub(super) const OF_WISDOM: &str = "minimap_rune_xp";
 
 pub(super) const fn of_rune(kind: RuneKind) -> &'static str {
     match kind {

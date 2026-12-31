@@ -64,7 +64,10 @@ impl Banner {
         ui.toggle(self.text, "PausedTextMoved", seconds.is_some())?;
         ui.set_visible(self.seconds, seconds.is_some())?;
         ui.native_text(self.seconds, seconds.map(UiText::Unsigned))?;
-        // Each second starts large and shrinks.
-        ui.trigger_class(self.seconds, "ShrinkCountdown")
+        if seconds.is_some() {
+            // Each second starts large and shrinks.
+            ui.trigger_class(self.seconds, "ShrinkCountdown")?;
+        }
+        Ok(())
     }
 }

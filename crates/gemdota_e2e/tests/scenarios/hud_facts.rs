@@ -8,8 +8,8 @@ use super::{
     squads::{BARE, tap},
 };
 use dotaoss_proto::{
-    Cheat, CheatGold, HeroId, ItemSlot, PauseView, Role, RuneKind, ServerMsg, SideRecord, SlotId,
-    Ticks, WorldView,
+    Cheat, CheatGold, EventKind, HeroId, ItemSlot, PauseView, Role, RuneKind, ServerMsg,
+    SideRecord, SlotId, Ticks, WorldView,
 };
 use gemdota_engine::api::{Action, Duration, Input, Phase, Tick};
 use gemdota_testkit::{Client, Expected, ScriptedNetwork, Server, expect};
@@ -59,13 +59,13 @@ fn seat_of_two() -> (ScriptedNetwork, WorldView) {
 }
 
 /// The screen of a player of a match that a server runs.
-struct Seated {
-    screen: Screen,
+pub(super) struct Seated {
+    pub screen: Screen,
     view: WorldView,
 }
 
 impl Seated {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let (told, view) = seat_of_two();
         let mut screen = Screen::with_menu(demo_pack_dir(), [1920, 1080]);
         let connect = Input::Connect {
@@ -101,12 +101,23 @@ impl Seated {
         });
     }
 
+    /// This happens on the next tick.
+    pub fn happens(&mut self, events: Vec<EventKind>) {
+        self.view.tick = Tick::new(self.view.tick.index() + 1);
+        self.view.clock.game += 1;
+        self.send(events);
+    }
+
     /// The server tells of the same tick once more, as it does while the match stands still.
     fn tell(&mut self, change: impl FnOnce(&mut WorldView)) {
         change(&mut self.view);
+        self.send(Vec::new());
+    }
+
+    fn send(&mut self, events: Vec<EventKind>) {
         let team = self.view.viewer.expect("a side");
         let view = self.view.clone();
-        let record = SideRecord::new(view.tick, team, view, Vec::new(), Vec::new());
+        let record = SideRecord::new(view.tick, team, view, events, Vec::new());
         let told = ServerMsg::Tick(Box::new(record));
         let heard = self
             .screen

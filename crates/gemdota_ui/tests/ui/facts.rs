@@ -54,6 +54,24 @@ fn the_banner_of_a_pause_comes_with_it_and_counts_the_seconds_until_the_match_go
     assert_eq!(told(9_000_000, None), None);
 }
 
+/// The game shrinks each second of the countdown, and there is none in a pause that nobody ends.
+#[test]
+fn a_pause_that_nobody_ends_starts_no_countdown() {
+    let mut hud = mount(77);
+    let mut is_shrinking = |now: u64, paused| {
+        let facts = HudFacts {
+            paused: Some(paused),
+            ..HudFacts::default()
+        };
+        hud.bind(at(now), &facts).unwrap();
+        let label = find(&hud.ui, "PausedCountdownLabel");
+        let classes = &hud.ui.panel(label).unwrap().classes;
+        classes.iter().any(|class| class == "ShrinkCountdown")
+    };
+    assert!(!is_shrinking(1_000_000, Paused::ForPlayers));
+    assert!(is_shrinking(2_000_000, Paused::Resuming(3)));
+}
+
 /// An item just out of the backpack has the red clock of the game, and one that lies in it is grey.
 #[test]
 fn an_item_that_the_backpack_keeps_from_use_is_marked_as_the_game_marks_it() {

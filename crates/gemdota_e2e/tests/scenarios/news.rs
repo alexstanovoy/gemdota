@@ -1,10 +1,12 @@
 //! What the feed and the chat tell of a match besides its kills, from what the server itself did.
 use super::{
     deterministic_capture::native_harness,
+    hud_facts::Seated,
     hud_heroes::{expect_that, panel},
     hud_match::pack_of,
     hud_watchers::{tell, watch_on},
     screen::{Screen, at},
+    squads::own_hero,
 };
 use dotaoss_proto::{
     Cheat, CheatGold, EntityId, EventKind, HeroId, ItemId, ItemSlot, ItemView, ObjectiveKind,
@@ -642,6 +644,34 @@ fn whoever_paused_stays_in_the_chat_however_much_the_feed_tells_after_it() {
         (count(seen.news), count(seen.deeds)),
         Expected::contract("it has left the feed, and not the chat", (0, 1)),
     );
+}
+
+/// The line that tells of it is that of a rune, with a place for its picture.
+#[test]
+fn a_shrine_of_wisdom_has_its_picture_in_the_feed_as_any_rune() {
+    let _gpu = super::gpu_permit();
+    let mut seat = Seated::new();
+    let axe = own_hero(&seat.screen);
+    let shrine = EventKind::ShrineActivated {
+        unit: axe,
+        team: Team::Radiant,
+        xp: 280,
+        by: Some(axe),
+    };
+    seat.happens(vec![shrine]);
+    seat.screen.save("news_wisdom");
+    let ui = seat.screen.ui();
+    let manager = panel(ui, &["combat_events", "ToastManager"]);
+    let pictures = ui.descendants(manager).expect("the feed").iter();
+    let pictures = pictures.filter(|piece| piece.name.as_deref() == Some("RuneIcon"));
+    let shown = pictures.filter(|piece| piece.geometry.visible && piece.image.is_some());
+    let rows = rows(&seat.screen);
+    expect(
+        (rows.len(), shown.count()),
+        Expected::contract("one row with its picture", (1, 1)),
+    );
+    let words = "Shrine of Wisdom ( 280 XP)";
+    expect_that(&rows, rows[0].ends_with(words), words);
 }
 
 /// The words of each row of the feed, as they are read from the left.
