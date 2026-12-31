@@ -7,6 +7,11 @@ use super::{
     screen::{Screen, at},
 };
 use dotaoss_proto::{HeroId, SlotId};
+use gemdota_client::{account_service_descriptor, plain_server};
+use gemdota_coordinator::{
+    self as service, Connector, Descriptor,
+    fixture::{RecordedCommand, ScriptHandle, Scripted},
+};
 use gemdota_engine::api::Phase;
 use gemdota_present::{
     Modifiers,
@@ -667,6 +672,309 @@ fn listed_lobbies_stand_in_rows_under_the_headings_of_their_columns() {
         Expected::contract(
             "only the one with a password has a lock",
             [false, true, false],
+        ),
+    );
+}
+
+static ACCOUNT_SERVICE: Descriptor = account_service_descriptor("radovid");
+const KEPT_ACCOUNT: &str = "gemdota accounts 1
+service\tradovid\tHome league\tplay.example.org:7070
+profile\t0\tMidnight\tmidnight_01
+active\t0
+";
+const KEPT_SESSION: &str =
+    "gemdota sessions 1\nradovid\tplay.example.org:7070\tmidnight_01\ttok_midnight\n";
+/// As long as a service lets a name be.
+const LONGEST_NAME: &str = "Wilhelmina_Mammoth_W";
+
+/// The service behind the menu, which is told of its answers over a connection.
+struct Service {
+    script: ScriptHandle,
+    link: service::LinkId,
+}
+
+impl Service {
+    fn tell(&self, screen: &mut Screen, event: service::Event) {
+        self.script.push_event(event);
+        let client = screen.presenter.client_mut();
+        let taken = client.on_coordinator_message(at(screen.now), self.link, b"news");
+        taken.expect("the menu takes the news");
+        rest(screen);
+    }
+
+    /// Answers the last question about lobbies.
+    fn answer(&self, screen: &mut Screen, result: Result<service::Answer, service::FaultKind>) {
+        let mut asked = self.script.take_recorded();
+        asked.retain(|one| !matches!(one.command, service::Command::Avatars(_)));
+        let request = asked.pop().expect("a question").request;
+        let result = result.map_err(service::Fault::from);
+        self.tell(screen, service::Event::Answered { request, result });
+    }
+}
+
+/// The menu of a player who is logged in on a scripted service, on the page of the lobbies.
+fn service_lobbies(rows: Vec<service::LobbyRow>) -> (Screen, Service) {
+    let (scripted, script) = Scripted::new(&ACCOUNT_SERVICE);
+    let scripted = scripted.with_dial(service::Dial {
+        url: "wss://play.example.org:7070/control".into(),
+        max_message_bytes: 65_536,
+    });
+    let connectors: Vec<Box<dyn Connector>> = vec![plain_server(), Box::new(scripted)];
+    let mut screen = Screen::with_coordinators(menu_pack_dir(native_harness()), SCREEN, connectors);
+    let kept = [
+        screen.presenter.restore_sessions(KEPT_SESSION),
+        screen.presenter.restore_accounts(KEPT_ACCOUNT),
+    ];
+    expect(kept, Expected::contract("both texts are whole", [true; 2]));
+    screen.settle();
+    let mut commands = screen.presenter.drain_host_commands().into_iter();
+    let link = commands.find_map(|command| match command {
+        HostCommand::Dial { link, .. } => Some(link),
+        _ => None,
+    });
+    let link = link.expect("the menu dials the service");
+    let service = Service { script, link };
+    let me = service::Me {
+        player: service::PlayerId(1),
+        login: "midnight_01".into(),
+        nickname: "Midnight".into(),
+    };
+    let session = service::Secret::new("tok_midnight".into());
+    let welcome = service::Event::Welcome {
+        name: "Home league".into(),
+        queues: Vec::new(),
+    };
+    service.tell(&mut screen, welcome);
+    service.tell(&mut screen, service::Event::LoggedIn { me, session });
+    screen.click(&["TopBarCollection"], 30);
+    service.answer(&mut screen, Ok(service::Answer::Lobbies(rows)));
+    (screen, service)
+}
+
+fn service_row(
+    id: u64,
+    name: &str,
+    owner: &str,
+    mode: service::Mode,
+    members: u8,
+) -> service::LobbyRow {
+    service::LobbyRow {
+        lobby: service::LobbyId(id),
+        name: name.into(),
+        owner: owner.into(),
+        mode,
+        members,
+        seats: 10,
+        // Every third one, so that there are some of both.
+        is_locked: id % 3 == 0,
+    }
+}
+
+fn listed_by_service() -> Vec<service::LobbyRow> {
+    use service::Mode::{AllPick, SoloMid};
+    vec![
+        service_row(1, "Friday inhouse", "Aurora", AllPick, 7),
+        service_row(2, "Beginners welcome", "Comet", AllPick, 4),
+        service_row(3, "Practice with friends", "Juniper", AllPick, 2),
+        service_row(4, "One against one", "Basalt", SoloMid, 1),
+        service_row(5, "Best of three", "Marigold", AllPick, 9),
+        service_row(6, "Shadow Fiend only", "Raven", SoloMid, 1),
+        service_row(7, "Weekend league, first round", "Saffron", AllPick, 8),
+    ]
+}
+
+/// Whether the second place begins where the first ends or further on.
+fn is_clear_of(first: [i32; 4], second: [i32; 4]) -> bool {
+    first[0] + first[2] <= second[0]
+}
+
+fn is_within(inner: [i32; 4], outer: [i32; 4]) -> bool {
+    let ends = |[x, y, width, height]: [i32; 4]| [x, y, x + width, y + height];
+    let (inner, outer) = (ends(inner), ends(outer));
+    inner[0] >= outer[0] && inner[1] >= outer[1] && inner[2] <= outer[2] && inner[3] <= outer[3]
+}
+
+#[test]
+fn the_lobbies_of_a_service_and_the_dialog_of_a_locked_one_can_be_read() {
+    let _gpu = gpu_permit();
+    let (mut screen, service) = service_lobbies(listed_by_service());
+    screen.click(&["LobbyRow2"], 5);
+    rest(&mut screen);
+    screen.save("service_lobbies");
+    let read = ["LobbyRow0", "LobbyRow3", "LobbyRow6"].map(|row| letters(&screen, &[row]));
+    expect(
+        read,
+        Expected::contract(
+            "each row tells the mode, the name, the players and the host",
+            [
+                "All Pick Friday inhouse 7 / 10 Dota Aurora",
+                "Solo Mid One against one 1 / 10 Dota Basalt",
+                "All Pick Weekend league, first round 8 / 10 Dota Saffron",
+            ]
+            .map(str::to_owned),
+        ),
+    );
+    screen.click(&["LobbyBrowser", "ConnectButton"], 0);
+    rest(&mut screen);
+    screen.click(&["LobbyPassword", "PasswordTextEntry"], 2);
+    write(&mut screen, "sesame");
+    screen.click(&["LobbyPassword", "OKButton"], 1);
+    // The longest of the reasons takes two lines.
+    service.answer(&mut screen, Err(service::FaultKind::LobbyStarting));
+    screen.save("service_lobby_password");
+    let dialog = place(&screen, &["LobbyPassword"]);
+    let parts = [
+        "PasswordTextEntry",
+        "LobbyPasswordStatus",
+        "HidePasswordToggle",
+        "OKButton",
+    ];
+    let parts = parts.map(|part| place(&screen, &["LobbyPassword", part]));
+    let is_below = |above: [i32; 4], below: [i32; 4]| above[1] + above[3] <= below[1];
+    let [field, reason, toggle, button] = parts;
+    expect_that(
+        (dialog, parts),
+        parts.iter().all(|part| is_within(*part, dialog))
+            && is_below(field, reason)
+            && is_clear_of(reason, toggle)
+            && is_below(reason, button),
+        "the reason stands between the field, the toggle and the buttons",
+    );
+}
+
+fn member(id: u64, nickname: &str, slot: Option<u8>, is_ready: bool) -> service::LobbyMember {
+    service::LobbyMember {
+        player: service::PlayerId(id),
+        nickname: nickname.into(),
+        is_bot: false,
+        slot,
+        is_ready,
+    }
+}
+
+/// The lobby of the player, with the longest name that a service has for one on a seat.
+fn own_service_lobby() -> service::LobbyView {
+    service::LobbyView {
+        lobby: service::LobbyId(31),
+        owner: service::PlayerId(1),
+        terms: service::LobbyTerms {
+            name: "Friday inhouse".into(),
+            mode: service::Mode::AllPick,
+            password: None,
+            has_bots: true,
+            has_cheats: true,
+        },
+        is_locked: true,
+        has_cheat_option: true,
+        teams: vec![5, 5],
+        min_players: 2,
+        members: vec![
+            member(1, "Midnight", Some(0), false),
+            member(2, "Aurora", Some(1), true),
+            member(3, LONGEST_NAME, Some(2), true),
+            member(4, "Comet", Some(5), true),
+            member(5, "Juniper", Some(6), true),
+            member(6, "Basalt", Some(8), true),
+            member(7, "Raven", None, false),
+            member(8, "Marigold", None, false),
+        ],
+        starts_in: None,
+    }
+}
+
+#[test]
+fn the_room_of_a_service_shows_seats_ready_players_and_the_controls_of_its_host() {
+    let _gpu = gpu_permit();
+    let (mut screen, service) = service_lobbies(Vec::new());
+    service.tell(&mut screen, service::Event::Lobby(own_service_lobby()));
+    screen.save("service_lobby_room");
+    let marks = ["LobbySlot0", "LobbySlot1", "LobbySlot2", "LobbySlot8"]
+        .map(|row| letters(&screen, &["Lobby", row, "LobbyPlayerMark"]));
+    expect(
+        (marks, letters(&screen, &["LobbyPlayButton"])),
+        Expected::contract(
+            "the host starts with players who are ready",
+            (
+                ["HOST", "READY", "READY", "READY"].map(str::to_owned),
+                "START GAME".to_owned(),
+            ),
+        ),
+    );
+    let rows = ["LobbySlot0", "LobbySlot1", "LobbySlot2", "LobbySlot8"].map(|row| {
+        let parts = ["LobbyPlayerName", "LobbyPlayerMark", "LobbyPlayerRemove"];
+        let parts = parts.map(|part| place(&screen, &["Lobby", row, part]));
+        (place(&screen, &["Lobby", row]), parts)
+    });
+    let is_clear = |(row, [name, mark, cross]): &([i32; 4], [[i32; 4]; 3])| {
+        is_clear_of(*name, *mark) && is_clear_of(*mark, *cross) && is_within(*cross, *row)
+    };
+    expect_that(
+        rows,
+        rows.iter().all(is_clear),
+        "name, mark and cross stand beside each other, whatever the name is",
+    );
+    let unseated = ["Unseated0", "Unseated1"].map(|row| place(&screen, &["Lobby", row]));
+    let list = place(&screen, &["Lobby", "UnassignedPlayersList"]);
+    expect_that(
+        unseated,
+        is_clear_of(unseated[0], unseated[1]) && unseated.iter().all(|one| is_within(*one, list)),
+        "those without a seat stand beside each other",
+    );
+}
+
+#[test]
+fn a_reason_against_a_lobby_stands_beside_the_buttons_of_its_dialog() {
+    let _gpu = gpu_permit();
+    let (mut screen, service) = service_lobbies(Vec::new());
+    name_lobby(&mut screen, "Friday inhouse");
+    screen.click(&["LobbySettings", "CreateButton"], 0);
+    service.answer(&mut screen, Err(service::FaultKind::BadLobbyName));
+    screen.save("service_lobby_refused");
+    let problem = place(&screen, &["LobbySettings", "LobbyProblem"]);
+    let button = place(&screen, &["LobbySettings", "CreateButton"]);
+    expect_that(
+        (problem, button),
+        is_shown(&screen, &["LobbySettings", "LobbyProblem"]) && is_clear_of(problem, button),
+        "the reason is not under the button",
+    );
+}
+
+#[test]
+fn a_player_of_a_service_can_still_host_a_lobby_on_their_own_computer() {
+    let _gpu = gpu_permit();
+    let (mut screen, service) = service_lobbies(Vec::new());
+    name_lobby(&mut screen, "Kitchen");
+    let map = |screen: &Screen| letters(screen, &["LobbySettings", "MapDropdown"]);
+    let of_service = map(&screen);
+    screen.click(&["LobbySettings", "LobbyServerDropdown"], 20);
+    screen.click(&["LobbyServer0"], 20);
+    let of_computer = map(&screen);
+    screen.click(&["LobbySettings", "CreateButton"], 0);
+    rest(&mut screen);
+    let asked = service.script.take_recorded();
+    let is_asked = |one: &RecordedCommand| matches!(one.command, service::Command::CreateLobby(_));
+    expect(
+        (of_service, of_computer, screen.presenter.phase()),
+        Expected::contract(
+            "a service plays on its own map, and this client on one that it has",
+            ("DOTA".to_owned(), "HERO DEMO".to_owned(), Phase::Lobby),
+        ),
+    );
+    expect(
+        (
+            asked.iter().any(is_asked),
+            letters(&screen, &["Lobby", "LobbyTitle"]),
+            seated(&screen),
+            summary(&screen).contains("SERVER LOCAL HOST"),
+        ),
+        Expected::contract(
+            "the service hears nothing of it",
+            (
+                false,
+                "Kitchen".to_owned(),
+                vec![(0, "Midnight".to_owned())],
+                true,
+            ),
         ),
     );
 }

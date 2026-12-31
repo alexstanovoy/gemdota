@@ -40,6 +40,9 @@ use tungstenite::Message;
 /// Maximum deterministic turn iterations before failing a wait condition.
 const PATIENCE: usize = 5_000;
 
+/// Frames in which the menu can show what came last, before a wait goes to sleep.
+const FRAMES_TO_SHOW: usize = 4;
+
 struct Unpark {
     thread: thread::Thread,
     woken: AtomicBool,
@@ -71,6 +74,37 @@ impl Wake for Unpark {
     fn wake_by_ref(self: &Arc<Self>) {
         self.woken.store(true, Ordering::Release);
         self.thread.unpark();
+    }
+}
+
+/// How a wait goes on when nothing comes.
+#[derive(Default)]
+struct Vigil {
+    quiet_frames: usize,
+    unwoken_parks: u8,
+}
+
+impl Vigil {
+    /// Sleeps until something comes, once the menu had its frames. Tells whether something still can.
+    fn goes_on(&mut self, is_connected: bool, was_woken: impl Fn() -> bool) -> bool {
+        if was_woken() {
+            *self = Self::default();
+            return true;
+        }
+        if self.quiet_frames < FRAMES_TO_SHOW {
+            self.quiet_frames += 1;
+            return true;
+        }
+        if !is_connected {
+            return false;
+        }
+        thread::park_timeout(hang_guard());
+        if was_woken() {
+            *self = Self::default();
+            return true;
+        }
+        self.unwoken_parks += 1;
+        self.unwoken_parks < 2
     }
 }
 
@@ -151,6 +185,22 @@ impl LocalRadovidServer {
         let hub = self.hub.lock().expect("hub lock");
         for peer in hub.peers.values() {
             drop(peer.send(ServerAction::Close));
+        }
+    }
+
+    /// Lets time go by on the service.
+    fn advance(&self, millis: u64) {
+        let mut hub = self.hub.lock().expect("hub lock");
+        let actions = hub.coordinator.advance(millis);
+        hub.deliver(actions);
+    }
+
+    /// Logs players in on a device that stays connected.
+    fn connect_elsewhere(&self, logins: &[&str]) {
+        let mut hub = self.hub.lock().expect("hub lock");
+        for login in logins {
+            let conn = hub.coordinator.connect_elsewhere(login);
+            conn.expect("an account of that name");
         }
     }
 
@@ -423,29 +473,20 @@ impl NativeHostHarness {
         self.link.flush(&mut self.presenter, at);
     }
 
+    fn is_connected(&self) -> bool {
+        self.coordinators.has_links() || self.link.is_open()
+    }
+
     fn wait_until(&mut self, goal: &'static str, pred: impl Fn(&Self) -> bool) {
-        let mut unwoken_parks = 0u8;
+        let mut vigil = Vigil::default();
         for _ in 0..PATIENCE {
             self.unpark.reset();
             self.step();
             if pred(self) {
                 return;
             }
-            if !self.unpark.was_woken() {
-                if !self.coordinators.has_links() && !self.link.is_open() {
-                    break;
-                }
-                thread::park_timeout(hang_guard());
-                if self.unpark.was_woken() {
-                    unwoken_parks = 0;
-                } else {
-                    unwoken_parks += 1;
-                    if unwoken_parks >= 2 {
-                        break;
-                    }
-                }
-            } else {
-                unwoken_parks = 0;
+            if !vigil.goes_on(self.is_connected(), || self.unpark.was_woken()) {
+                break;
             }
         }
         expect(false, Expected::contract(goal, true));
@@ -501,7 +542,7 @@ fn wait_both(
     goal: &'static str,
     pred: impl Fn(&NativeHostHarness, &NativeHostHarness) -> bool,
 ) {
-    let mut unwoken_parks = 0u8;
+    let mut vigil = Vigil::default();
     for _ in 0..PATIENCE {
         a.unpark.reset();
         b.unpark.reset();
@@ -510,25 +551,9 @@ fn wait_both(
         if pred(a, b) {
             return;
         }
-        if !a.unpark.was_woken() && !b.unpark.was_woken() {
-            if !a.coordinators.has_links()
-                && !a.link.is_open()
-                && !b.coordinators.has_links()
-                && !b.link.is_open()
-            {
-                break;
-            }
-            thread::park_timeout(hang_guard());
-            if a.unpark.was_woken() || b.unpark.was_woken() {
-                unwoken_parks = 0;
-            } else {
-                unwoken_parks += 1;
-                if unwoken_parks >= 2 {
-                    break;
-                }
-            }
-        } else {
-            unwoken_parks = 0;
+        let was_woken = || a.unpark.was_woken() || b.unpark.was_woken();
+        if !vigil.goes_on(a.is_connected() || b.is_connected(), was_woken) {
+            break;
         }
     }
     expect(false, Expected::contract(goal, true));
@@ -1687,6 +1712,194 @@ fn radovid_ladder_profile_card_remote_avatars_and_hostile_payload_resilience() {
                 true,
                 true,
             ),
+        ),
+    );
+}
+
+/// Two players at their menus, logged in on one service, whose matches are played on `game`.
+struct Friends {
+    service: LocalRadovidServer,
+    host: NativeHostHarness,
+    guest: NativeHostHarness,
+    _scratch: Scratch,
+}
+
+impl Friends {
+    fn log_in(doc: u32, game: &Server) -> Self {
+        let mut coordinator = TestCoordinator::new(BUILD_FINGERPRINT);
+        coordinator.set_handoff_endpoints(vec![FixtureEndpoint {
+            transport: GameTransport::Tcp,
+            url: format!("tcp://{}", game.address()),
+        }]);
+        coordinator.set_seat_tickets(vec![[1; 32], [2; 32]]);
+        let service = LocalRadovidServer::start(coordinator);
+        let scratch = Scratch::new("radovid_lobby_e2e");
+        let open = |name: &str, login: &str, doc| {
+            let mut player = NativeHostHarness::open(
+                scratch.join(format!("{name}/accounts")),
+                scratch.join(format!("{name}/sessions")),
+                MenuCapabilities::default(),
+                Some(&accounts_doc(&service.ws_url(), name, login)),
+            );
+            let client = player.presenter.client_mut();
+            mount_stock_menu_and_hud(client, MenuCapabilities::default(), doc);
+            let request = player.ask(CoordinatorCommand::Register {
+                login: login.into(),
+                password: Secret::new("password123".into()),
+                nickname: name.into(),
+            });
+            player.wait_until("an account of its own", |player| {
+                player.presenter.last_coordinator_answer() == Some((request, Ok(())))
+            });
+            player
+        };
+        let (host, guest) = (
+            open("Aurora", "aurora_1", doc),
+            open("Comet", "comet_2", doc + 5),
+        );
+        Self {
+            service,
+            host,
+            guest,
+            _scratch: scratch,
+        }
+    }
+
+    /// The host makes a lobby with a password, and the guest finds it and gets in.
+    fn meet_in_lobby(&mut self) {
+        let host = &mut self.host;
+        click_radovid_panel(host, &["TopBarCollection"], 40);
+        click_radovid_panel(host, &["CreateLobbyButton"], 30);
+        type_radovid_text(host, &["LobbySettings", "GameNameTextEntry"], "Friday");
+        type_radovid_text(host, &["LobbySettings", "PasswordTextEntry"], "sesame");
+        click_radovid_panel(host, &["LobbySettings", "CreateButton"], 1);
+        host.wait_until("the host is in the new lobby", |host| {
+            reads(host, &["Lobby", "LobbySlot0", "LobbyPlayerName"], "Aurora")
+        });
+        let guest = &mut self.guest;
+        click_radovid_panel(guest, &["TopBarCollection"], 40);
+        guest.wait_until("the lobby is listed for the guest", |guest| {
+            reads(guest, &["LobbyRow0"], "All Pick Friday 1 / 10 Dota Aurora")
+        });
+        click_radovid_panel(guest, &["LobbyRow0"], 2);
+        click_radovid_panel(guest, &["LobbyBrowser", "ConnectButton"], 20);
+        let field = ["LobbyPassword", "PasswordTextEntry"];
+        type_radovid_text(guest, &field, "simsim");
+        click_radovid_panel(guest, &["LobbyPassword", "OKButton"], 1);
+        guest.wait_until("a wrong password is refused", |guest| {
+            reads(guest, &["LobbyPasswordStatus"], "Wrong lobby password.")
+        });
+        type_radovid_text(guest, &field, "sesame");
+        click_radovid_panel(guest, &["LobbyPassword", "OKButton"], 1);
+        self.wait("both see the guest on the other side", |player| {
+            reads(player, &["Lobby", "LobbySlot5", "LobbyPlayerName"], "Comet")
+        });
+    }
+
+    fn wait(&mut self, goal: &'static str, is_so: impl Fn(&NativeHostHarness) -> bool) {
+        let (host, guest) = (&mut self.host, &mut self.guest);
+        wait_both(host, guest, goal, |host, guest| is_so(host) && is_so(guest));
+    }
+}
+
+fn type_radovid_text(player: &mut NativeHostHarness, path: &[&str], text: &str) {
+    let client = player.presenter.client_mut();
+    super::menu_coordinator::type_at(client, &mut player.clock, path, text);
+    player.step();
+}
+
+/// Whether a panel of the menu says just that.
+fn reads(player: &NativeHostHarness, path: &[&str], words: &str) -> bool {
+    let client = player.presenter.client();
+    super::menu_coordinator::panel_visible(client, path)
+        && super::menu_coordinator::panel_text(client, path).join(" ") == words
+}
+
+#[test]
+fn friends_go_from_a_locked_lobby_into_a_match_over_websockets() {
+    let game = Server::reserved_with_spectators();
+    let mut friends = Friends::log_in(8400, &game);
+    friends.meet_in_lobby();
+    let seat = ["Lobby", "LobbySlot7", "LobbySlotBackground"];
+    click_radovid_panel(&mut friends.guest, &seat, 1);
+    friends.wait("both see the guest on another seat", |player| {
+        reads(player, &["Lobby", "LobbySlot7", "LobbyPlayerName"], "Comet")
+    });
+    click_radovid_panel(&mut friends.guest, &["LobbyPlayButton"], 1);
+    friends.host.wait_until("the host may start", |host| {
+        reads(host, &["LobbyPlayButton"], "START GAME")
+    });
+    click_radovid_panel(&mut friends.host, &["LobbyPlayButton"], 1);
+    friends.guest.wait_until("the countdown runs", |guest| {
+        super::menu_coordinator::panel_text(guest.presenter.client(), &["LobbyPlayButton"])
+            .join(" ")
+            .starts_with("STARTING IN")
+    });
+    friends.service.advance(5_000);
+    friends.wait("both are on their seats at the match server", |player| {
+        player.presenter.phase() == Phase::Selecting
+    });
+    for (player, hero) in [
+        (&mut friends.host, HeroId::AXE),
+        (&mut friends.guest, HeroId::PUDGE),
+    ] {
+        let at = player.tick(1_000_000);
+        let locked = player.presenter.input(at, Input::LockIn(hero));
+        locked.expect("lock a hero");
+    }
+    friends.wait("the match begins", |player| {
+        player.presenter.phase() == Phase::Playing
+    });
+    let dialed = [&friends.host, &friends.guest]
+        .map(|player| (player.count_connects(), player.count_disconnects()));
+    expect(
+        dialed,
+        Expected::contract("each went to the server once and stayed", [(1, 0); 2]),
+    );
+}
+
+#[test]
+fn friends_are_back_in_their_lobby_after_their_connections_break() {
+    let game = Server::reserved_with_spectators();
+    let mut friends = Friends::log_in(8415, &game);
+    friends.meet_in_lobby();
+    // Another device keeps each of them in the lobby, which the service would take them out of.
+    friends.service.connect_elsewhere(&["aurora_1", "comet_2"]);
+    friends.service.cut_all_clients();
+    friends.wait("nobody stays in a room that is not there", |player| {
+        !player.coordinators.has_links()
+            && !super::menu_coordinator::panel_visible(player.presenter.client(), &["Lobby"])
+    });
+    for player in [&mut friends.host, &mut friends.guest] {
+        let _ = player.tick(2_000_000_000);
+    }
+    friends.wait("both are back without a click", |player| {
+        reads(
+            player,
+            &["Lobby", "LobbySlot0", "LobbyPlayerName"],
+            "Aurora",
+        ) && reads(player, &["Lobby", "LobbySlot5", "LobbyPlayerName"], "Comet")
+    });
+}
+
+#[test]
+fn a_guest_is_told_when_the_host_closes_the_lobby_over_a_websocket() {
+    let game = Server::reserved_with_spectators();
+    let mut friends = Friends::log_in(8430, &game);
+    friends.meet_in_lobby();
+    click_radovid_panel(&mut friends.host, &["Lobby", "LeaveLobbyButton"], 1);
+    friends.wait("both are back at the list, which is empty", |player| {
+        reads(player, &["LobbyListNotice"], "No Lobbies Found")
+    });
+    let notices = [&friends.host, &friends.guest].map(|player| {
+        let client = player.presenter.client();
+        client.menu_status_message().map(str::to_owned)
+    });
+    expect(
+        notices,
+        Expected::contract(
+            "only who did not close it has to be told",
+            [None, Some("The host closed the lobby.".to_owned())],
         ),
     );
 }
