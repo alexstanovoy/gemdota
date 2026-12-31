@@ -1133,7 +1133,7 @@ fn collision_projects_velocity_once_even_with_multiple_constraint_passes() {
                 bounce: Literal(0.5),
                 slide: Literal(1.),
                 random_direction_scale: Literal(0.),
-                decay_bounce: false,
+                decay_bounce: true,
                 kill_on_contact: false,
                 min_speed: -1.,
                 bounce_killed: false,

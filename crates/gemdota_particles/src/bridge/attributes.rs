@@ -33,7 +33,7 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
             field: scalar_field(*field)?,
             method: set_method_of(*set_method),
             input: value_input(*field, value, *set_method)?,
-            share: scalar(strength)?,
+            share: scalar_input(strength)?,
         }),
         S::RadiusFromCpObject { control_point } => {
             Some(Initializer::ObjectRadius(cp(*control_point)))
@@ -366,6 +366,7 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
                 },
                 shell: scalar_input(&value.shell_size)?,
                 place: true,
+                height: None,
             })))
         }
         S::SetHitboxToModel(value) => Some(Initializer::OnModel(Box::new(crate::ModelPlacement {
@@ -381,6 +382,7 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
             local: None,
             shell: scalar_input(&value.shell_size)?,
             place: false,
+            height: None,
         }))),
         S::NormalAlignToCp {
             transform: frame,
@@ -615,7 +617,10 @@ pub(super) fn particle_field(field: source::Field) -> Option<ParticleField> {
         source::Field::SEQUENCE_NUMBER => ParticleField::Sequence,
         source::Field::NORMAL => ParticleField::Normal,
         source::Field::HITBOX_INDEX | source::Field::HITBOX_OFFSET_POSITION => ParticleField::Bone,
-        field => ParticleField::Scalar(scalar_field(field)?),
+        field => match vector_field(field) {
+            Some(field) => ParticleField::Vector(field),
+            None => ParticleField::Scalar(scalar_field(field)?),
+        },
     })
 }
 
@@ -628,10 +633,13 @@ fn lineage(increment: f32) -> Option<Lineage> {
     increment.is_finite().then_some(Lineage::Stride(increment))
 }
 
-/// The scale of an inherited value, which only a scalar attribute takes.
+/// The scale of an inherited value. What only says which of several something is takes none.
 fn inherited_scale(field: ParticleField, scale: f32) -> Option<f32> {
-    (scale.is_finite() && (scale == 1.0 || matches!(field, ParticleField::Scalar(_))))
-        .then_some(scale)
+    let is_a_name = matches!(
+        field,
+        ParticleField::Sequence | ParticleField::Bone | ParticleField::CreationTime
+    );
+    (scale.is_finite() && (scale == 1.0 || !is_a_name)).then_some(scale)
 }
 
 /// Whether a fade's duration range is one a particle can live out: shares stay within the
@@ -913,8 +921,7 @@ pub(super) fn operator(input: &source::Operator) -> Option<Operator> {
         },
         S::ClampScalar { field, min, max } => Operator::ClampScalar {
             field: scalar_field(*field)?,
-            min: scalar(min)?,
-            max: scalar(max)?,
+            bounds: Box::new([scalar_input(min)?, scalar_input(max)?]),
         },
         S::LerpScalar {
             field,
@@ -1001,7 +1008,7 @@ fn remap_corners(value: &source::TransformToVector) -> Option<[[Vec3; 2]; 2]> {
 }
 
 /// The vector attributes the runtime carries.
-pub(super) fn vector_field(field: source::Field) -> Option<VectorField> {
+pub(crate) fn vector_field(field: source::Field) -> Option<VectorField> {
     match field {
         source::Field::POSITION => Some(VectorField::Position),
         source::Field::POSITION_PREVIOUS => Some(VectorField::PreviousPosition),
@@ -1061,19 +1068,23 @@ fn operator_motion(input: &source::Operator) -> Option<Operator> {
             scale,
             field,
             increment,
-            random: false,
+            random,
         } => {
             let field = particle_field(*field)?;
             Operator::InheritFromParentParticlesV2 {
                 scale: inherited_scale(field, *scale)?,
                 field,
-                lineage: lineage(*increment as f32)?,
+                lineage: if *random {
+                    Lineage::Drawn
+                } else {
+                    lineage(*increment as f32)?
+                },
+                share: Box::new(ScalarInput::literal(1.0)),
                 orphans_die: false,
             }
         }
         S::InheritFromParentParticlesV2(value)
             if !value.random
-                && scalar(&value.interpolation)? == 1.0
                 && !value.reverse
                 && !value.subsample
                 && matches!(
@@ -1086,6 +1097,7 @@ fn operator_motion(input: &source::Operator) -> Option<Operator> {
                 scale: inherited_scale(field, scalar(&value.scale)?)?,
                 field,
                 lineage: lineage(scalar(&value.increment)?)?,
+                share: Box::new(scalar_input(&value.interpolation)?),
                 orphans_die: value.missing_parent == source::MissingParentBehavior::Kill,
             }
         }
@@ -1457,7 +1469,7 @@ fn set_method_of(method: source::SetMethod) -> SetMethod {
     }
 }
 
-pub(super) fn scalar_field(field: source::Field) -> Option<ScalarField> {
+pub(crate) fn scalar_field(field: source::Field) -> Option<ScalarField> {
     Some(match field {
         source::Field::ALPHA_ALTERNATE => ScalarField::AlphaAlternate,
         source::Field::ALPHA => ScalarField::Alpha,

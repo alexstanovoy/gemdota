@@ -20,7 +20,7 @@ pub(crate) fn scalar_input(input: &source::FloatInput) -> Option<ScalarInput> {
         I::Random {
             min,
             max,
-            varying: false,
+            varying,
             bias,
             sign_flip,
         } if min.is_finite() && max.is_finite() && bias_is_finite(bias) => (
@@ -28,6 +28,7 @@ pub(crate) fn scalar_input(input: &source::FloatInput) -> Option<ScalarInput> {
                 range: [min.min(*max), min.max(*max)],
                 sign_flip: *sign_flip,
                 bias: bias.map(bias_curve),
+                is_fresh: *varying,
             },
             None,
         ),

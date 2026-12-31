@@ -85,6 +85,8 @@ fn input(value: &source::FloatInput) -> Option<ScalarInput> {
         ScalarSource::Literal(_)
             | ScalarSource::Random { .. }
             | ScalarSource::ControlPointComponent { .. }
+            | ScalarSource::PointUnchanged(_)
+            | ScalarSource::PointIsSet(_)
             | ScalarSource::SystemAge
             | ScalarSource::EndCapAge
     )

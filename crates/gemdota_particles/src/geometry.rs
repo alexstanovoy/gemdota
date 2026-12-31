@@ -2,9 +2,13 @@
 //! A movement runs its own constraint passes before the next operator.
 
 use crate::{
-    ControlPoints, CpIndex, CpMask, ParticleEvent, ScalarInput, Vec3, VectorInput,
-    bridge::stages::{cp, scalar_input, vector_input},
-    math::{SplitMix64, normalize, particle_random, sample_box},
+    ControlPoints, CpIndex, CpMask, ParticleEvent, ScalarField, ScalarInput, Vec3, VectorField,
+    VectorInput,
+    bridge::{
+        attributes::{scalar_field, vector_field},
+        stages::{cp, scalar_input, vector_input},
+    },
+    math::{SplitMix64, lerp, normalize, particle_random, sample_box},
     ops::{OperatorContext, ParticleStep},
 };
 use heatel::particle as source;
@@ -128,7 +132,7 @@ pub(crate) fn share(index: u64, count: u32, looped: bool) -> f32 {
     slot as f32 / last as f32
 }
 
-#[derive(serde::Serialize, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub enum Constraint {
     Disabled,
     Trace(Box<Collision>),
@@ -148,12 +152,76 @@ pub enum Constraint {
         radius_scale: ScalarInput,
         max_distance: ScalarInput,
     },
-    Path {
-        path: Path,
-        min: f32,
-        max: [f32; 3],
-        travel: f32,
-    },
+    Path(Box<Leash>),
+    Spring(Box<crate::Spring>),
+    Walls(Box<Walls>),
+}
+
+/// Keeps a particle in a box about a point (`C_OP_BoxConstraint`).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Walls {
+    pub cp: CpIndex,
+    pub bounds: [VectorInput; 2],
+}
+
+/// Keeps a particle near a place that moves along a path (`C_OP_ConstrainDistanceToPath`).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Leash {
+    path: Path,
+    min: f32,
+    /// The greatest distance at the start of the path and at its end, and what bends it between.
+    max: [f32; 3],
+    /// Seconds that the place takes to the end.
+    travel: f32,
+    /// An attribute that the seconds are multiplied by.
+    scale: Option<ScalarField>,
+    /// An attribute that says how far along the path the place is.
+    share: Option<ScalarField>,
+}
+
+impl Leash {
+    fn compile(source: &source::DistanceToPath) -> Option<Self> {
+        let field = |field| match field {
+            source::Field::DISABLED => Some(None),
+            field => scalar_field(field).map(Some),
+        };
+        let [start, middle, end] = source.max_distance;
+        let middle = if middle < 0. { start } else { middle };
+        Some(Self {
+            path: (&source.path).into(),
+            min: source.min_distance,
+            max: [start, middle, if end < 0. { middle } else { end }],
+            travel: source.travel_time,
+            scale: field(source.scale_field)?,
+            share: field(source.manual_field)?,
+        })
+    }
+
+    /// The attributes that say where on the path a particle belongs.
+    pub(crate) fn fields(&self) -> impl Iterator<Item = ScalarField> {
+        self.scale.into_iter().chain(self.share)
+    }
+
+    /// The place it is kept near, and the least and the greatest distance from there.
+    pub(crate) fn place(
+        &self,
+        at: &crate::scalar::ScalarContext<'_>,
+        seed: u64,
+    ) -> (Vec3, [f32; 2]) {
+        let share = self.share.map(|field| at.current.get(field));
+        let share = share.unwrap_or_else(|| {
+            let scale = self.scale.map_or(1., |field| at.current.get(field));
+            at.age / (self.travel * scale).max(f32::EPSILON)
+        });
+        let share = share.clamp(0., 1.);
+        let [start, middle, end] = self.max;
+        let limit = lerp(
+            [lerp([start, middle], share), lerp([middle, end], share)],
+            share,
+        );
+        let place = self.path.evaluate(at.points, share, seed);
+        (place, [self.min, limit])
+    }
 }
 
 impl Constraint {
@@ -161,15 +229,18 @@ impl Constraint {
         use source::Constraint as C;
         Some(match c {
             C::WorldTrace(t) if t.disabled => Self::Disabled,
-            C::WorldTrace(t)
-                if t.stick_field == source::Field::DISABLED
-                    && matches!(t.random_direction_scale, source::FloatInput::Literal(0.)) =>
-            {
+            C::WorldTrace(t) => {
+                let stick = match t.stick_field {
+                    source::Field::DISABLED => None,
+                    field => Some((vector_field(field)?, scalar_input(&t.stop_speed)?)),
+                };
                 Self::Trace(Box::new(Collision {
                     radius: scalar_input(&t.radius_scale)?,
                     bounce: scalar_input(&t.bounce)?,
                     slide: scalar_input(&t.slide)?,
-                    keep_length: t.decay_bounce,
+                    turn: scalar_input(&t.random_direction_scale)?,
+                    stick,
+                    keeps_pace: t.decay_bounce,
                     kill: t.kill_on_contact,
                     minimum: t.min_speed,
                     bounce_killed: t.bounce_killed,
@@ -209,25 +280,7 @@ impl Constraint {
                     max_distance: scalar_input(&p.max_distance)?,
                 }
             }
-            C::DistanceToPath(p)
-                if p.manual_field == source::Field::DISABLED
-                    && p.scale_field == source::Field::DISABLED
-                    && p.travel_time > 0. =>
-            {
-                let mut max = p.max_distance;
-                if max[1] < 0. {
-                    max[1] = max[0];
-                }
-                if max[2] < 0. {
-                    max[2] = max[1];
-                }
-                Self::Path {
-                    path: (&p.path).into(),
-                    min: p.min_distance,
-                    max,
-                    travel: p.travel_time,
-                }
-            }
+            C::DistanceToPath(leash) => Self::Path(Box::new(Leash::compile(leash)?)),
             _ => return None,
         })
     }
@@ -239,7 +292,13 @@ impl Constraint {
                 .radius
                 .reads()
                 .union(t.bounce.reads())
-                .union(t.slide.reads()),
+                .union(t.slide.reads())
+                .union(t.turn.reads()),
+            Self::Spring(spring) => spring.reads(),
+            Self::Walls(walls) => {
+                let [low, high] = walls.bounds.each_ref().map(VectorInput::reads);
+                low.union(high).with(walls.cp)
+            }
             Self::Distance {
                 center,
                 offset,
@@ -266,8 +325,13 @@ impl Constraint {
                     needs.with(*cp)
                 }
             }
-            Self::Path { path, .. } => path.reads(),
+            Self::Path(leash) => leash.path.reads(),
         }
+    }
+
+    /// Whether it holds a particle between two distances from a place.
+    pub(crate) fn is_shell(&self) -> bool {
+        matches!(self, Self::Distance { .. } | Self::Path(_))
     }
 
     pub(crate) fn solve(
@@ -286,7 +350,16 @@ impl Constraint {
             ordinal,
         );
         let target = match self {
-            Self::Disabled => return false,
+            Self::Walls(walls) => {
+                let middle = at.points[walls.cp].pos;
+                let [low, high] = walls
+                    .bounds
+                    .each_ref()
+                    .map(|bound| bound.eval(&at, &mut rng));
+                middle + (pos - middle).max(low).min(high)
+            }
+            // A spring holds all of a rope at once.
+            Self::Disabled | Self::Spring(_) => return false,
             Self::Trace(collision) => {
                 // Project each movement segment once. Other constraints may iterate.
                 if pass == 0 {
@@ -345,20 +418,9 @@ impl Constraint {
                     - (pos - origin).dot(normal);
                 pos + normal * distance.max(0.)
             }
-            Self::Path {
-                path,
-                min,
-                max,
-                travel,
-            } => {
-                let t = (at.age / travel).clamp(0., 1.);
-                let center = path.evaluate(at.points, t, context.seed);
-                let limit = if t < 0.5 {
-                    max[0] + (max[1] - max[0]) * t * 2.
-                } else {
-                    max[1] + (max[2] - max[1]) * (2. * t - 1.)
-                };
-                shell(pos, center, *min, limit)
+            Self::Path(leash) => {
+                let (place, [min, max]) = leash.place(&at, context.seed);
+                shell(pos, place, min, max)
             }
         };
         if target == pos {
@@ -626,13 +688,19 @@ impl Ground {
     }
 }
 
-#[derive(serde::Serialize, Debug)]
+#[derive(serde::Serialize, Clone, Debug)]
 pub struct Collision {
     radius: ScalarInput,
     bounce: ScalarInput,
     slide: ScalarInput,
+    /// How far the way it bounces is turned at random.
+    turn: ScalarInput,
+    /// Where one that comes off slower than a speed is held, and that speed. Below 0 all are.
+    stick: Option<(VectorField, ScalarInput)>,
     minimum: f32,
-    keep_length: bool,
+    /// It bounces the faster the faster it came. Otherwise it does by the amount alone, as far in
+    /// every step.
+    keeps_pace: bool,
     kill: bool,
     bounce_killed: bool,
     set_normal: bool,
@@ -645,6 +713,9 @@ impl Collision {
         at: &crate::scalar::ScalarContext<'_>,
         rng: &mut SplitMix64,
     ) {
+        if self.is_held(particle) {
+            return;
+        }
         let i = particle.index;
         let pool = &mut particle.pool;
         let start = pool.prev_pos[i];
@@ -670,25 +741,72 @@ impl Collision {
         if self.set_normal {
             pool.normal[i] = normal;
         }
-        let speed = pool.vel[i].length();
-        let kills = self.kill || speed < self.minimum;
+        let kills = self.kill || pool.vel[i].length() < self.minimum;
         pool.dead[i] |= kills;
+        if !kills || self.bounce_killed {
+            self.come_off(particle, delta, normal, at, rng);
+        }
+        self.tell(particle, kills);
+    }
+
+    /// Keeps a particle where it has stuck.
+    fn is_held(&self, particle: &mut ParticleStep<'_>) -> bool {
+        let Some((field, _)) = self.stick else {
+            return false;
+        };
+        let place = particle.vector(field);
+        let is_held = place != Vec3::ZERO;
+        if is_held {
+            particle.pool.pos[particle.index] = place;
+            particle.pool.prev_pos[particle.index] = place;
+            particle.pool.vel[particle.index] = Vec3::ZERO;
+        }
+        is_held
+    }
+
+    /// Lets it go on from the surface: a part of its step mirrored off that, and a part along it.
+    fn come_off(
+        &self,
+        particle: &mut ParticleStep<'_>,
+        delta: Vec3,
+        normal: Vec3,
+        at: &crate::scalar::ScalarContext<'_>,
+        rng: &mut SplitMix64,
+    ) {
+        let i = particle.index;
+        let step = particle.pool.step_time[i];
+        if step <= 0. {
+            return;
+        }
+        let (bounce, slide) = (self.bounce.eval(at, rng), self.slide.eval(at, rng));
+        let turn = self.turn.eval(at, rng);
+        let mut way = normalize(delta - normal * (2. * delta.dot(normal)));
+        if turn > 0. {
+            let mut fresh = SplitMix64::new(rng.next() ^ u64::from(at.age.to_bits()));
+            way = normalize(way + crate::ops::sample_in_ball(&mut fresh) * turn);
+        }
+        if self.keeps_pace {
+            way *= delta.length();
+        }
+        let along = delta - normal * delta.dot(normal);
+        let next = way * bounce + along * slide;
+        particle.pool.vel[i] = next / step;
+        if let Some((field, stop)) = &self.stick {
+            let stop = stop.eval(at, rng);
+            if stop < 0. || next.length() < stop * step {
+                particle.set_vector(*field, particle.pool.pos[i]);
+            }
+        }
+    }
+
+    fn tell(&self, particle: &mut ParticleStep<'_>, kills: bool) {
+        let (i, pool) = (particle.index, &mut particle.pool);
         pool.tell(ParticleEvent::Collision, i);
         if !std::mem::replace(&mut pool.has_collided[i], true) {
             pool.tell(ParticleEvent::FirstCollision, i);
         }
         if kills {
             pool.tell(ParticleEvent::KilledOnCollision, i);
-        }
-        if !pool.dead[i] || self.bounce_killed {
-            let normal_part = normal * pool.vel[i].dot(normal);
-            let tangent = pool.vel[i] - normal_part;
-            let next = tangent * self.slide.eval(at, rng) - normal_part * self.bounce.eval(at, rng);
-            pool.vel[i] = if self.keep_length {
-                normalize(next) * speed
-            } else {
-                next
-            };
         }
     }
 }

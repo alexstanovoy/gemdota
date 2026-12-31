@@ -3,9 +3,10 @@
 
 use super::{Operator, PreEmission, attributes, overridden, undecoded, unread};
 use crate::{
-    CpIndex, Force, Initializer, ModelAnimation, ModelParts, ModelVariable, Pick, RendererExtras,
-    ScalarInput, ScalarMapping, ScalarSource, SequenceOrder, SetMethod, TimeRange, Vec3,
-    VectorInput, VisibilityInputs, geometry::Path,
+    CpIndex, Force, Initializer, ModelAnimation, ModelParts, ModelVariable, Moment, Pick,
+    RendererExtras, ScalarField, ScalarInput, ScalarMapping, ScalarSource, SequenceOrder,
+    SetMethod, TimeRange, Vec3, VectorField, VectorInput, VisibilityInputs,
+    geometry::{Constraint, Path},
 };
 use heatel::{
     Error, Resource, Result,
@@ -34,6 +35,11 @@ pub struct Decoded {
     pub(super) blobs: BTreeMap<usize, crate::BlobRenderer>,
     pub(super) renderer_extras: BTreeMap<usize, RendererExtras>,
     pub(super) sequence_switches: BTreeMap<usize, SequenceSwitch>,
+    /// What gives particles sequences by their numbers, and the names of those at its two ends.
+    pub(super) counted_sequences: BTreeMap<usize, (Initializer, [String; 2])>,
+    /// The points that stay at what a particle holds, that attribute and the place of the particle.
+    pub(super) holds: BTreeMap<usize, (CpIndex, VectorField, usize)>,
+    pub(super) constraints: BTreeMap<usize, Constraint>,
     /// The second sequence number of a particle no function gives one.
     pub(super) second_sequence: u32,
     /// How many seconds the system has already run for when it starts.
@@ -98,15 +104,14 @@ pub(super) struct GroundNormal {
     pub(super) stops_at_water: bool,
 }
 
-/// The sequences of the model a system draws that become others some seconds after a particle is
-/// born or once the end cap begins, by their names.
+/// The sequences of the model a system draws that become others at one moment, by their names.
 #[derive(Clone, Debug)]
 pub(super) struct SequenceSwitch {
-    pub(super) after: f32,
-    pub(super) from: Vec<String>,
-    pub(super) into: Vec<String>,
-    pub(super) secondary: bool,
-    pub(super) end_cap: bool,
+    pub(super) at: Moment,
+    /// Those that do, and what each of them becomes. One without another is left as it is.
+    pub(super) names: [Vec<String>; 2],
+    /// Where a particle has its sequence, and where the other goes.
+    pub(super) fields: [ScalarField; 2],
 }
 
 impl From<source::System> for Decoded {
@@ -125,6 +130,9 @@ impl From<source::System> for Decoded {
             blobs: BTreeMap::new(),
             renderer_extras: BTreeMap::new(),
             sequence_switches: BTreeMap::new(),
+            counted_sequences: BTreeMap::new(),
+            holds: BTreeMap::new(),
+            constraints: BTreeMap::new(),
             second_sequence: 0,
             head_start: 0.0,
             is_numbered: true,
@@ -150,6 +158,7 @@ impl Decoded {
         }
         normalize_operators(&mut document);
         normalize_names(&mut document);
+        normalize_paths(&mut document);
         normalize_draws(&mut document);
         normalize_inputs(&mut document);
         normalize_textures(&mut document);
@@ -225,11 +234,14 @@ impl Decoded {
             .zip(raw("m_Initializers"))
             .enumerate()
         {
-            if let source::Initializer::Unsupported(name) = &stage.class
-                && let Some(init) =
+            if let source::Initializer::Unsupported(name) = &stage.class {
+                if let Some(counted) = undecoded::counted_sequence(name, item) {
+                    decoded.counted_sequences.insert(ordinal, counted);
+                } else if let Some(init) =
                     initializer(name, item).or_else(|| undecoded::initializer(name, item, version))
-            {
-                decoded.initializers.insert(ordinal, init);
+                {
+                    decoded.initializers.insert(ordinal, init);
+                }
             }
             if matches!(stage.class, source::Initializer::StatusEffect(_))
                 && let Some(look) = undecoded::status_look(item)
@@ -258,47 +270,19 @@ impl Decoded {
                 decoded.forces.insert(ordinal, f);
             }
         }
+        decoded.read_operators(raw("m_Operators"));
         for (ordinal, (stage, item)) in decoded
             .system
-            .operators
+            .constraints
             .iter()
-            .zip(raw("m_Operators"))
+            .zip(raw("m_Constraints"))
             .enumerate()
         {
-            if let source::Operator::Unsupported(name) = &stage.class {
-                if name == "C_OP_SetCPOrientationToGroundNormal"
-                    && let Some(ground) = ground_normal(item)
-                {
-                    decoded.ground_orientations.insert(ordinal, ground);
-                } else if matches!(
-                    name.as_str(),
-                    "C_OP_RemapNamedModelSequenceOnceTimed" | "C_OP_RemapNamedModelSequenceEndCap"
-                ) && let Some(switch) =
-                    sequence_switch(item, name == "C_OP_RemapNamedModelSequenceEndCap")
-                {
-                    decoded.sequence_switches.insert(ordinal, switch);
-                } else if name == "C_OP_SetCPOrientationToDirection"
-                    && let Some(way) = travelled(item)
-                {
-                    decoded.headings.insert(ordinal, way);
-                } else if let Some(op) =
-                    operator(name, item).or_else(|| undecoded::operator(name, item))
-                {
-                    decoded.operators.insert(ordinal, op);
-                }
-            }
-            if includes_water(item)
-                && let Some(Operator::Ground(mut ground)) = attributes::operator(&stage.class)
+            if let source::Constraint::Unsupported(name) = &stage.class
+                && let Some(constraint) = undecoded::constraint(name, item)
             {
-                ground.stops_at_water = true;
-                decoded.operators.insert(ordinal, Operator::Ground(ground));
+                decoded.constraints.insert(ordinal, constraint);
             }
-        }
-        let mut operators = decoded.operators.values_mut();
-        if let Some(Operator::Signal(first)) =
-            operators.find(|operator| matches!(operator, Operator::Signal(_)))
-        {
-            first.is_first = true;
         }
         for (ordinal, (stage, item)) in decoded
             .system
@@ -352,6 +336,51 @@ impl Decoded {
             }
         }
         Ok(decoded)
+    }
+
+    fn read_operators<'a>(&mut self, items: impl Iterator<Item = &'a Value>) {
+        for (ordinal, (stage, item)) in self.system.operators.iter_mut().zip(items).enumerate() {
+            let timing = &stage.timing;
+            if let source::Operator::FadeIn { fade_time, .. } = &mut stage.class
+                && (timing.fade_in, timing.fade_out) == ([0.0; 2], [0.0; 2])
+            {
+                // It moves the ages at which the function itself fades, and this one never does.
+                fade_time.offset = [0.0; 2];
+            }
+            if let source::Operator::Unsupported(name) = &stage.class {
+                if name == "C_OP_SetCPOrientationToGroundNormal"
+                    && let Some(ground) = ground_normal(item)
+                {
+                    self.ground_orientations.insert(ordinal, ground);
+                } else if let Some(switch) = sequence_switch(name, item) {
+                    self.sequence_switches.insert(ordinal, switch);
+                } else if name == "C_OP_SetCPOrientationToDirection"
+                    && let Some(way) = travelled(item)
+                {
+                    self.headings.insert(ordinal, way);
+                } else if name == "C_OP_RemapVectortoCP"
+                    && let Some(hold) = undecoded::hold(item)
+                {
+                    self.holds.insert(ordinal, hold);
+                } else if let Some(op) =
+                    operator(name, item).or_else(|| undecoded::operator(name, item))
+                {
+                    self.operators.insert(ordinal, op);
+                }
+            }
+            if includes_water(item)
+                && let Some(Operator::Ground(mut ground)) = attributes::operator(&stage.class)
+            {
+                ground.stops_at_water = true;
+                self.operators.insert(ordinal, Operator::Ground(ground));
+            }
+        }
+        let mut operators = self.operators.values_mut();
+        if let Some(Operator::Signal(first)) =
+            operators.find(|operator| matches!(operator, Operator::Signal(_)))
+        {
+            first.is_first = true;
+        }
     }
 }
 
@@ -698,6 +727,27 @@ fn normalize_names(document: &mut Document) {
             Some(item)
         });
     }
+}
+
+/// Says how far from a path a particle may be in the middle of it and at its end, which are as far
+/// as before that where nothing is said. The reader has no way to tell that from none at all.
+fn normalize_paths(document: &mut Document) {
+    rewrite(document, "m_Constraints", |item| {
+        let mut item = item.clone();
+        let class = item.get("_class").and_then(Value::as_str);
+        if class == Some("C_OP_ConstrainDistanceToPath") {
+            let mut most = number(&item, "m_flMaxDistance0").unwrap_or(100.0);
+            for key in ["m_flMaxDistanceMid", "m_flMaxDistance1"] {
+                most = number(&item, key)
+                    .filter(|most| *most >= 0.0)
+                    .unwrap_or(most);
+                if let Value::Object(function) = &mut item {
+                    function.insert(key, Value::Float(f64::from(most)));
+                }
+            }
+        }
+        Some(item)
+    });
 }
 
 /// A function that runs once draws once, whether or not it may draw anew each time.
@@ -1169,31 +1219,42 @@ fn operator(name: &str, item: &Value) -> Option<Operator> {
     })
 }
 
-/// None for one that counts in lifetimes, reads another field than it writes or names another model
-/// than its system draws.
-fn sequence_switch(item: &Value, end_cap: bool) -> Option<SequenceSwitch> {
-    let flag = |key: &str| item.get(key).and_then(Value::as_bool) == Some(true);
+/// None for one that names another model than its system draws.
+fn sequence_switch(name: &str, item: &Value) -> Option<SequenceSwitch> {
+    let at = match name {
+        "C_OP_RemapNamedModelSequenceOnceTimed" => once_at(item)?,
+        "C_OP_RemapNamedModelSequenceEndCap" => Moment::EndCap,
+        _ => return None,
+    };
     let names = |key: &str| -> Option<Vec<String>> {
         let names = item.get(key)?.as_array()?.iter();
         names.map(|name| Some(name.as_str()?.to_owned())).collect()
     };
-    let read = field(item, "m_nFieldInput", source::Field::SEQUENCE_NUMBER)?;
-    let written = field(item, "m_nFieldOutput", source::Field::POSITION)?;
-    let secondary = written == source::Field::SECOND_SEQUENCE_NUMBER;
-    let (from, into) = (names("m_inNames")?, names("m_outNames")?);
-    let plain = !flag("m_bProportional") && flag("m_bModelFromRenderer");
-    let known = (secondary || written == source::Field::SEQUENCE_NUMBER) && read == written;
-    let after = if end_cap {
-        0.0
+    let field = |key: &str, absent| attributes::scalar_field(field(item, key, absent)?);
+    let is_drawn = item.get("m_bModelFromRenderer").and_then(Value::as_bool);
+    is_drawn.filter(|is_drawn| *is_drawn)?;
+    Some(SequenceSwitch {
+        at,
+        names: [names("m_inNames")?, names("m_outNames")?],
+        fields: [
+            field("m_nFieldInput", source::Field::SEQUENCE_NUMBER)?,
+            field("m_nFieldOutput", source::Field::RADIUS)?,
+        ],
+    })
+}
+
+/// When a function that acts once does.
+pub(super) fn once_at(item: &Value) -> Option<Moment> {
+    let after = literal(item, "m_flRemapTime", 1.)?;
+    let is_own = item.get("m_bProportional").and_then(Value::as_bool);
+    let phase = item.get("m_nOpEndCapState").and_then(Value::as_str);
+    Some(if is_own == Some(true) {
+        Moment::ShareOfLife(after)
     } else {
-        literal(item, "m_flRemapTime", 0.)?
-    };
-    (plain && known && from.len() == into.len()).then_some(SequenceSwitch {
-        after,
-        from,
-        into,
-        secondary,
-        end_cap,
+        Moment::SystemAge {
+            after,
+            in_end_cap: phase == Some("PARTICLE_ENDCAP_ENDCAP_ON"),
+        }
     })
 }
 
@@ -1242,6 +1303,8 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
                         | "m_fpointAngle"
                         | "m_fsizeOverall"
                         | "m_fMinRad"
+                        | "m_fDistBias"
+                        | "m_bUseLocalCoords"
                 )
             });
             if !plain {
@@ -1262,6 +1325,8 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
             let growth_to = literal(item, "m_fRadPerPointTo", -1.)?;
             Initializer::Phyllotaxis {
                 cp: point(item, "m_nControlPointNumber", 0)?,
+                local: item.get("m_bUseLocalCoords").and_then(Value::as_bool) == Some(true),
+                bias: literal(item, "m_fDistBias", 0.5)?,
                 scale_cp,
                 core: literal(item, "m_fRadCentCore", 0.)?,
                 size: literal(item, "m_fsizeOverall", 60.)?.abs(),
@@ -1285,7 +1350,7 @@ fn initializer(name: &str, item: &Value) -> Option<Initializer> {
             }
             Initializer::NamedSequence {
                 indices: indices?.into(),
-                secondary: false,
+                field: ScalarField::Sequence,
                 order: if flag("m_bShuffle") {
                     SequenceOrder::Shuffled
                 } else {

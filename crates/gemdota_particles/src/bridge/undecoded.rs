@@ -2,12 +2,13 @@
 //! authors leave out has the value the engine's own classes start with.
 
 use super::{Operator, PreEmission, attributes, decode, source, stages};
-use crate::geometry::Fall;
+use crate::geometry::{Constraint, Fall, Walls};
 use crate::{
-    BirthRelation, CpIndex, Curve, Falloff, Flock, Force, Impact, Initializer, Lineage,
-    ModelPlacement, ModelSurface, ParticleEvent, PointLight, PointLights, PointVector, Relation,
-    RepeatedTrigger, ScalarInput, ScalarMapping, ScalarSource, SetMethod, Signal, SpiralSphere,
-    Vec3, VectorCombination, VectorExpression, VectorField, VectorInput, VectorMeasure,
+    Attribute, BirthRelation, Blend, CpIndex, Curve, Falloff, Flock, Force, Height, Impact,
+    Initializer, Keep, Lineage, ModelPlacement, ModelSurface, Neighbor, ParticleEvent, PointLight,
+    PointLights, PointVector, Relation, RepeatedTrigger, Repulsion, ScalarInput, ScalarMapping,
+    ScalarSource, SetMethod, Signal, SpiralSphere, Spring, Switch, Vec3, VectorCombination,
+    VectorExpression, VectorField, VectorInput, VectorMeasure,
 };
 use decode::{ends, field, literal, literal_input, method, point, vector};
 use heatel::kv3::{Document, Object, Value};
@@ -332,8 +333,107 @@ pub(super) fn operator(name: &str, item: &Value) -> Option<Operator> {
             is_given: false,
         },
         "C_OP_PinParticleToCP" => pin(item)?,
+        "C_OP_RemapTransformVisibilityToScalar" => {
+            point_visibility(item, frame(item, "m_TransformInput")?)?
+        }
+        // What the same function was called before.
+        "C_OP_RemapCPVisibilityToScalar" => {
+            point_visibility(item, point(item, "m_nControlPoint", 0)?)?
+        }
+        "C_OP_RemapScalarOnceTimed" => Operator::Switch(Box::new(Switch {
+            at: decode::once_at(item)?,
+            from: scalar_field(item, "m_nFieldInput", source::Field::ALPHA)?,
+            into: scalar_field(item, "m_nFieldOutput", source::Field::RADIUS)?,
+            input: ends(item, "m_flInput", 1.0)?,
+            output: ends(item, "m_flOutput", 1.0)?,
+        })),
+        "C_OP_LerpToOtherAttribute" => Operator::Blend(Box::new(blend(item)?)),
+        _ => Operator::Neighbor(Box::new(neighbor(name, item)?)),
+    })
+}
+
+fn point_visibility(item: &Value, cp: CpIndex) -> Option<Operator> {
+    Some(Operator::PointVisibility {
+        cp,
+        radius: literal(item, "m_flRadius", 1.0)?,
+        field: scalar_field(item, "m_nFieldOutput", source::Field::RADIUS)?,
+        input: ends(item, "m_flInput", 1.0)?,
+        output: ends(item, "m_flOutput", 1.0)?,
+        method: method(item)?,
+    })
+}
+
+/// An attribute of either kind.
+fn attribute(item: &Value, key: &str, absent: source::Field) -> Option<Attribute> {
+    let field = field(item, key, absent)?;
+    let scalar = attributes::scalar_field(field).map(Attribute::Scalar);
+    scalar.or_else(|| attributes::vector_field(field).map(Attribute::Vector))
+}
+
+fn blend(item: &Value) -> Option<Blend> {
+    const START: &str = "m_nFieldInputFrom";
+    let from = attribute(item, "m_nFieldInput", source::Field::POSITION)?;
+    let into = attribute(item, "m_nFieldOutput", source::Field::POSITION)?;
+    let start = match field(item, START, source::Field::DISABLED)? {
+        source::Field::DISABLED => into,
+        named => attribute(item, START, named)?,
+    };
+    (from.fits(into) && start.fits(into)).then_some(Blend {
+        start,
+        from,
+        into,
+        share: scalar_input(item, "m_flInterpolation", 1.0)?,
+    })
+}
+
+/// Functions that go by the places of particles among all of their system.
+fn neighbor(name: &str, item: &Value) -> Option<Neighbor> {
+    let input = |key, absent| scalar_input(item, key, absent);
+    Some(match name {
+        "C_OP_ReadFromNeighboringParticle" => {
+            let from = attribute(item, "m_nFieldInput", source::Field::RADIUS)?;
+            let into = attribute(item, "m_nFieldOutput", source::Field::RADIUS)?;
+            from.fits(into).then_some(Neighbor::Read {
+                from,
+                into,
+                increment: whole(item, "m_nIncrement", 1)?,
+                reach: input("m_DistanceCheck", 0.0)?,
+                share: input("m_flInterpolation", 1.0)?,
+            })?
+        }
+        "C_OP_PointVectorAtNextParticle" if !flag(item, "m_bPrevious", false) => {
+            Neighbor::AimAtNext {
+                field: vector_field(item, "m_nFieldOutput", source::Field::NORMAL)?,
+                share: input("m_flInterpolation", 1.0)?,
+            }
+        }
+        "C_OP_RemapParticleCountToScalar" => Neighbor::Numbered {
+            field: scalar_field(item, "m_nFieldOutput", source::Field::RADIUS)?,
+            input: [input("m_nInputMin", 0.0)?, input("m_nInputMax", 1.0)?],
+            output: [input("m_flOutputMin", 0.0)?, input("m_flOutputMax", 1.0)?],
+            is_within: flag(item, "m_bActiveRange", false),
+            method: method(item)?,
+        },
+        "C_OP_DecayMaintainCount" if whole(item, "m_nSnapshotControlPoint", -1)? < 0 => {
+            Neighbor::Keep(Keep {
+                count: whole(item, "m_nParticlesToMaintain", 100)?,
+                scale: input("m_flScale", 1.0)?,
+                delay: literal(item, "m_flDecayDelay", 0.0)?,
+                ends_lives: flag(item, "m_bLifespanDecay", true),
+                newest_first: flag(item, "m_bKillNewest", false),
+            })
+        }
         _ => return None,
     })
+}
+
+/// The point that stays at a vector of one particle, which vector, and the place of the particle.
+pub(super) fn hold(item: &Value) -> Option<(CpIndex, VectorField, usize)> {
+    Some((
+        point(item, "m_nOutControlPointNumber", usize::MAX)?,
+        vector_field(item, "m_nFieldInput", source::Field::POSITION)?,
+        usize::try_from(whole(item, "m_nParticleNumber", 0)?).ok()?,
+    ))
 }
 
 /// Lights take what surrounds them for their colour only in systems the game does not have.
@@ -497,7 +597,7 @@ pub(super) fn initializer(name: &str, item: &Value, version: i32) -> Option<Init
                 } else {
                     measured(item)?
                 },
-                share: 1.0,
+                share: ScalarInput::literal(1.0),
             }
         }
         "C_INIT_SetVectorAttributeToVectorExpression" => Initializer::SetVector {
@@ -594,8 +694,123 @@ pub(super) fn initializer(name: &str, item: &Value, version: i32) -> Option<Init
             }
         }
         "C_INIT_SetHitboxToClosest" => nearest_hitbox(item)?,
+        "C_INIT_CreateOnModelAtHeight" => at_height(item)?,
+        "C_INIT_InitialVelocityFromHitbox" => Initializer::LeaveBox {
+            speed: [
+                literal(item, "m_flVelocityMin", 0.0)?,
+                literal(item, "m_flVelocityMax", 0.0)?,
+            ],
+        },
+        "C_INIT_InitialRepulsionVelocity" => Initializer::Repulsion(repulsion(item)?),
+        "C_INIT_RandomSequence" => weighted_sequence(item)?,
         _ => return None,
     })
+}
+
+/// A height that is not forced on its particles does nothing.
+fn at_height(item: &Value) -> Option<Initializer> {
+    let is_carried = literal_input(item, "m_flHitboxVelocityScale", 0.0)? != 0.0;
+    let is_turned = item.get("m_nBiasType").is_some_and(|kind| {
+        kind.as_str() != Some("PARTICLE_HITBOX_BIAS_ENTITY")
+            && item.get("m_vecDirectionBias").is_some()
+    });
+    if is_carried || is_turned {
+        return None;
+    }
+    let cp = point(item, "m_nControlPointNumber", 0)?;
+    let set = item
+        .get("m_HitboxSetName")
+        .map_or(Some("default"), Value::as_str)?;
+    let from = match usize::try_from(whole(item, "m_nHeightCP", -1)?) {
+        Ok(cp) => Some(CpIndex::new(cp)?),
+        Err(_) => None,
+    };
+    let height = Height {
+        above: scalar_input(item, "m_flDesiredHeight", 0.0)?,
+        from,
+        from_water: flag(item, "m_bUseWaterHeight", false),
+    };
+    Some(Initializer::OnModel(Box::new(ModelPlacement {
+        cp,
+        surface: if flag(item, "m_bUseBones", false) {
+            ModelSurface::Bones
+        } else {
+            ModelSurface::Hitboxes(set.into())
+        },
+        selection: ScalarInput::literal(-1.0),
+        scale: vector_input(item, "m_vecHitBoxScale", Vec3::ONE)?,
+        bias: vector_input(item, "m_vecDirectionBias", Vec3::ZERO)?,
+        local: flag(item, "m_bLocalCoords", false).then_some(cp),
+        shell: ScalarInput::literal(0.0),
+        place: true,
+        height: flag(item, "m_bForceZ", false).then_some(height),
+    })))
+}
+
+/// None for one that looks around itself rather than around a point, or that only moves its
+/// particles aside. No stock system has any such.
+fn repulsion(item: &Value) -> Option<Repulsion> {
+    let others = ["m_bPerParticle", "m_bPerParticleTR", "m_bTranslate"];
+    if others.iter().any(|key| flag(item, key, false)) {
+        return None;
+    }
+    let child = usize::try_from(whole(item, "m_nChildCP", -1)?);
+    Some(Repulsion {
+        cp: point(item, "m_nControlPointNumber", 0)?,
+        bounds: [
+            vector(item, "m_vecOutputMin", Vec3::ZERO)?,
+            vector(item, "m_vecOutputMax", Vec3::ONE)?,
+        ],
+        reach: literal(item, "m_flTraceLength", 64.0)?,
+        is_proportional: flag(item, "m_bProportional", false),
+        is_inherited: flag(item, "m_bInherit", false),
+        children: match child {
+            Ok(cp) => Some((whole(item, "m_nChildGroupID", 0)?, CpIndex::new(cp)?)),
+            Err(_) => None,
+        },
+    })
+}
+
+/// The list goes before all else that the function says about sequences.
+fn weighted_sequence(item: &Value) -> Option<Initializer> {
+    let entry = |entry: &Value| {
+        let sequence = u32::try_from(whole(entry, "m_nSequence", 0)?).ok()?;
+        let weight = literal(entry, "m_flRelativeWeight", 1.0)?;
+        (weight >= 0.0).then_some((sequence, weight))
+    };
+    let entries = item.get("m_WeightedList")?.as_array()?.iter();
+    let sequences: Vec<_> = entries.map(entry).collect::<Option<_>>()?;
+    let whole: f32 = sequences.iter().map(|(_, weight)| weight).sum();
+    (whole > 0.0).then_some(Initializer::WeightedSequence {
+        sequences: sequences.into(),
+        is_linear: flag(item, "m_bLinear", false),
+    })
+}
+
+/// Gives particles sequences of the model that their system draws by their numbers. The sequences
+/// are only known by the names of those at the two ends.
+pub(super) fn counted_sequence(name: &str, item: &Value) -> Option<(Initializer, [String; 2])> {
+    const LEFT_OUT: [&str; 5] = [
+        "m_hModel",
+        "m_bModelFromRenderer",
+        "m_outputMinName",
+        "m_outputMaxName",
+        "m_nScaleControlPoint",
+    ];
+    if name != "C_INIT_RemapParticleCountToNamedModelSequenceScalar"
+        || !flag(item, "m_bModelFromRenderer", false)
+        || item.get("m_nScaleControlPoint").is_some()
+    {
+        return None;
+    }
+    let keys = without(item, &LEFT_OUT)?;
+    let mut system = read("m_Initializers", "C_INIT_RemapParticleCountToScalar", keys)?;
+    let counted = attributes::initializer(&system.initializers.pop()?.class)?;
+    let name = |key: &str| Some(item.get(key)?.as_str()?.to_owned());
+    Some((
+        counted,
+        [name("m_outputMinName")?, name("m_outputMaxName")?],
+    ))
 }
 
 fn facing(item: &Value, cp: CpIndex, version: i32) -> Option<BirthRelation> {
@@ -662,6 +877,7 @@ fn nearest_hitbox(item: &Value) -> Option<Initializer> {
         local: None,
         shell: ScalarInput::literal(0.0),
         place: false,
+        height: None,
     })))
 }
 
@@ -769,6 +985,46 @@ pub(super) fn force(name: &str, item: &Value) -> Option<Force> {
             ],
             exponent: literal(item, "m_flExponent", 1.0)?,
         },
+        "C_OP_ParentVortices" => Force::Vortices {
+            axis: vector(item, "m_vecTwistAxis", Vec3::Z)?.try_normalize()?,
+            amount: literal(item, "m_flForceScale", 0.0)?,
+            flips: flag(item, "m_bFlipBasedOnYaw", false),
+        },
+        "C_OP_PerParticleForce" => Force::Own {
+            amount: Box::new(scalar_input(item, "m_flForceScale", 1.0)?),
+            push: Box::new(vector_input(item, "m_vForce", Vec3::ZERO)?),
+            cp: match usize::try_from(whole(item, "m_nCP", -1)?) {
+                Ok(cp) => Some(CpIndex::new(cp)?),
+                Err(_) => None,
+            },
+        },
+        _ => return None,
+    })
+}
+
+pub(super) fn constraint(name: &str, item: &Value) -> Option<Constraint> {
+    let input = |key, absent| scalar_input(item, key, absent);
+    Some(match name {
+        "C_OP_RopeSpringConstraint" => Constraint::Spring(Box::new(Spring {
+            rest: input("m_flRestLength", 1.0)?,
+            bounds: [
+                input("m_flMinDistance", 0.9)?,
+                input("m_flMaxDistance", 1.1)?,
+            ],
+            speed: literal(item, "m_flAdjustmentScale", 15.0)?,
+            length: input("m_flInitialRestingLength", -1.0)?,
+        })),
+        "C_OP_BoxConstraint"
+            if !flag(item, "m_bLocalSpace", false) && !flag(item, "m_bAccountForRadius", false) =>
+        {
+            Constraint::Walls(Box::new(Walls {
+                cp: point(item, "m_nCP", 0)?,
+                bounds: [
+                    vector_input(item, "m_vecMin", Vec3::ZERO)?,
+                    vector_input(item, "m_vecMax", Vec3::ZERO)?,
+                ],
+            }))
+        }
         _ => return None,
     })
 }

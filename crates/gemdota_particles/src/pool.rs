@@ -62,6 +62,8 @@ pub(crate) struct Departure {
     pub color: Vec3,
     pub normal: Vec3,
     pub sequence: u32,
+    pub glow: Vec3,
+    pub scratch: [Vec3; crate::SCRATCH_VECTORS],
     pub attributes: Attributes,
     pub tie: BoneTie,
 }
@@ -82,6 +84,8 @@ macro_rules! columns {
         pub(crate) struct Particle {
             $(pub(crate) $public: $public_type,)+
             $(pub(crate) $internal: $internal_type,)+
+            /// Where in the box it was placed in it is, from the middle of that.
+            pub(crate) from_middle: Vec3,
             /// Where it comes down, and how many such places its pool remembers.
             pub(crate) landing: Option<(Landing, usize)>,
         }
@@ -357,6 +361,8 @@ impl ParticlePool {
             color: self.color_rgb[i],
             normal: self.normal[i],
             sequence: self.sequence[i],
+            glow: self.glow[i],
+            scratch: self.scratch_vectors[i],
             attributes: Attributes {
                 alpha: self.alpha[i],
                 ..self.attributes(i)

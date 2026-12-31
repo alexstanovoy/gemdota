@@ -86,6 +86,10 @@ impl CpIndex {
     pub const fn get(self) -> usize {
         self.0 as usize
     }
+
+    pub(crate) const fn next(self) -> Option<Self> {
+        Self::new(self.get() + 1)
+    }
 }
 
 /// An authored box in joint space. The host resolves bone names to the
@@ -413,6 +417,8 @@ pub struct ControlPoints {
     previous: [Vec3; MAX_CONTROL_POINTS],
     /// How each point faced then.
     previous_orientation: [Quat; MAX_CONTROL_POINTS],
+    /// Seconds since each point last moved or turned, or was first set.
+    unchanged: [f32; MAX_CONTROL_POINTS],
     /// Bind-to-current skinning bone poses (`M_bone * inv_bind`, scaled into control-point space).
     bones: [Option<Arc<[BonePose]>>; MAX_CONTROL_POINTS],
     /// Previous step's bind-to-current skinning bone poses.
@@ -451,6 +457,7 @@ impl Default for ControlPoints {
             points: std::array::from_fn(|_| ControlPoint::default()),
             previous: [Vec3::ZERO; MAX_CONTROL_POINTS],
             previous_orientation: [Quat::IDENTITY; MAX_CONTROL_POINTS],
+            unchanged: [0.; MAX_CONTROL_POINTS],
             bones: [const { None }; MAX_CONTROL_POINTS],
             previous_bones: [const { None }; MAX_CONTROL_POINTS],
             bone_transforms: [const { None }; MAX_CONTROL_POINTS],
@@ -679,6 +686,7 @@ impl ControlPoints {
             self.model_origin[i] = frame.model_origin[i];
             if reset {
                 self.remember(i);
+                self.unchanged[i] = 0.;
             } else if share < 1. {
                 self.points[i].pos = self.previous[i].lerp(target.pos, share);
                 self.points[i]
@@ -710,6 +718,7 @@ impl ControlPoints {
             self.points[index].clone_from(&parent.points[index]);
             self.previous[index] = parent.previous[index];
             self.previous_orientation[index] = parent.previous_orientation[index];
+            self.unchanged[index] = parent.unchanged[index];
             if self.turned.contains_all(CpMask::of(cp)) {
                 self.points[index].set_orientation(turns[0]);
                 self.previous_orientation[index] = turns[1];
@@ -751,6 +760,9 @@ impl ControlPoints {
     /// Sets a point's position as a function of the system does. Where it is first set it has not
     /// moved to, so nothing that follows it leaps there.
     pub(crate) fn write_position(&mut self, cp: CpIndex, position: Vec3) {
+        if self.points[cp.get()].pos != position {
+            self.unchanged[cp.get()] = 0.;
+        }
         self.points[cp.get()].pos = position;
         if !self.own.contains_all(CpMask::of(cp)) {
             self.previous[cp.get()] = position;
@@ -863,6 +875,26 @@ impl ControlPoints {
         for point in &mut self.points {
             point.entity_velocity = Vec3::ZERO;
         }
+    }
+
+    /// Counts on the time that the points which are where they were have been there.
+    pub(crate) fn count_unchanged(&mut self, step: f32) {
+        for cp in self.written.indices() {
+            let index = cp.get();
+            let point = &self.points[index];
+            let is_still = point.pos == self.previous[index]
+                && point.orientation == self.previous_orientation[index];
+            self.unchanged[index] = if is_still {
+                self.unchanged[index] + step
+            } else {
+                0.
+            };
+        }
+    }
+
+    /// Seconds since the point last moved or turned.
+    pub(crate) fn unchanged(&self, cp: CpIndex) -> f32 {
+        self.unchanged[cp.get()]
     }
 
     pub(crate) fn remember_positions(&mut self) {

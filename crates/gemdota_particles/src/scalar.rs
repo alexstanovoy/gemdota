@@ -17,12 +17,13 @@ use crate::{
 #[derive(serde::Serialize, Clone, Debug, PartialEq)]
 pub enum ScalarSource {
     Literal(f32),
-    /// A draw in the range that the particle keeps, its sign flipped at random when asked. A bias
-    /// bends the draw's distribution within the range.
+    /// A draw in the range that the particle keeps, or one for each step if `is_fresh`, its sign
+    /// flipped at random when asked. A bias bends the draw's distribution within the range.
     Random {
         range: [f32; 2],
         sign_flip: bool,
         bias: Option<Bias>,
+        is_fresh: bool,
     },
     /// The system's age.
     SystemAge,
@@ -39,6 +40,10 @@ pub enum ScalarSource {
     /// Its slot over the count of particles, 0 to 1.
     ParticleNumberNormalized,
     ParticleSpeed,
+    /// Seconds since a control point last moved or turned.
+    PointUnchanged(CpIndex),
+    /// 1 if a control point holds a value, 0 otherwise.
+    PointIsSet(CpIndex),
     /// A component of a control point's position.
     ControlPointComponent {
         cp: CpIndex,
@@ -309,7 +314,9 @@ impl ScalarInput {
     /// The control points the value is read from.
     pub(crate) fn reads(&self) -> CpMask {
         match &self.source {
-            ScalarSource::ControlPointComponent { cp, .. } => CpMask::of(*cp),
+            ScalarSource::ControlPointComponent { cp, .. } | ScalarSource::PointUnchanged(cp) => {
+                CpMask::of(*cp)
+            }
             ScalarSource::Combined(both) => both.1[0].reads().union(both.1[1].reads()),
             ScalarSource::Measured(both) => both.1[0].reads().union(both.1[1].reads()),
             _ => CpMask::EMPTY,
@@ -320,6 +327,8 @@ impl ScalarInput {
     pub(crate) fn is_of_system(&self) -> bool {
         match &self.source {
             ScalarSource::ControlPointComponent { .. }
+            | ScalarSource::PointUnchanged(_)
+            | ScalarSource::PointIsSet(_)
             | ScalarSource::SystemAge
             | ScalarSource::EndCapAge => true,
             ScalarSource::Combined(both) => {
@@ -347,7 +356,16 @@ impl ScalarInput {
                 range,
                 sign_flip,
                 bias,
+                is_fresh,
             } => {
+                let mut fresh;
+                let rng = if is_fresh {
+                    let step = u64::from(at.system_age.to_bits());
+                    fresh = SplitMix64::new(rng.next() ^ step.rotate_left(32));
+                    &mut fresh
+                } else {
+                    rng
+                };
                 let draw = rng.unit();
                 let value = lerp(range, bias.map_or(draw, |bias| bias.apply(draw)));
                 if sign_flip && rng.unit() < 0.5 {
@@ -367,6 +385,8 @@ impl ScalarInput {
             ScalarSource::ParticleNumber => at.id as f32,
             ScalarSource::ParticleNumberNormalized => at.place.normalized(),
             ScalarSource::ParticleSpeed => at.speed,
+            ScalarSource::PointUnchanged(cp) => at.points.unchanged(cp),
+            ScalarSource::PointIsSet(cp) => f32::from(at.points.hold(CpMask::of(cp))),
             ScalarSource::ControlPointComponent { cp, component } => at.points[cp]
                 .pos
                 .to_array()

@@ -9,6 +9,8 @@ use heatel::{
 };
 
 const VECTOR_SIDE: &str = "PF_TYPE_PARTICLE_VECTOR_COMPONENT";
+const POINT_UNCHANGED: &str = "PF_TYPE_CONTROL_POINT_CHANGE_AGE";
+const POINT_IS_SET: &str = "PF_TYPE_CONTROL_POINT_IS_SET";
 const POINT_DIRECTION: &str = "PVEC_TYPE_CP_RELATIVE_DIR";
 const POINT_OFFSET: &str = "PVEC_TYPE_CP_RELATIVE_POSITION";
 
@@ -16,7 +18,14 @@ const POINT_OFFSET: &str = "PVEC_TYPE_CP_RELATIVE_POSITION";
 /// nobody does.
 pub(super) fn name(input: &Value) -> Option<String> {
     let kind = input.get("m_nType")?.as_str()?;
-    if ![VECTOR_SIDE, POINT_DIRECTION, POINT_OFFSET].contains(&kind) {
+    let kinds = [
+        VECTOR_SIDE,
+        POINT_UNCHANGED,
+        POINT_IS_SET,
+        POINT_DIRECTION,
+        POINT_OFFSET,
+    ];
+    if !kinds.contains(&kind) {
         return None;
     }
     let mut name = String::new();
@@ -26,7 +35,20 @@ pub(super) fn name(input: &Value) -> Option<String> {
 
 /// A number that came through by the `name` of its kind.
 pub(super) fn scalar(name: &str) -> Option<ScalarInput> {
-    let input = read(name, &[VECTOR_SIDE])?;
+    let input = read(name, &[VECTOR_SIDE, POINT_UNCHANGED, POINT_IS_SET])?;
+    let kind = input.get("m_nType")?.as_str()?.to_owned();
+    if kind != VECTOR_SIDE {
+        let point = number(&input, "m_nControlPoint")?;
+        let point = CpIndex::new(point.try_into().ok()?)?;
+        return Some(ScalarInput {
+            source: if kind == POINT_UNCHANGED {
+                ScalarSource::PointUnchanged(point)
+            } else {
+                ScalarSource::PointIsSet(point)
+            },
+            mapping: mapping(input)?,
+        });
+    }
     let axis = match number(&input, "m_nVectorComponent")? {
         0 => Vec3::X,
         1 => Vec3::Y,
@@ -43,15 +65,20 @@ pub(super) fn scalar(name: &str) -> Option<ScalarInput> {
         initial: false,
         scale: Vec3::ONE,
     };
-    // What becomes of the number is said as for any other.
-    let mut other = input;
-    other.insert("m_nType", "PF_TYPE_PARTICLE_FLOAT");
-    let mapping = undecoded::scalar_input(&Object::from([("of", other)]).into(), "of", 0.)?.mapping;
+    let mapping = mapping(input)?;
     let sides = [vector, VectorInput::Literal(axis)];
     Some(ScalarInput {
         source: ScalarSource::Measured(Box::new((VectorMeasure::Dot, sides))),
         mapping,
     })
+}
+
+/// What becomes of the number, which is said as for any other.
+fn mapping(mut input: Object) -> Option<crate::ScalarMapping> {
+    input.insert("m_nType", "PF_TYPE_PARTICLE_FLOAT");
+    input.insert("m_nScalarAttribute", i64::from(source::Field::RADIUS.id()));
+    let input = Object::from([("of", input)]).into();
+    Some(undecoded::scalar_input(&input, "of", 0.)?.mapping)
 }
 
 /// A vector that came through by the `name` of its kind.

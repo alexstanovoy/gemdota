@@ -7,7 +7,7 @@ use crate::{
 };
 use heatel::particle as source;
 
-mod attributes;
+pub(crate) mod attributes;
 mod decode;
 mod overridden;
 mod room;
@@ -121,6 +121,12 @@ pub enum Update {
         stops_at_water: bool,
     },
     /// Turns `output` to face the way `input` moved in the step (`C_OP_SetCPOrientationToDirection`).
+    /// Keeps a point at what the particle at a place holds (`C_OP_RemapVectortoCP`).
+    Hold {
+        cp: CpIndex,
+        field: crate::VectorField,
+        place: usize,
+    },
     OrientToTravel {
         input: CpIndex,
         output: CpIndex,
@@ -430,6 +436,11 @@ impl<R: Resources> Compiler<'_, R> {
                 source::Initializer::SequenceLifetime { framerate } if *framerate > 0. => {
                     self.sequence_lifetime(system, *framerate)
                 }
+                source::Initializer::Unsupported(_)
+                    if let Some(counted) = decoded.counted_sequences.get(&ordinal) =>
+                {
+                    self.counted_sequence(system, counted)
+                }
                 _ => decoded
                     .initializers
                     .get(&ordinal)
@@ -444,16 +455,8 @@ impl<R: Resources> Compiler<'_, R> {
                 ordinal,
                 &init.timing,
                 op.reads(),
-                // The first two run whole at any strength but none, the others act by it.
-                matches!(
-                    op,
-                    Initializer::Sphere(_)
-                        | Initializer::RingWave { .. }
-                        | Initializer::RandomColor { .. }
-                        | Initializer::RemapPointToVector { .. }
-                        | Initializer::Set { .. }
-                        | Initializer::SetVector { .. }
-                ),
+                // The game tells none of them how strong it is: they run whole at any strength.
+                true,
                 op,
             ) else {
                 record_timing(&mut missing, &init.class, &init.timing);
@@ -472,6 +475,9 @@ impl<R: Resources> Compiler<'_, R> {
             if let Some(switch) = decoded.sequence_switches.get(&ordinal) {
                 let op = self.sequence_switch(system, switch)?;
                 return Some((op.reads(), false, Update::Particle(Box::new(op))));
+            }
+            if let Some(&(cp, field, place)) = decoded.holds.get(&ordinal) {
+                return Some((CpMask::EMPTY, false, Update::Hold { cp, field, place }));
             }
             if let Some(&(input, output)) = decoded.headings.get(&ordinal) {
                 return Some((
@@ -504,8 +510,12 @@ impl<R: Resources> Compiler<'_, R> {
                 .or_else(|| stages::force_of(class))?;
             Some((force.reads(), true, force))
         });
-        let constraints = lower_list(&system.constraints, &mut missing, |_, class, _| {
-            let constraint = crate::geometry::Constraint::compile(class)?;
+        let constraints = lower_list(&system.constraints, &mut missing, |ordinal, class, _| {
+            let constraint = decoded
+                .constraints
+                .get(&ordinal)
+                .cloned()
+                .or_else(|| crate::geometry::Constraint::compile(class))?;
             Some((constraint.reads(), false, constraint))
         });
         let constant = &system.constants;
@@ -606,18 +616,20 @@ impl<R: Resources> Compiler<'_, R> {
         system: &source::System,
         named: &source::NamedModelSequence,
     ) -> Option<Initializer> {
-        use crate::SequenceOrder;
+        use crate::{ScalarField, SequenceOrder};
         // One that names no field is read as if it named the position, which holds no sequence.
         // Build 7029 leaves the field out 259 times and never names the first sequence, by which 248
         // of those systems draw.
-        if !matches!(
-            named.field,
-            source::Field::POSITION
-                | source::Field::SEQUENCE_NUMBER
-                | source::Field::SECOND_SEQUENCE_NUMBER
-        ) || named.names.is_empty()
-        {
-            return None;
+        let field = match named.field {
+            source::Field::POSITION => ScalarField::Sequence,
+            field => attributes::scalar_field(field)?,
+        };
+        if named.names.is_empty() {
+            return Some(Initializer::NamedSequence {
+                indices: [0].into(),
+                field,
+                order: SequenceOrder::Random,
+            });
         }
         let path = if named.model_from_renderer {
             drawn_model(system)?
@@ -636,9 +648,22 @@ impl<R: Resources> Compiler<'_, R> {
         };
         Some(Initializer::NamedSequence {
             indices: self.sequences(path, &named.names)?.into(),
-            secondary: named.field == source::Field::SECOND_SEQUENCE_NUMBER,
+            field,
             order,
         })
+    }
+
+    fn counted_sequence(
+        &mut self,
+        system: &source::System,
+        (counted, names): &(Initializer, [String; 2]),
+    ) -> Option<Initializer> {
+        let indices = self.sequences(drawn_model(system)?, names)?;
+        let mut counted = counted.clone();
+        if let Initializer::ParticleNumberToScalar { output, .. } = &mut counted {
+            *output = [indices[0] as f32, indices[1] as f32];
+        }
+        Some(counted)
     }
 
     fn sequence_switch(
@@ -647,13 +672,15 @@ impl<R: Resources> Compiler<'_, R> {
         switch: &decode::SequenceSwitch,
     ) -> Option<Operator> {
         let path = drawn_model(system)?;
-        let from = self.sequences(path, &switch.from)?;
-        let into = self.sequences(path, &switch.into)?;
+        let [from, into] = &switch.names;
+        let from = self.sequences(path, from)?;
+        let pairs = from.into_iter().zip(self.sequences(path, into)?);
+        let [from, into] = switch.fields;
         Some(Operator::SwitchSequence {
-            after: switch.after,
-            pairs: from.into_iter().zip(into).collect(),
-            secondary: switch.secondary,
-            end_cap: switch.end_cap,
+            at: switch.at,
+            pairs: pairs.collect(),
+            from,
+            into,
         })
     }
 
@@ -1016,18 +1043,15 @@ fn leaves_a_trace_of_its_fade(operator: &source::Function<source::Operator>) -> 
     fades_in && operator.timing.end_cap != source::EndCap::On
 }
 
-/// The one model a system draws. None if it has a choice.
+/// The model that a system names the sequences of: the first that the first of its renderers of
+/// models lists, whatever model a control point has it draw instead.
 fn drawn_model(system: &source::System) -> Option<&str> {
-    let mut renderers = system.renderers.iter().filter_map(|r| match &r.class {
-        source::Renderer::Models(models) => Some(models),
+    let mut renderers = system.renderers.iter();
+    let models = renderers.find_map(|renderer| match &renderer.class {
+        source::Renderer::Models(models) => Some(&models.models),
         _ => None,
     });
-    let (renderer, None) = (renderers.next()?, renderers.next()) else {
-        return None;
-    };
-    let ([(path, _)], None) = (renderer.models.as_slice(), renderer.model_input) else {
-        return None;
-    };
+    let (path, _) = models?.first()?;
     Some(path)
 }
 

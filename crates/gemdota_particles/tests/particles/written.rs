@@ -34,9 +34,35 @@ impl bridge::Resources for Written {
     fn resolve(&self, _: AssetKind, path: &str) -> Option<AssetId> {
         AssetId::new(u32::from(*path.as_bytes().first()?))
     }
+
+    /// A sequence of `rock.vmdl` has its place at the end of its name.
+    fn model_sequences(&self, model: &str, names: &[String]) -> Option<Vec<u32>> {
+        let place = |name: &String| name.rsplit_once('_')?.1.parse().ok();
+        (model == "rock.vmdl").then(|| names.iter().map(place).collect())?
+    }
 }
 
 impl Written {
+    /// A system alone that brings forth so many particles at once.
+    pub(crate) fn burst(count: usize, rest: &str) -> Self {
+        let emitter =
+            format!(r#"{{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = {count} }}"#);
+        Self(vec![(
+            "root",
+            format!("{{ m_Emitters = [ {emitter} ] {rest} }}"),
+        )])
+    }
+
+    /// With another below it that keeps the device busy, for what is worked out on the host alone.
+    #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+    pub(crate) fn beside_work(self) -> Self {
+        const WORK: &str = r#"{
+            m_Emitters = [ { _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 3 } ]
+            m_Operators = [ { _class = "C_OP_InterpolateRadius" m_flEndScale = 3.0 } ]
+        }"#;
+        Self::pair(&self.0[0].1, WORK)
+    }
+
     /// A system and the only one below it.
     pub(crate) fn pair(root: &str, child: &str) -> Self {
         let below = r#"m_Children = [ { m_ChildRef = "child" } ]"#;
@@ -94,6 +120,10 @@ pub(crate) fn placed(set: &[(usize, Vec3)]) -> ControlPoints {
 pub(crate) fn advance(sim: &mut CpuParticleSim, milliseconds: i64, points: &ControlPoints) {
     let at = GameTime::from_micros(milliseconds * 1_000);
     sim.advance(at, points).unwrap();
+}
+
+pub(crate) fn close(found: Vec3, wanted: Vec3) {
+    assert!(found.abs_diff_eq(wanted, 1e-3), "{found}, not {wanted}");
 }
 
 /// The system at this place below the root.

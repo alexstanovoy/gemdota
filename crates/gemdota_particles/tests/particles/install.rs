@@ -617,14 +617,14 @@ fn supernova_egg_preserves_all_stages_and_inherited_orientation() {
 
 #[test]
 fn duel_ring_resolves_model_sequences_from_the_authored_model() {
-    use gemdota_particles::Initializer;
+    use gemdota_particles::{Initializer, ScalarField};
     fn named(def: &bridge::SystemDefinition) -> Option<&[u32]> {
         def.initializers
             .iter()
             .find_map(|s| match &s.function {
                 Initializer::NamedSequence {
                     indices,
-                    secondary: true,
+                    field: ScalarField::SecondSequence,
                     ..
                 } => Some(indices.as_ref()),
                 _ => None,

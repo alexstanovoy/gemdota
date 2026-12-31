@@ -3,8 +3,9 @@
 //! samples stays in the device's previous Particle buffer.
 use super::{Command, Frame, Work};
 use crate::{
-    Force, Initializer, Operator as Op, ParticlePool, PreEmission, ScalarField, ScalarSource,
-    SetMethod, SystemInstance, TimeRange, Vec3, VectorField, VectorInput,
+    Attribute, Blend, Force, Initializer, Neighbor, Operator as Op, ParticlePool, PreEmission,
+    ScalarField, ScalarSource, SetMethod, SystemInstance, TimeRange, Vec3, VectorField,
+    VectorInput,
     bridge::{SystemDefinition, Update},
     geometry::Constraint,
     gpu::{ABSENT, Particle},
@@ -90,51 +91,12 @@ impl Feedback {
             ..Self::default()
         };
         for child in &def.children {
-            let child = &child.definition;
-            if child
-                .emitters
-                .iter()
-                .any(|s| matches!(s.function.mode, crate::emit::Mode::OnEvent(_)))
-            {
-                return None;
-            }
-            for init in &child.initializers {
-                match init.function {
-                    Initializer::CreateFromParent { .. } => f.motion = true,
-                    Initializer::InheritFromParent { field, .. } => f.inherit(field)?,
-                    _ => {}
-                }
-            }
-            for stage in &child.operators {
-                if let Update::Particle(op) = &stage.function
-                    && let Op::InheritFromParentParticlesV2 { field, .. } = **op
-                {
-                    f.inherit(field)?;
-                }
-            }
+            f.inform(def, &child.definition)?;
         }
+        // How far each one is whirled goes by where it is.
+        f.motion |= (def.forces.iter()).any(|s| matches!(s.function, Force::Vortices { .. }));
         for stage in &def.operators {
-            match &stage.function {
-                Update::Write(w) if w.from_yaw => return None,
-                Update::Write(_) | Update::PerChild { .. } => f.motion = true,
-                Update::Offset(_)
-                | Update::OrientToGround { .. }
-                | Update::OrientToTravel { .. }
-                | Update::Restart { .. } => {}
-                Update::Particle(op) => match **op {
-                    Op::AlphaDecay { .. } => {
-                        f.alpha = true;
-                        f.alternate = true;
-                    }
-                    Op::RadiusDecay { .. } => f.radius = true,
-                    Op::LockToBone { .. } => f.motion = true,
-                    Op::Visibility { .. } | Op::Ground(_) => {
-                        f.radius = true;
-                        f.motion = true;
-                    }
-                    _ => {}
-                },
-            }
+            f.follow(&stage.function)?;
         }
         if f.motion
             && def
@@ -145,6 +107,76 @@ impl Feedback {
             f.radius = true;
         }
         Some(f)
+    }
+
+    /// What the system above has to tell a child of its particles.
+    fn inform(&mut self, above: &SystemDefinition, child: &SystemDefinition) -> Option<()> {
+        let answers = |s: &crate::bridge::Stage<crate::emit::Emitter>| {
+            matches!(s.function.mode, crate::emit::Mode::OnEvent(_))
+        };
+        if child.emitters.iter().any(answers) {
+            return None;
+        }
+        for init in &child.initializers {
+            match init.function {
+                Initializer::CreateFromParent { .. } => self.motion = true,
+                Initializer::InheritFromParent { field, .. } => self.inherit(field)?,
+                _ => {}
+            }
+        }
+        for stage in &child.operators {
+            if let Update::Particle(op) = &stage.function
+                && let Op::InheritFromParentParticlesV2 { field, .. } = **op
+            {
+                self.inherit(field)?;
+            }
+        }
+        for stage in &child.forces {
+            if let Force::Vortices { flips, .. } = stage.function {
+                // The host works out what they push from how they are.
+                self.motion = true;
+                self.radius = true;
+                self.alpha = true;
+                if flips && turns(above) {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// What the host does by itself has to know of the particles.
+    fn follow(&mut self, update: &Update) -> Option<()> {
+        match update {
+            Update::Write(w) if w.from_yaw => return None,
+            Update::Write(_) | Update::PerChild { .. } => self.motion = true,
+            Update::Offset(_)
+            | Update::OrientToGround { .. }
+            | Update::OrientToTravel { .. }
+            | Update::Restart { .. } => {}
+            Update::Hold { field, .. } => match field {
+                VectorField::Position | VectorField::PreviousPosition => self.motion = true,
+                VectorField::Scratch(_) | VectorField::Glow => {}
+                VectorField::Color | VectorField::Normal => return None,
+            },
+            Update::Particle(op) => match **op {
+                Op::AlphaDecay { .. } => {
+                    self.alpha = true;
+                    self.alternate = true;
+                }
+                Op::RadiusDecay { .. } => self.radius = true,
+                Op::LockToBone { .. } => self.motion = true,
+                Op::Neighbor(ref neighbor) => {
+                    self.motion |= matches!(**neighbor, Neighbor::AimAtNext { .. });
+                }
+                Op::Visibility { .. } | Op::Ground(_) => {
+                    self.radius = true;
+                    self.motion = true;
+                }
+                _ => {}
+            },
+        }
+        Some(())
     }
 
     fn needs(self, field: ScalarField) -> bool {
@@ -225,16 +257,17 @@ fn is_whole(op: &Op) -> bool {
 
 fn supports(op: &Op) -> bool {
     match op {
-        Op::BasicMovement { driven: None, .. }
-        | Op::Decay
-        // The host tells the systems below, which take their births from it.
-        | Op::Signal(_)
-        | Op::InheritFromParentParticlesV2 {
+        Op::InheritFromParentParticlesV2 {
             field: crate::ParticleField::Scalar(ScalarField::Radius | ScalarField::AlphaAlternate),
             lineage: crate::Lineage::Bound,
+            share,
             orphans_die: false,
             ..
-        }
+        } => share.constant() == Some(1.0),
+        Op::Decay
+        // The host tells the systems below, which take their births from it.
+        | Op::Signal(_)
+        | Op::BasicMovement { driven: None, .. }
         | Op::ControlDistance {
             field: ScalarField::Alpha,
             method: SetMethod::ScaleCurrent,
@@ -331,10 +364,85 @@ fn supports(op: &Op) -> bool {
         | Op::RampScalar { field, .. }
         | Op::OscillateScalar { field, .. }
         | Op::OscillateScalarSimple { field, .. }
-        | Op::ClampScalar { field, .. } => channel(*field).is_some(),
+ => channel(*field).is_some(),
+        Op::ClampScalar { field, bounds } => {
+            channel(*field).is_some() && bounds.iter().all(independent)
+        }
         Op::Set { field, input, .. } => channel(*field).is_some() && independent(input),
+        Op::Blend(blend) => blends(blend),
+        Op::Neighbor(neighbor) => is_told(neighbor),
+        Op::PointVisibility { field, .. } => channel(*field).is_some(),
+        Op::Switch(switch) => channel(switch.into).is_some() && channel(switch.from).is_none(),
         Op::InterpolateRadius { scale, .. } => scale.iter().all(independent),
         _ => false,
+    }
+}
+
+/// Whether something of a system has its particles look another way than they were born.
+fn turns(def: &SystemDefinition) -> bool {
+    let yaw = crate::Pick::Scalar(ScalarField::Yaw);
+    particles(def).any(|op| op.gives(yaw))
+}
+
+/// Whether the device can blend attributes, of which the host then has none that is up to date.
+fn blends(blend: &Blend) -> bool {
+    [blend.start, blend.from, blend.into]
+        .iter()
+        .all(|field| match field {
+            Attribute::Scalar(field) => channel(*field).is_some(),
+            Attribute::Vector(field) => is_drawn(*field),
+        })
+        && independent(&blend.share)
+}
+
+/// Whether the host tells the device what comes of a look at the neighbours.
+fn is_told(neighbor: &Neighbor) -> bool {
+    match neighbor {
+        Neighbor::Read { .. } => false,
+        Neighbor::AimAtNext { field, share } => {
+            *field == VectorField::Normal && share.constant() == Some(1.0)
+        }
+        Neighbor::Numbered { field, .. } => channel(*field).is_some(),
+        // One that is to go later has a life that only the host knows of.
+        Neighbor::Keep(keep) => keep.delay == 0.0,
+    }
+}
+
+fn mode(method: SetMethod) -> f32 {
+    match method {
+        SetMethod::Replace => 0.,
+        SetMethod::ScaleInitial => 1.,
+        SetMethod::AddToInitial => 2.,
+        SetMethod::RampCurrent => 3.,
+        SetMethod::ScaleCurrent => 4.,
+        SetMethod::AddToCurrent => 5.,
+    }
+}
+
+/// The numbers that the shader knows the vectors of a particle by.
+fn vector_channel(field: VectorField) -> Option<f32> {
+    Some(match field {
+        VectorField::Position => 0.,
+        VectorField::PreviousPosition => 1.,
+        VectorField::Color => 2.,
+        VectorField::Normal => 3.,
+        VectorField::Glow | VectorField::Scratch(_) => return None,
+    })
+}
+
+/// Whether the host has to know what an operator leaves, which the device alone works out.
+fn is_missed(op: &Op, feedback: Feedback) -> bool {
+    let written = match op {
+        Op::Blend(blend) => blend.into,
+        Op::Neighbor(neighbor) => neighbor.writes(),
+        _ => return false,
+    };
+    match written {
+        Attribute::Scalar(field) => feedback.needs(field),
+        Attribute::Vector(field) => {
+            feedback.motion
+                && matches!(field, VectorField::Position | VectorField::PreviousPosition)
+        }
     }
 }
 
@@ -362,7 +470,9 @@ fn supported_force(force: &Force) -> bool {
         | Force::Constant(_)
         | Force::Random { .. }
         | Force::Varying { .. }
+        | Force::Vortices { .. }
         | Force::Turbulence { .. } => true,
+        Force::Own { amount, push, .. } => independent(amount) && vector_independent(push),
         Force::Attract { falloff, .. } => {
             matches!(falloff.abs(), 0. | 0.125 | 0.25 | 0.5 | 1. | 2.)
         }
@@ -379,6 +489,7 @@ impl Deferred {
             || def.renderers.iter().any(|r| r.function.draws_objects())
             || particles(def).next().is_none()
             || !particles(def).all(supports)
+            || particles(def).any(|op| is_missed(op, f))
             || def.operators.iter().any(|stage| {
                 matches!(&stage.function, Update::Particle(op) if is_whole(op))
                     && !stage.gate.is_step()
@@ -391,6 +502,7 @@ impl Deferred {
             Constraint::Distance {
                 offset, min, max, ..
             } => vector_independent(offset) && independent(min) && independent(max),
+            Constraint::Path(leash) => leash.fields().all(|field| channel(field).is_none()),
             Constraint::Plane {
                 radius_scale,
                 max_distance,
@@ -427,6 +539,7 @@ impl Deferred {
                             | Op::MaintainPath { .. }
                             | Op::Ground(_)
                             | Op::LockToBone { .. }
+                            | Op::Blend(_)
                     )
                 }))
         {
@@ -447,13 +560,12 @@ impl Deferred {
                 Op::BasicMovement { passes, .. } => {
                     // A single shell loops in one invocation. Mixed constraints
                     // must run in the declared order on every pass.
-                    let constraints = if def.constraints.len() == 1
-                        && matches!(def.constraints[0].function, Constraint::Distance { .. })
-                    {
-                        1
-                    } else {
-                        2 * usize::from(*passes) * def.constraints.len()
-                    };
+                    let constraints =
+                        if def.constraints.len() == 1 && def.constraints[0].function.is_shell() {
+                            1
+                        } else {
+                            2 * usize::from(*passes) * def.constraints.len()
+                        };
                     1 + constraints
                         + def
                             .forces
@@ -641,6 +753,14 @@ impl Deferred {
             row.push(41, [axis.x, axis.y, axis.z, limit, factor]);
             return;
         }
+        if let Constraint::Path(leash) = constraint {
+            let (place, [min, max]) = leash.place(&at, ctx.seed);
+            let low = min.abs();
+            let high = if max < 0. { f32::MAX } else { max.max(low) };
+            let hold = [place.x, place.y, place.z, low, high, passes as f32];
+            self.rows[p.index].push(19, hold);
+            return;
+        }
         let Constraint::Distance {
             center,
             local,
@@ -669,7 +789,12 @@ impl Deferred {
     /// Capture the neighbour at the authored point, before any later death
     /// or compaction. Replay only its motion since the last dispatch. This
     /// avoids reading a concurrently written row, even across substeps.
-    pub(crate) fn neighbors(&mut self, op: &Op, pool: &ParticlePool, strength: f32) {
+    pub(crate) fn neighbors(&mut self, op: &Op, pool: &ParticlePool, ctx: &OperatorContext<'_>) {
+        if let Op::Neighbor(neighbor) = op {
+            self.tell(neighbor, pool, ctx);
+            return;
+        }
+        let strength = ctx.strength;
         let (previous, [a, b], [c, d], alpha) = match *op {
             Op::PreviousDistance {
                 previous,
@@ -719,6 +844,29 @@ impl Deferred {
         }
     }
 
+    /// Tells each row what came of its neighbours, which the host has looked at.
+    fn tell(&mut self, neighbor: &Neighbor, pool: &ParticlePool, ctx: &OperatorContext<'_>) {
+        match neighbor {
+            Neighbor::Numbered { field, method, .. } => {
+                for (place, value) in neighbor.numbers(pool.len(), ctx) {
+                    let birth = pool.birth_value(place, *field);
+                    let share = ctx.strength.clamp(0., 1.);
+                    let step = pool.step_time[place];
+                    self.rows[place].scalar(*field, mode(*method), value, birth, share, step);
+                }
+            }
+            Neighbor::AimAtNext { .. } => {
+                let ways = pool.pos.windows(2);
+                let ways: Vec<_> = ways.map(|w| (w[1] - w[0]).normalize_or_zero()).collect();
+                let last = ways.last().copied();
+                for (row, way) in self.rows.iter_mut().zip(ways.into_iter().chain(last)) {
+                    row.push(35, way.to_array());
+                }
+            }
+            Neighbor::Keep(_) | Neighbor::Read { .. } => {}
+        }
+    }
+
     pub(crate) fn record(
         &mut self,
         op: &Op,
@@ -737,6 +885,53 @@ impl Deferred {
         }
         match *op {
             Op::RadiusDecay { .. } | Op::AlphaDecay { .. } => op.apply(p, ctx, ordinal),
+            Op::Switch(ref switch) => {
+                if switch.at.has_come(p, ctx) {
+                    let value = switch.value(p);
+                    let share = ctx.strength.clamp(0., 1.);
+                    row.scalar(switch.into, 0., value, 0., share, 0.);
+                    if self.feedback.needs(switch.into) {
+                        switch.apply(p, ctx);
+                    }
+                }
+            }
+            Op::PointVisibility {
+                cp,
+                radius,
+                field,
+                input,
+                output,
+                method,
+            } => {
+                let seen = crate::ops::seen(ctx.points, cp, radius);
+                let (value, birth) = (lerp(output, fraction(seen, input)), p.birth_value(field));
+                let share = ctx.strength.clamp(0., 1.);
+                row.scalar(field, mode(method), value, birth, share, dt);
+                if self.feedback.needs(field) {
+                    op.apply(p, ctx, ordinal);
+                }
+            }
+            Op::Blend(ref blend) => {
+                let share = blend.share(p, ctx, ordinal);
+                match [blend.start, blend.from, blend.into] {
+                    [
+                        Attribute::Scalar(start),
+                        Attribute::Scalar(from),
+                        Attribute::Scalar(into),
+                    ] => {
+                        let fields = [start, from, into]
+                            .map(|field| f32::from(channel(field).expect("admitted scalar field")));
+                        row.push(42, [fields[0], fields[1], fields[2], share]);
+                    }
+                    fields => {
+                        let fields = fields.map(|field| match field {
+                            Attribute::Vector(field) => vector_channel(field).unwrap_or(0.),
+                            Attribute::Scalar(_) => unreachable!("fields of one kind"),
+                        });
+                        row.push(43, [fields[0], fields[1], fields[2], share]);
+                    }
+                }
+            }
             Op::Ground(ref ground) => {
                 if let Some((pos, share, normal)) = p.project(ground, ctx, ordinal) {
                     row.push(34, [pos.x, pos.y, pos.z, share]);
@@ -916,12 +1111,8 @@ impl Deferred {
             }
             Op::OscillateVector(ref v) => {
                 if let Some(d) = crate::ops::oscillation_delta(v, p, ctx, ordinal) {
-                    let channel = match v.field {
-                        VectorField::Position => 0.,
-                        VectorField::PreviousPosition => 1.,
-                        VectorField::Color => 2.,
-                        VectorField::Normal => 3.,
-                        VectorField::Glow | VectorField::Scratch(_) => return,
+                    let Some(channel) = vector_channel(v.field) else {
+                        return;
                     };
                     row.push(29, [d.x, d.y, d.z, channel, f32::from(v.moves_previous)]);
                 }
@@ -1035,24 +1226,20 @@ impl Deferred {
             } => {
                 let at = p.scalar_context(ctx);
                 let value = input.eval(&at, &mut rng);
-                let mode = match method {
-                    SetMethod::Replace => 0.,
-                    SetMethod::ScaleInitial => 1.,
-                    SetMethod::AddToInitial => 2.,
-                    SetMethod::RampCurrent => 3.,
-                    SetMethod::ScaleCurrent => 4.,
-                    SetMethod::AddToCurrent => 5.,
-                };
                 row.scalar(
                     field,
-                    mode,
+                    mode(method),
                     value,
                     p.birth_value(field),
                     (ctx.strength * share).clamp(0., 1.),
                     dt,
                 );
             }
-            Op::ClampScalar { field, min, max } => row.scalar(field, 6., min, max.max(min), 1., 0.),
+            Op::ClampScalar { field, ref bounds } => {
+                let at = p.scalar_context(ctx);
+                let [min, max] = bounds.each_ref().map(|bound| bound.eval(&at, &mut rng));
+                row.scalar(field, 6., min, max.max(min), 1., 0.);
+            }
             Op::LerpScalar {
                 field,
                 time,

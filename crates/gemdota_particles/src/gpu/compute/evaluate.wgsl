@@ -335,6 +335,44 @@ fn noise(seed:u32,p:vec4<f32>)->vec3<f32>{
     return vec3<f32>(samples[0])*(1./65536.);
 }
 
+// The numbers that the host knows them by. The alpha before its fade is kept beside the particle.
+fn scalar_of(p:Particle,unfaded:f32,channel:u32)->f32{
+    switch channel {
+        case 1u:{return p.roll;}
+        case 2u:{return p.speed;}
+        case 3u:{return p.yaw;}
+        case 4u:{return p.pitch;}
+        case 5u:{return p.alpha2;}
+        case 6u:{return p.length;}
+        case 8u:{return unfaded;}
+        default:{return p.radius;}
+    }
+}
+
+fn with_scalar(before:Particle,channel:u32,value:f32)->Particle{
+    var p=before;
+    switch channel{
+        case 0u:{p.radius=max(value,0.);}
+        case 1u:{p.roll=value;}
+        case 2u:{p.speed=value;}
+        case 3u:{p.yaw=value;}
+        case 4u:{p.pitch=value;}
+        case 5u:{p.alpha2=clamp(value,0.,1.);}
+        case 6u:{p.length=max(value,0.);}
+        default:{}
+    }
+    return p;
+}
+
+fn vector_of(p:Particle,channel:u32)->vec3<f32>{
+    switch channel {
+        case 1u:{return p.previous;}
+        case 2u:{return p.color;}
+        case 3u:{return p.normal;}
+        default:{return p.position;}
+    }
+}
+
 @compute @workgroup_size(64)
 fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
     let i=invocation.x;
@@ -436,17 +474,7 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
             }
             case 14u:{
                 let channel=u32(op.a);
-                var current=p.radius;
-                switch channel {
-                    case 1u:{current=p.roll;}
-                    case 2u:{current=p.speed;}
-                    case 3u:{current=p.yaw;}
-                    case 4u:{current=p.pitch;}
-                    case 5u:{current=p.alpha2;}
-                    case 6u:{current=p.length;}
-                    case 8u:{current=unfaded;}
-                    default:{}
-                }
+                var current=scalar_of(p,unfaded,channel);
                 var value=op.c;
                 switch u32(op.b){
                     case 1u:{value=product(value,op.d);}
@@ -460,19 +488,10 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     default:{}
                 }
                 let next=interpolate(current,value,op.e);
-                switch channel{
-                    case 0u:{p.radius=max(next,0.);}
-                    case 1u:{p.roll=next;}
-                    case 2u:{p.speed=next;}
-                    case 3u:{p.yaw=next;}
-                    case 4u:{p.pitch=next;}
-                    case 5u:{p.alpha2=clamp(next,0.,1.);}
-                    case 6u:{p.length=max(next,0.);}
-                    case 8u:{
-                        unfaded=clamp(next,0.,1.);
-                        p.alpha=product(unfaded,fade);
-                    }
-                    default:{}
+                p=with_scalar(p,channel,next);
+                if channel==8u {
+                    unfaded=clamp(next,0.,1.);
+                    p.alpha=product(unfaded,fade);
                 }
             }
             case 15u,21u,23u:{} // coefficients for the following command
@@ -667,6 +686,25 @@ fn evaluate(@builtin(global_invocation_id) invocation:vec3<u32>){
                     let d=add(product(p.radius,op.e),-add(add(v.x,v.y),v.z));
                     let next=add3(p.position,scale(xyz,max(d,0.)));
                     if any(next!=p.position) {p.position=next;}
+                }
+            }
+            case 42u:{
+                let start=scalar_of(p,unfaded,u32(op.a));
+                let target_value=scalar_of(p,unfaded,u32(op.b));
+                let next=interpolate(start,target_value,op.d);
+                p=with_scalar(p,u32(op.c),next);
+                if u32(op.c)==8u {
+                    unfaded=clamp(next,0.,1.);
+                    p.alpha=product(unfaded,fade);
+                }
+            }
+            case 43u:{
+                let next=interpolate3(vector_of(p,u32(op.a)),vector_of(p,u32(op.b)),op.d);
+                switch u32(op.c){
+                    case 1u:{p.previous=next;}
+                    case 2u:{p.color=next;}
+                    case 3u:{p.normal=next;}
+                    default:{p.position=next;}
                 }
             }
             default:{}

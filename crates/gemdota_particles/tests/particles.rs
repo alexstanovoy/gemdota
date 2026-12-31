@@ -40,5 +40,13 @@ mod authored;
 mod events;
 #[path = "particles/install.rs"]
 mod install;
+#[path = "particles/moments.rs"]
+mod moments;
+#[path = "particles/neighbors.rs"]
+mod neighbors;
+#[path = "particles/placement.rs"]
+mod placement;
+#[path = "particles/pushes.rs"]
+mod pushes;
 #[path = "particles/written.rs"]
 mod written;

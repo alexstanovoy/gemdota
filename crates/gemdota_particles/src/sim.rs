@@ -7,6 +7,7 @@ use crate::{
     cp::*,
     emit::{Batch, EmitterState, EventSource, Mode},
     events::ParticleEvent,
+    geometry::Constraint,
     math::particle_random,
     ops::*,
     pool::{Particle, ParticlePool},
@@ -89,6 +90,8 @@ pub struct SystemInstance {
     emitting_since: u64,
     /// When each function that restarts it last did, and how often it has.
     restarts: BTreeMap<usize, (u64, u64)>,
+    /// How long the links of a rope were at the start, for each function that keeps them so.
+    links: BTreeMap<usize, Option<f32>>,
     phase: Phase,
     held: bool,
     /// Whether it is, or is below, a child that waits for the end of its parent. The end is all it
@@ -345,6 +348,7 @@ impl SystemInstance {
             end_time: begins_at_the_end.then_some(0),
             emitting_since: 0,
             restarts: BTreeMap::new(),
+            links: BTreeMap::new(),
             phase: Phase::Pending,
             held: false,
             begins_at_the_end,
@@ -477,6 +481,7 @@ impl SystemInstance {
         self.phase = Phase::Pending;
         self.previous_step = STEP_BEFORE_THE_FIRST;
         self.restarts.clear();
+        self.links.clear();
         self.pre.fill(PreState::default());
         self.begin_emission(0);
         for child in &mut self.children {
@@ -693,6 +698,7 @@ impl SystemInstance {
         {
             self.points.set_snapshot(*cp, snapshot.clone());
         }
+        self.points.count_unchanged(seconds(step) as f32);
         let stop = self.pre_emission(first, seconds(step) as f32);
         self.pool.begin_step(
             seconds(step) as f32,
@@ -907,8 +913,8 @@ impl SystemInstance {
                 if !stage.enabled(end == 0., clock as f32, self.end_time.is_some()) {
                     continue;
                 }
-                let strength = stage.gate.strength_at(clock as f32, &self.points);
-                if strength <= 0. {
+                // The game does not tell them how strong they are.
+                if stage.gate.strength_at(clock as f32, &self.points) <= 0. {
                     continue;
                 }
                 if !stage.gate.is_fed(&self.points) {
@@ -928,7 +934,6 @@ impl SystemInstance {
                         seed: self.seed,
                         subframe,
                     },
-                    strength,
                 );
                 self.counts.invocations += 1;
             }
@@ -942,6 +947,28 @@ impl SystemInstance {
             self.counts.emitted += 1;
         }
         self.points.place_between_steps(&positions, 1.);
+        self.leave_pushes();
+    }
+
+    /// Leaves the pushes that its initializers found to the children that go on with them.
+    fn leave_pushes(&mut self) {
+        for stage in &self.definition.initializers {
+            let Initializer::Repulsion(repulsion) = &stage.function else {
+                continue;
+            };
+            let Some((group, cp)) = repulsion.children else {
+                continue;
+            };
+            let (way, strength) = repulsion.push(&self.points);
+            for child in &mut self.children {
+                if child.definition.group == group {
+                    child.points.write_position(cp, way);
+                    if let Some(next) = cp.next() {
+                        child.points.write_position(next, Vec3::X * strength);
+                    }
+                }
+            }
+        }
     }
 
     fn update(&mut self, first: bool, interval: f32, parent: Option<&ParticlePool>) {
@@ -1008,6 +1035,12 @@ impl SystemInstance {
                     });
                     let normal = traced.unwrap_or(self.points[*input].up);
                     self.points.update_facing(*output, normal);
+                }
+                Update::Hold { cp, field, place } => {
+                    if *place < self.pool.len() {
+                        let held = ParticleStep::new(&mut self.pool, *place).vector(*field);
+                        self.points.write_position(*cp, held);
+                    }
                 }
                 Update::OrientToTravel { input, output } => {
                     let travel = self.points.displacement(*input);
@@ -1082,11 +1115,13 @@ impl SystemInstance {
                     };
                     if operator.acts_on_pool() {
                         #[cfg(feature = "compute")]
-                        if let Some(device) = &mut self.deferred {
-                            device.neighbors(operator, &self.pool, strength);
+                        if let Some(device) = &mut self.deferred
+                            && !operator.kills()
+                        {
+                            device.neighbors(operator, &self.pool, &context);
                             continue;
                         }
-                        operator.apply_to_pool(&mut self.pool, &context);
+                        operator.apply_to_pool(&mut self.pool, &context, stage.ordinal);
                         continue;
                     }
                     if matches!(operator.as_ref(), Operator::BasicMovement { .. }) {
@@ -1162,6 +1197,13 @@ impl SystemInstance {
                                     self.fed = false;
                                     continue;
                                 }
+                                if let Constraint::Spring(spring) = &stage.function {
+                                    let start = self.links.entry(stage.ordinal).or_default();
+                                    spring.solve(&mut self.pool, &context, stage.ordinal, start);
+                                    self.counts.invocations += 1;
+                                    moved = true;
+                                    continue;
+                                }
                                 for index in 0..self.pool.len() {
                                     if self.pool.dead[index] {
                                         continue;
@@ -1170,10 +1212,7 @@ impl SystemInstance {
                                     #[cfg(feature = "compute")]
                                     if let Some(device) = &mut self.deferred {
                                         let shell = self.definition.constraints.len() == 1
-                                            && matches!(
-                                                stage.function,
-                                                crate::geometry::Constraint::Distance { .. }
-                                            );
+                                            && stage.function.is_shell();
                                         if !shell || pass == 0 {
                                             device.constraint(
                                                 &stage.function,

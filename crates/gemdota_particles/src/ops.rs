@@ -16,6 +16,7 @@ use crate::{
     },
     pool::{Departure, Particle, ParticlePool},
     render::Pick,
+    repulsion::Repulsion,
     scalar::{Attributes, Bias, Place, ScalarContext, ScalarInput, SetMethod, VectorAttributes},
     vector::VectorInput,
 };
@@ -1043,7 +1044,7 @@ pub enum Initializer {
         field: ScalarField,
         method: SetMethod,
         input: ScalarInput,
-        share: f32,
+        share: ScalarInput,
     },
     /// An attribute from how far the particle is born from a control point
     /// (`C_INIT_DistanceToCPInit`): the distance, scaled per axis, mapped from `input` onto
@@ -1112,10 +1113,22 @@ pub enum Initializer {
     },
     Relation(crate::BirthRelation),
     NamedSequence {
-        secondary: bool,
+        field: ScalarField,
         indices: Arc<[u32]>,
         order: SequenceOrder,
     },
+    /// One of a list of sequences, each as likely as its weight, or one after another for as many
+    /// particles as its weight when `is_linear`.
+    WeightedSequence {
+        sequences: Arc<[(u32, f32)]>,
+        is_linear: bool,
+    },
+    /// A speed out of the middle of the box that the particle was placed in
+    /// (`C_INIT_InitialVelocityFromHitbox`).
+    LeaveBox {
+        speed: [f32; 2],
+    },
+    Repulsion(Repulsion),
     /// Inclusive sequence indices.
     RandomSequence {
         range: [u32; 2],
@@ -1204,6 +1217,10 @@ pub enum Initializer {
     /// further out, the last ones `(core + size) * scale` away, and its radius grows by its number.
     Phyllotaxis {
         cp: CpIndex,
+        /// On the ground of the point rather than of the world.
+        local: bool,
+        /// Bends how far out the numbers are; 0.5 leaves it as it is.
+        bias: f32,
         scale_cp: Option<CpIndex>,
         core: f32,
         size: f32,
@@ -1274,20 +1291,17 @@ impl Initializer {
                 | Self::ParticleNumberToScalar { field, .. }
                 | Self::Noise { field, .. }
                 | Self::Orient2dRelToCp { field, .. }
+                | Self::NamedSequence { field, .. }
                 | Self::Relation(crate::BirthRelation::Facing { field, .. }),
                 Pick::Scalar(wanted),
             ) => *field == wanted,
             (Self::InheritFromParent { field, .. }, _) => field.is(pick),
-            (Self::NamedSequence { secondary, .. }, _) => {
-                pick == if *secondary {
-                    Pick::SECOND_SEQUENCE
-                } else {
-                    Pick::SEQUENCE
-                }
-            }
-            (Self::RandomSequence { .. } | Self::SequenceFromCp { .. }, _) => {
-                pick == Pick::SEQUENCE
-            }
+            (
+                Self::RandomSequence { .. }
+                | Self::WeightedSequence { .. }
+                | Self::SequenceFromCp { .. },
+                _,
+            ) => pick == Pick::SEQUENCE,
             (Self::SecondSequence(_), _) => pick == Pick::SECOND_SEQUENCE,
             (Self::YawFlip(_), _) => pick == Pick::Scalar(ScalarField::Yaw),
             (Self::PointAngles { .. }, Pick::Scalar(wanted)) => matches!(
@@ -1343,6 +1357,7 @@ impl Initializer {
                 .union(count.reads())
                 .union(max_distance.reads()),
             Self::OnModel(m) => m.reads(),
+            Self::Repulsion(repulsion) => repulsion.reads(),
             Self::Sphere(s) => s.reads(),
             Self::RingWave {
                 cp,
@@ -1413,6 +1428,8 @@ impl Initializer {
             | Self::RandomColor { .. }
             | Self::Noise { .. }
             | Self::NamedSequence { .. }
+            | Self::WeightedSequence { .. }
+            | Self::LeaveBox { .. }
             | Self::RandomSequence { .. }
             | Self::SequenceLifeTime { .. }
             | Self::StatusEffect(_)
@@ -1429,7 +1446,6 @@ impl Initializer {
         parent: Option<&ParticlePool>,
         rng: &mut SplitMix64,
         birth: Birth<'_>,
-        strength: f32,
     ) {
         let Birth {
             creation_time,
@@ -1461,6 +1477,8 @@ impl Initializer {
             }
             Self::Phyllotaxis {
                 cp,
+                local,
+                bias,
                 scale_cp,
                 core,
                 size,
@@ -1474,8 +1492,13 @@ impl Initializer {
                 let frac = number / count;
                 let (sin, cos) = libm::sincosf(number * turn);
                 let scale = scale_cp.map_or(1.0, |scale_cp| points[scale_cp].pos.x);
-                let distance = (core + size * frac.sqrt()) * scale;
-                particle.pos = points[cp].pos + Vec3::new(cos, sin, 0.) * distance;
+                let distance = (core + size * Bias::standard(frac.sqrt(), bias)) * scale;
+                let step = Vec3::new(cos, sin, 0.) * distance;
+                particle.pos = if local {
+                    points[cp].transform_point(step)
+                } else {
+                    points[cp].pos + step
+                };
                 let scale_radius = match growth_to {
                     Some(to) => smallest + growth + (to - growth) * frac,
                     None => smallest + growth * (std::f32::consts::TAU * 0.1 * number).sqrt(),
@@ -1694,17 +1717,12 @@ impl Initializer {
                 field,
                 method,
                 ref input,
-                share,
+                ref share,
             } => {
                 let current = particle.attributes();
                 let value = birth_value(input, points, particle, rng, creation_time);
-                let next = method.apply(
-                    current.get(field),
-                    current.get(field),
-                    value,
-                    share * strength,
-                    0.0,
-                );
+                let share = birth_value(share, points, particle, rng, creation_time);
+                let next = method.apply(current.get(field), current.get(field), value, share, 0.0);
                 particle.write_scalar(field, next);
             }
             Self::DistanceToCp {
@@ -1742,7 +1760,7 @@ impl Initializer {
                 let at = birth_context(points, particle, creation_time);
                 let value = input.eval(&at, rng);
                 let current = at.vectors.get(field);
-                let next = method.apply_vector(current, current, value, strength, 0.0);
+                let next = method.apply_vector(current, current, value, 1.0, 0.0);
                 particle.write_vector(field, next);
                 if field == VectorField::Position {
                     if write_previous {
@@ -1858,7 +1876,7 @@ impl Initializer {
                 let mapped = remap_point(points[cp].pos, input, output);
                 let held = particle.vector_attributes().get(field);
                 let value = if offset { held + mapped } else { mapped };
-                let next = method.apply_vector(held, held, value, strength, 0.0);
+                let next = method.apply_vector(held, held, value, 1.0, 0.0);
                 particle.write_vector(field, next);
             }
             Self::VelocityFromCp {
@@ -2080,9 +2098,9 @@ impl Initializer {
             Self::RandomColor { min, max, glow } => {
                 let color = lerp_vec(min, max, rng.unit());
                 if glow {
-                    particle.glow = lerp_vec(particle.glow, color, strength);
+                    particle.glow = color;
                 } else {
-                    particle.color_rgb = lerp_vec(particle.color_rgb, color, strength);
+                    particle.color_rgb = color;
                 }
             }
             Self::YawFlip(percent) => {
@@ -2101,16 +2119,33 @@ impl Initializer {
             Self::NamedSequence {
                 ref indices,
                 order,
-                secondary,
+                field,
             } => {
                 let choice = order.pick([0, indices.len() as u32 - 1], particle.id, seed, rng);
-                if secondary {
-                    particle
-                        .write_scalar(ScalarField::SecondSequence, indices[choice as usize] as f32);
-                } else {
-                    particle.sequence = indices[choice as usize];
-                }
+                particle.write_scalar(field, indices[choice as usize] as f32);
             }
+            Self::WeightedSequence {
+                ref sequences,
+                is_linear,
+            } => {
+                let total: f32 = sequences.iter().map(|(_, weight)| weight).sum();
+                let mut left = if is_linear {
+                    (particle.id as f64 % f64::from(total)) as f32
+                } else {
+                    rng.unit() * total
+                };
+                let choice = sequences.iter().find(|(_, weight)| {
+                    left -= weight;
+                    left < 0.0
+                });
+                let choice = choice.or(sequences.last());
+                particle.sequence = choice.map_or(0, |(sequence, _)| *sequence);
+            }
+            Self::LeaveBox { speed } => {
+                let way = particle.from_middle.normalize_or_zero();
+                particle.vel += way * rng.range(speed);
+            }
+            Self::Repulsion(ref repulsion) => repulsion.apply(particle, points),
             Self::RandomSequence { range, order } => {
                 particle.sequence = order.pick(range, particle.id, seed, rng);
             }
@@ -2313,6 +2348,12 @@ fn sample_ball(rng: &mut SplitMix64) -> (Vec3, f32) {
     (direction, ((low + high) * 0.5) as f32)
 }
 
+/// A point of the unit ball.
+pub(crate) fn sample_in_ball(rng: &mut SplitMix64) -> Vec3 {
+    let (direction, distance) = sample_ball(rng);
+    direction * distance
+}
+
 /// Which point of a snapshot a particle takes, and how it is placed.
 struct SnapshotPick {
     skin: Skin,
@@ -2402,6 +2443,18 @@ pub struct ModelPlacement {
     pub local: Option<CpIndex>,
     pub shell: ScalarInput,
     pub place: bool,
+    pub height: Option<Height>,
+}
+
+/// How high a particle is put, whatever the height of its place on the model is
+/// (`C_INIT_CreateOnModelAtHeight`).
+#[derive(serde::Serialize, Clone, Debug)]
+pub struct Height {
+    pub above: ScalarInput,
+    /// The point it is counted from, the model's own where there is none.
+    pub from: Option<CpIndex>,
+    /// It is counted from the water.
+    pub from_water: bool,
 }
 
 impl ModelPlacement {
@@ -2411,7 +2464,12 @@ impl ModelPlacement {
             .union(self.scale.reads())
             .union(self.bias.reads())
             .union(self.shell.reads());
-        self.local.map_or(base, |cp| base.with(cp))
+        let height = self.height.as_ref();
+        let height = height.map_or(CpMask::EMPTY, |height| {
+            let above = height.above.reads();
+            height.from.map_or(above, |cp| above.with(cp))
+        });
+        self.local.map_or(base, |cp| base.with(cp)).union(height)
     }
 
     fn apply(
@@ -2433,14 +2491,7 @@ impl ModelPlacement {
         }
         let shell = self.shell.eval(&at, rng).clamp(0., 1.);
         let desired = self.selection.eval(&at, rng) as i32;
-        let mut pick = |len: usize| -> Option<usize> {
-            let n = u32::try_from(len).ok()?.checked_sub(1)?;
-            if desired < 0 {
-                Some(rng.sequence([0, n]) as usize)
-            } else {
-                (desired as u32 <= n).then_some(desired as usize)
-            }
-        };
+        let mut pick = |len: usize| one_of(len, desired, rng);
         let surface = &points[cp];
         let (position, normal) = match &self.surface {
             ModelSurface::Mesh => {
@@ -2463,18 +2514,10 @@ impl ModelPlacement {
                     ModelSurface::Hitboxes(name) => {
                         let boxes = surface.hitboxes.as_ref()?.set(name)?;
                         let bounds = boxes[pick(boxes.len())?];
-                        let mut unit = sample_box(rng, -Vec3::ONE, Vec3::ONE);
-                        if shell > 0. && shell < 1. {
-                            let span = unit.abs().max_element();
-                            if span > 0. {
-                                unit *= (1. - rng.unit() * shell) / span;
-                            }
-                        }
-                        (
-                            bounds.bone,
-                            (bounds.min + bounds.max + (bounds.max - bounds.min) * unit * scale)
-                                * 0.5,
-                        )
+                        let unit = within_shell(rng, shell);
+                        particle.from_middle = (bounds.max - bounds.min) * unit * scale * 0.5;
+                        let middle = (bounds.min + bounds.max) * 0.5;
+                        (bounds.bone, middle + particle.from_middle)
                     }
                     ModelSurface::Mesh | ModelSurface::NearestHitbox(_) => unreachable!(),
                 };
@@ -2490,7 +2533,50 @@ impl ModelPlacement {
             particle.pos = position;
             particle.normal = normal;
         }
+        if let Some(height) = &self.height {
+            let at = birth_context(points, particle, time);
+            let above = height.above.eval(&at, rng);
+            particle.pos.z = above + height.ground(points, cp, particle.pos)?;
+        }
         Some(())
+    }
+}
+
+/// The one that is asked for out of so many, or any of them where none is.
+fn one_of(count: usize, desired: i32, rng: &mut SplitMix64) -> Option<usize> {
+    let last = u32::try_from(count).ok()?.checked_sub(1)?;
+    if desired < 0 {
+        Some(rng.sequence([0, last]) as usize)
+    } else {
+        (desired as u32 <= last).then_some(desired as usize)
+    }
+}
+
+/// A place in a box of one to each side. A shell keeps it from the middle.
+fn within_shell(rng: &mut SplitMix64, shell: f32) -> Vec3 {
+    let unit = sample_box(rng, -Vec3::ONE, Vec3::ONE);
+    let span = unit.abs().max_element();
+    if shell > 0. && shell < 1. && span > 0. {
+        unit * ((1. - rng.unit() * shell) / span)
+    } else {
+        unit
+    }
+}
+
+impl Height {
+    /// How far from a particle its water may be.
+    const DEEPEST: f32 = 1024.0;
+
+    fn ground(&self, points: &ControlPoints, model: CpIndex, position: Vec3) -> Option<f32> {
+        if self.from_water {
+            let reach = Vec3::Z * Self::DEEPEST;
+            let trace = points.terrain()?;
+            return match trace.trace_to_water(position + reach, position - reach) {
+                Trace::Hit { position, .. } | Trace::Beside { position, .. } => Some(position.z),
+                Trace::Miss | Trace::Unavailable => None,
+            };
+        }
+        Some(points[self.from.unwrap_or(model)].pos.z)
     }
 }
 
@@ -2689,6 +2775,8 @@ pub enum ParticleField {
     Normal,
     /// The bone it is tied to, and where on it.
     Bone,
+    /// One that no other of these names.
+    Vector(VectorField),
 }
 
 impl ParticleField {
@@ -2715,6 +2803,20 @@ pub enum Force {
     Random {
         min: Vec3,
         max: Vec3,
+    },
+    /// Each particle of the system above whirls what is within its radius about an axis, and the
+    /// other way round when it is `flipped` by half a turn (`C_OP_ParentVortices`).
+    Vortices {
+        axis: Vec3,
+        amount: f32,
+        flips: bool,
+    },
+    /// A push of a strength that each particle has of its own, in the frame of a point if there is
+    /// one (`C_OP_PerParticleForce`).
+    Own {
+        amount: Box<ScalarInput>,
+        push: Box<VectorInput>,
+        cp: Option<CpIndex>,
     },
     /// A pull to a control point, `amount` at distance 1 and `distance^-falloff` of it farther
     /// away; nearer than `min_distance` it is the force at distance 1.
@@ -2764,11 +2866,31 @@ pub enum Force {
     },
 }
 
+/// The push of one particle that whirls what is around it, whole in its middle and none at its rim.
+fn whirl(place: Vec3, parent: &ParticlePool, source: usize, axis: Vec3, flips: bool) -> Vec3 {
+    // The game turns the place of the particle round the middle of the world, and not its axis.
+    let is_flipped = flips && parent.yaw[source] >= std::f32::consts::PI;
+    let middle = if is_flipped {
+        -parent.pos[source]
+    } else {
+        parent.pos[source]
+    };
+    let away = place - middle;
+    let share = away.length() / (parent.radius[source] + 1e-5);
+    let direction = away.normalize_or_zero();
+    let outward = (direction - axis * direction.dot(axis)).normalize_or_zero();
+    outward.cross(axis) * parent.alpha[source] * (1.0 - share * share).max(0.0)
+}
+
 impl Force {
     pub(crate) fn reads(&self) -> CpMask {
         match self {
             Self::Attract { cp, .. } | Self::Plane { cp, .. } => CpMask::of(*cp),
             Self::Local { cp, push } => push.reads().with(*cp),
+            Self::Own { amount, push, cp } => {
+                let read = amount.reads().union(push.reads());
+                cp.map_or(read, |cp| read.with(cp))
+            }
             Self::DrivenAttract { cp, inputs, .. } => reads_of(inputs.as_ref()).with(*cp),
             Self::Twist { cp, local, .. } => {
                 local.map_or(CpMask::of(*cp), |axis| CpMask::of(*cp).with(axis))
@@ -2804,6 +2926,25 @@ impl Force {
                 .at(particle, context, ordinal)
             }
             Self::Constant(force) => force,
+            Self::Vortices {
+                axis,
+                amount,
+                flips,
+            } => context.parent.map_or(Vec3::ZERO, |parent| {
+                let whirls = (0..parent.len())
+                    .map(|source| whirl(pool.pos[index], parent, source, axis, flips) * amount);
+                whirls.sum()
+            }),
+            Self::Own {
+                ref amount,
+                ref push,
+                cp,
+            } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, pool.draw_key[index], ordinal);
+                let push = push.eval(&at, &mut rng) * amount.eval(&at, &mut rng);
+                cp.map_or(push, |cp| context.points[cp].transform_direction(push))
+            }
             Self::Local { cp, ref push } => {
                 let at = particle.scalar_context(context);
                 let mut rng = particle_random(context.seed, pool.draw_key[index], ordinal);
@@ -2936,6 +3077,8 @@ pub enum Lineage {
     Bound,
     /// Every so many, by its own number.
     Stride(f32),
+    /// Any, drawn anew in every step.
+    Drawn,
     /// The one whose event it was born of, and none if it was of no event.
     Event,
 }
@@ -3088,8 +3231,7 @@ pub enum Operator {
     /// An attribute held within bounds each step (`C_OP_ClampScalar`).
     ClampScalar {
         field: ScalarField,
-        min: f32,
-        max: f32,
+        bounds: Box<[ScalarInput; 2]>,
     },
     /// A vector attribute held within bounds per axis each step (`C_OP_ClampVector`).
     ClampVector {
@@ -3179,14 +3321,13 @@ pub enum Operator {
         offset: f32,
         strength: f32,
     },
-    /// The first sequence of each of `pairs` becomes the second once its particle is `after` seconds
-    /// old (`C_OP_RemapNamedModelSequenceOnceTimed`), or once the end cap begins when `end_cap` is
-    /// set (`C_OP_RemapNamedModelSequenceEndCap`).
+    /// The first sequence of each of `pairs` becomes the second at one moment
+    /// (`C_OP_RemapNamedModelSequenceOnceTimed`, `C_OP_RemapNamedModelSequenceEndCap`).
     SwitchSequence {
-        after: f32,
+        at: crate::Moment,
         pairs: Arc<[(u32, u32)]>,
-        secondary: bool,
-        end_cap: bool,
+        from: ScalarField,
+        into: ScalarField,
     },
     /// Pitch, yaw and roll from a control point's own, each with its part of `offset` added
     /// (`C_OP_RemapCPOrientationToRotations`).
@@ -3328,6 +3469,19 @@ pub enum Operator {
     },
     Relation(crate::Relation),
     Signal(Box<crate::Signal>),
+    Neighbor(Box<crate::Neighbor>),
+    Blend(Box<crate::Blend>),
+    Switch(Box<crate::Switch>),
+    /// How much of a point is seen, mapped onto an attribute
+    /// (`C_OP_RemapTransformVisibilityToScalar`).
+    PointVisibility {
+        cp: CpIndex,
+        radius: f32,
+        field: ScalarField,
+        input: [f32; 2],
+        output: [f32; 2],
+        method: SetMethod,
+    },
     Lights(Box<crate::PointLights>),
     Flock(crate::Flock),
     /// Shifts the hue in degrees, the saturation and the lightness of the colour a particle has
@@ -3359,6 +3513,8 @@ pub enum Operator {
         field: ParticleField,
         scale: f32,
         lineage: Lineage,
+        /// How far it goes to what that has in each step.
+        share: Box<ScalarInput>,
         /// Kills one that has none to take after.
         orphans_die: bool,
     },
@@ -3530,7 +3686,7 @@ pub(crate) struct OperatorContext<'a> {
 
 impl OperatorContext<'_> {
     /// Whether this is the first step of the end cap.
-    fn begins_end_cap(&self) -> bool {
+    pub(crate) fn begins_end_cap(&self) -> bool {
         self.end_cap_age.is_some_and(|age| age <= self.step)
     }
 
@@ -3752,20 +3908,25 @@ impl<'a> ParticleStep<'a> {
     }
 
     pub(crate) fn birth_value(&self, field: ScalarField) -> f32 {
-        let index = self.index;
+        self.pool.birth_value(self.index, field)
+    }
+}
+
+impl ParticlePool {
+    pub(crate) fn birth_value(&self, index: usize, field: ScalarField) -> f32 {
         match field {
-            ScalarField::AlphaAlternate => self.pool.start_alpha2[index],
-            ScalarField::Alpha => self.pool.start_alpha[index],
-            ScalarField::Radius => self.pool.start_radius[index],
-            ScalarField::Rotation => self.pool.start_rotation[index],
-            ScalarField::RotationSpeed => self.pool.start_rot_speed[index],
-            ScalarField::Yaw => self.pool.start_yaw[index],
-            ScalarField::Pitch => self.pool.start_pitch[index],
-            ScalarField::Lifetime => self.pool.start_lifetime[index],
-            ScalarField::TrailLength => self.pool.start_trail_length[index],
-            ScalarField::Scratch(slot) => self.pool.start_scratch[index][slot.index()],
-            ScalarField::Sequence => self.pool.sequence[index] as f32,
-            ScalarField::SecondSequence => self.pool.start_second_number[index],
+            ScalarField::AlphaAlternate => self.start_alpha2[index],
+            ScalarField::Alpha => self.start_alpha[index],
+            ScalarField::Radius => self.start_radius[index],
+            ScalarField::Rotation => self.start_rotation[index],
+            ScalarField::RotationSpeed => self.start_rot_speed[index],
+            ScalarField::Yaw => self.start_yaw[index],
+            ScalarField::Pitch => self.start_pitch[index],
+            ScalarField::Lifetime => self.start_lifetime[index],
+            ScalarField::TrailLength => self.start_trail_length[index],
+            ScalarField::Scratch(slot) => self.start_scratch[index][slot.index()],
+            ScalarField::Sequence => self.sequence[index] as f32,
+            ScalarField::SecondSequence => self.start_second_number[index],
         }
     }
 }
@@ -3773,6 +3934,9 @@ impl<'a> ParticleStep<'a> {
 impl Operator {
     /// Whether particles may die of it.
     pub(crate) fn kills(&self) -> bool {
+        if let Self::Neighbor(neighbor) = self {
+            return neighbor.kills();
+        }
         matches!(
             self,
             Self::Decay
@@ -3842,6 +4006,10 @@ impl Operator {
                 | Self::LockPath { .. }
                 | Self::Relation(_)
                 | Self::Signal(_)
+                | Self::Neighbor(_)
+                | Self::Blend(_)
+                | Self::Switch(_)
+                | Self::PointVisibility { .. }
                 | Self::Lights(_)
                 | Self::Flock(_)
         )
@@ -3935,6 +4103,11 @@ impl Operator {
             Self::ControlDistance { start, end, .. } => CpMask::of(*start).with(*end),
             Self::Relation(relation) => relation.reads(),
             Self::Signal(signal) => signal.reads(),
+            Self::ClampScalar { bounds, .. } => reads_of(bounds.as_ref()),
+            Self::Neighbor(neighbor) => neighbor.reads(),
+            Self::Blend(blend) => blend.reads(),
+            Self::Switch(_) => CpMask::EMPTY,
+            Self::PointVisibility { cp, .. } => CpMask::of(*cp),
             // A point that nobody set is in the middle of the world, and reaches nobody from there.
             Self::Lights(_) | Self::Flock(_) => CpMask::EMPTY,
             Self::ShiftColor { by, .. } => reads_of(by.as_ref()),
@@ -4012,7 +4185,6 @@ impl Operator {
             | Self::OscillateScalar { .. }
             | Self::LerpScalar { .. }
             | Self::LerpVector { .. }
-            | Self::ClampScalar { .. }
             | Self::ClampVector { .. }
             | Self::OscillateScalarSimple { .. }
             | Self::RampScalar { .. }
@@ -4044,12 +4216,22 @@ impl Operator {
                 | Self::PreviousDistance { .. }
                 | Self::ScalePreviousDistance { .. }
                 | Self::Flock(_)
+                | Self::Neighbor(_)
         )
     }
 
     /// One step of an operator that [acts on the pool](Self::acts_on_pool), over the particles
     /// that are still alive.
-    pub(crate) fn apply_to_pool(&self, pool: &mut ParticlePool, context: &OperatorContext<'_>) {
+    pub(crate) fn apply_to_pool(
+        &self,
+        pool: &mut ParticlePool,
+        context: &OperatorContext<'_>,
+        ordinal: usize,
+    ) {
+        if let Self::Neighbor(neighbor) = self {
+            neighbor.apply(pool, context, ordinal);
+            return;
+        }
         if let Self::Flock(flock) = self {
             flock.apply(pool);
             return;
@@ -4606,6 +4788,20 @@ impl Operator {
             }
             Self::Relation(relation) => relation.apply(particle, context),
             Self::Signal(ref signal) => signal.apply(particle, context, ordinal),
+            Self::Switch(ref switch) => switch.apply(particle, context),
+            Self::Blend(ref blend) => blend.apply(particle, context, ordinal),
+            Self::Neighbor(_) => unreachable!("neighbors are looked at all at once"),
+            Self::PointVisibility {
+                cp,
+                radius,
+                field,
+                input,
+                output,
+                method,
+            } => {
+                let seen = seen(context.points, cp, radius);
+                particle.remap(field, seen, input, output, method, context.strength);
+            }
             Self::Lights(ref lights) => lights.apply(particle, context),
             Self::Flock(_) => unreachable!("a flock moves as one"),
             Self::ShiftColor { ref by, is_given } => {
@@ -4754,11 +4950,23 @@ impl Operator {
                 field,
                 scale,
                 lineage,
+                ref share,
                 orphans_die,
             } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let heritage = Heritage {
+                    field,
+                    scale,
+                    lineage,
+                    share: share.eval(&at, &mut rng).clamp(0.0, 1.0),
+                };
+                // Each step has another draw.
+                let step = u64::from(context.system_age.to_bits()).rotate_left(32);
+                let mut rng = SplitMix64::new(rng.next() ^ step);
                 let parent = context.parent.filter(|parent| !parent.is_empty());
                 let took =
-                    parent.is_some_and(|parent| inherit(particle, parent, field, scale, lineage));
+                    parent.is_some_and(|parent| inherit(particle, parent, heritage, &mut rng));
                 particle.pool.dead[index] |= orphans_die && !took;
             }
             Self::FadeAlternate { duration, fade_in } => {
@@ -4915,27 +5123,17 @@ impl Operator {
                 particle.set_scalar(field, lerp([current, facing], share));
             }
             Self::SwitchSequence {
-                after,
+                at,
                 ref pairs,
-                secondary,
-                end_cap,
+                from,
+                into,
             } => {
-                let due = if end_cap {
-                    context.end_cap_age.is_some()
-                } else {
-                    particle.pool.age[index] >= after
-                };
-                let pool = &mut particle.pool;
-                let sequence = if secondary {
-                    &mut pool.second_sequence[index]
-                } else {
-                    &mut pool.sequence[index]
-                };
-                if due && let Some((_, next)) = pairs.iter().find(|(from, _)| from == sequence) {
-                    *sequence = *next;
-                    if secondary {
-                        pool.second_number[index] = *next as f32;
-                    }
+                let held = particle.attributes().get(from);
+                let pair = pairs.iter().find(|(from, _)| *from as f32 == held);
+                if let Some((_, next)) = pair
+                    && at.has_come(particle, context)
+                {
+                    particle.set_scalar(into, *next as f32);
                 }
             }
             Self::PointAngles { cp, offset } => {
@@ -4988,7 +5186,10 @@ impl Operator {
                 let held = particle.vector(field).lerp(next, context.strength);
                 particle.set_vector(field, held);
             }
-            Self::ClampScalar { field, min, max } => {
+            Self::ClampScalar { field, ref bounds } => {
+                let at = particle.scalar_context(context);
+                let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
+                let [min, max] = bounds.each_ref().map(|bound| bound.eval(&at, &mut rng));
                 let current = particle.attributes().get(field);
                 particle.set_scalar(field, current.clamp(min, max.max(min)));
             }
@@ -5128,6 +5329,10 @@ impl Operator {
             | Self::PinToPoint { .. }
             | Self::Relation(_)
             | Self::Signal(_)
+            | Self::Neighbor(_)
+            | Self::Blend(_)
+            | Self::Switch(_)
+            | Self::PointVisibility { .. }
             | Self::Lights(_)
             | Self::ShiftColor { .. }
             | Self::EndCapDecay
@@ -5457,7 +5662,7 @@ fn inherit_at_birth(
             None => return,
             event => event.copied(),
         },
-        Lineage::Bound => bound.and_then(|id| {
+        Lineage::Bound | Lineage::Drawn => bound.and_then(|id| {
             let live = parent.id.binary_search(&id).ok();
             live.map(|slot| parent.parent_sample(slot))
                 .or_else(|| parent.departed_parent(id))
@@ -5473,12 +5678,16 @@ fn inherit_at_birth(
             // adds the remaining subframe to the child's initial age.
             particle.age = sample.age - particle.step_time;
         }
-        ParticleField::Position => particle.pos = sample.position,
-        ParticleField::PreviousPosition => particle.prev_pos = sample.previous,
-        ParticleField::Velocity => particle.vel = sample.velocity,
-        ParticleField::Color => particle.color_rgb = sample.color,
+        ParticleField::Position => particle.pos = sample.position * scale,
+        ParticleField::PreviousPosition => particle.prev_pos = sample.previous * scale,
+        ParticleField::Velocity => particle.vel = sample.velocity * scale,
+        ParticleField::Color => particle.color_rgb = shaded(sample.color, scale),
         ParticleField::Sequence => particle.sequence = sample.sequence,
-        ParticleField::Normal => particle.normal = sample.normal,
+        ParticleField::Normal => particle.normal = sample.normal * scale,
+        ParticleField::Vector(VectorField::Scratch(slot)) => {
+            particle.scratch_vectors[slot.index()] = sample.scratch[slot.index()] * scale;
+        }
+        ParticleField::Vector(_) => particle.glow = shaded(sample.glow, scale),
         ParticleField::Bone => {
             particle.bone_cp = sample.tie.point;
             particle.bone_index = sample.tie.bone;
@@ -5491,19 +5700,87 @@ fn inherit_at_birth(
     }
 }
 
-fn inherit(
-    particle: &mut ParticleStep<'_>,
-    parent: &ParticlePool,
+/// A colour so many times as bright, as far as one goes.
+fn shaded(color: Vec3, scale: f32) -> Vec3 {
+    if scale == 1.0 {
+        color
+    } else {
+        (color * scale).clamp(Vec3::ZERO, Vec3::ONE)
+    }
+}
+
+/// How much of a ball about a point is seen, all of it where nobody can tell.
+pub(crate) fn seen(points: &ControlPoints, cp: CpIndex, radius: f32) -> f32 {
+    let scene = points.visibility.as_ref();
+    let seen = scene.map(|scene| scene.fraction(points[cp].pos, radius));
+    let seen = seen.filter(|seen| seen.is_finite());
+    seen.map_or(1.0, |seen| seen.clamp(0.0, 1.0))
+}
+
+/// How a particle takes over an attribute of one of the system above.
+#[derive(Clone, Copy)]
+struct Heritage {
     field: ParticleField,
     scale: f32,
     lineage: Lineage,
+    share: f32,
+}
+
+impl Lineage {
+    /// Which particle of the system above one takes after.
+    fn source(
+        self,
+        particle: &ParticleStep<'_>,
+        parent: &ParticlePool,
+        random: &mut SplitMix64,
+    ) -> Option<usize> {
+        let pool = &particle.pool;
+        let index = particle.index;
+        if self == Self::Drawn {
+            let last = u32::try_from(parent.len()).ok()?.checked_sub(1)?;
+            return Some(random.sequence([0, last]) as usize);
+        }
+        let bound = || parent.id.binary_search(&pool.parent_index[index]?).ok();
+        self.slot(pool.id[index], parent.len()).or_else(bound)
+    }
+}
+
+/// What a particle of the system above has of a scalar, for those below it.
+fn handed_down(parent: &ParticlePool, source: usize, field: ScalarField) -> f32 {
+    match field {
+        ScalarField::AlphaAlternate => parent.alpha2[source],
+        ScalarField::Alpha => parent.alpha[source],
+        ScalarField::Radius => parent.radius[source],
+        ScalarField::Rotation => parent.rotation[source],
+        ScalarField::RotationSpeed => parent.rot_speed[source],
+        ScalarField::Yaw => parent.yaw[source],
+        ScalarField::Pitch => parent.pitch[source],
+        ScalarField::Lifetime => parent.lifetime[source],
+        ScalarField::TrailLength => parent.trail_length[source],
+        ScalarField::Scratch(slot) => parent.scratch[source][slot.index()],
+        ScalarField::Sequence => parent.sequence[source] as f32,
+        ScalarField::SecondSequence => parent.second_number[source],
+    }
+}
+
+fn inherit(
+    particle: &mut ParticleStep<'_>,
+    parent: &ParticlePool,
+    heritage: Heritage,
+    random: &mut SplitMix64,
 ) -> bool {
-    let pool = &mut particle.pool;
-    let index = particle.index;
-    let bound = || parent.id.binary_search(&pool.parent_index[index]?).ok();
-    let Some(source) = lineage.slot(pool.id[index], parent.len()).or_else(bound) else {
+    let Heritage {
+        field,
+        scale,
+        lineage,
+        share,
+    } = heritage;
+    let Some(source) = lineage.source(particle, parent, random) else {
         return false;
     };
+    let pool = &mut particle.pool;
+    let index = particle.index;
+    let blend = |held: &mut Vec3, given: Vec3| *held = lerp_vec(*held, given, share);
     match field {
         ParticleField::CreationTime => {
             // Parent and delayed child can have different local time origins.
@@ -5512,12 +5789,24 @@ fn inherit(
             pool.birth[index] += f64::from(pool.age[index]) - f64::from(age);
             pool.age[index] = age;
         }
-        ParticleField::Position => pool.pos[index] = parent.pos[source],
-        ParticleField::PreviousPosition => pool.prev_pos[index] = parent.prev_pos[source],
-        ParticleField::Velocity => pool.vel[index] = parent.vel[source],
-        ParticleField::Color => pool.color_rgb[index] = parent.color_rgb[source],
+        ParticleField::Position => blend(&mut pool.pos[index], parent.pos[source] * scale),
+        ParticleField::PreviousPosition => {
+            blend(&mut pool.prev_pos[index], parent.prev_pos[source] * scale);
+        }
+        ParticleField::Velocity => blend(&mut pool.vel[index], parent.vel[source] * scale),
+        ParticleField::Color => {
+            let color = shaded(parent.color_rgb[source], scale);
+            blend(&mut pool.color_rgb[index], color);
+        }
         ParticleField::Sequence => pool.sequence[index] = parent.sequence[source],
-        ParticleField::Normal => pool.normal[index] = parent.normal[source],
+        ParticleField::Normal => blend(&mut pool.normal[index], parent.normal[source] * scale),
+        ParticleField::Vector(VectorField::Scratch(slot)) => {
+            let given = parent.scratch_vectors[source][slot.index()] * scale;
+            blend(&mut pool.scratch_vectors[index][slot.index()], given);
+        }
+        ParticleField::Vector(_) => {
+            blend(&mut pool.glow[index], shaded(parent.glow[source], scale));
+        }
         ParticleField::Bone => {
             pool.bone_cp[index] = parent.bone_cp[source];
             pool.bone_index[index] = parent.bone_index[source];
@@ -5525,21 +5814,9 @@ fn inherit(
             pool.bone_local_normal[index] = parent.bone_local_normal[source];
         }
         ParticleField::Scalar(field) => {
-            let value = match field {
-                ScalarField::AlphaAlternate => parent.alpha2[source],
-                ScalarField::Alpha => parent.alpha[source],
-                ScalarField::Radius => parent.radius[source],
-                ScalarField::Rotation => parent.rotation[source],
-                ScalarField::RotationSpeed => parent.rot_speed[source],
-                ScalarField::Yaw => parent.yaw[source],
-                ScalarField::Pitch => parent.pitch[source],
-                ScalarField::Lifetime => parent.lifetime[source],
-                ScalarField::TrailLength => parent.trail_length[source],
-                ScalarField::Scratch(slot) => parent.scratch[source][slot.index()],
-                ScalarField::Sequence => parent.sequence[source] as f32,
-                ScalarField::SecondSequence => parent.second_number[source],
-            };
-            particle.set_scalar(field, value * scale);
+            let value = handed_down(parent, source, field);
+            let held = particle.attributes().get(field);
+            particle.set_scalar(field, lerp([held, value * scale], share));
         }
     }
     true
