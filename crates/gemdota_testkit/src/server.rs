@@ -198,7 +198,8 @@ impl Server {
         Self::start(ServerOpts {
             reserved: vec![seat(1, "left", Team::Radiant), seat(2, "right", Team::Dire)],
             spectators: Spectators::Open,
-            max_connections: Some(4),
+            // A quarter of them can be about to greet, and both players may dial at once.
+            max_connections: Some(8),
             ..solo_options()
         })
     }

@@ -28,7 +28,7 @@ use std::{
     net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -43,37 +43,45 @@ const PATIENCE: usize = 5_000;
 /// Frames in which the menu can show what came last, before a wait goes to sleep.
 const FRAMES_TO_SHOW: usize = 4;
 
-struct Unpark {
-    thread: thread::Thread,
-    woken: AtomicBool,
+/// What everything that comes for the players of a test rings. A ring is heard once, whether it comes
+/// before somebody waits for it or while they do.
+#[derive(Default)]
+struct Bell {
+    has_rung: Mutex<bool>,
+    ringing: Condvar,
 }
 
-impl Unpark {
-    fn current() -> Arc<Self> {
-        Arc::new(Self {
-            thread: thread::current(),
-            woken: AtomicBool::new(false),
-        })
+impl Bell {
+    /// The one of all players of a test, which moves them by one thread.
+    fn of_this_thread() -> Arc<Self> {
+        thread_local! {
+            static BELL: Arc<Bell> = Arc::default();
+        }
+        BELL.with(Arc::clone)
     }
 
-    fn reset(&self) {
-        self.woken.store(false, Ordering::Release);
+    fn has_rung(&self) -> bool {
+        std::mem::take(&mut *self.has_rung.lock().expect("bell lock"))
     }
 
-    fn was_woken(&self) -> bool {
-        self.woken.load(Ordering::Acquire)
+    /// Sleeps until it rings. Tells whether it did before the test has to give up.
+    fn sleep(&self) -> bool {
+        let has_rung = self.has_rung.lock().expect("bell lock");
+        let waited = self
+            .ringing
+            .wait_timeout_while(has_rung, hang_guard(), |has_rung| !*has_rung);
+        std::mem::take(&mut *waited.expect("bell lock").0)
     }
 }
 
-impl Wake for Unpark {
+impl Wake for Bell {
     fn wake(self: Arc<Self>) {
-        self.woken.store(true, Ordering::Release);
-        self.thread.unpark();
+        self.wake_by_ref();
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        self.woken.store(true, Ordering::Release);
-        self.thread.unpark();
+        *self.has_rung.lock().expect("bell lock") = true;
+        self.ringing.notify_all();
     }
 }
 
@@ -81,30 +89,21 @@ impl Wake for Unpark {
 #[derive(Default)]
 struct Vigil {
     quiet_frames: usize,
-    unwoken_parks: u8,
 }
 
 impl Vigil {
-    /// Sleeps until something comes, once the menu had its frames. Tells whether something still can.
-    fn goes_on(&mut self, is_connected: bool, was_woken: impl Fn() -> bool) -> bool {
-        if was_woken() {
-            *self = Self::default();
+    /// Sleeps until something comes, once the menu had its frames. Tells whether there is more to see.
+    fn goes_on(&mut self, is_connected: bool, bell: &Bell) -> bool {
+        if bell.has_rung() {
+            self.quiet_frames = 0;
             return true;
         }
         if self.quiet_frames < FRAMES_TO_SHOW {
             self.quiet_frames += 1;
             return true;
         }
-        if !is_connected {
-            return false;
-        }
-        thread::park_timeout(hang_guard());
-        if was_woken() {
-            *self = Self::default();
-            return true;
-        }
-        self.unwoken_parks += 1;
-        self.unwoken_parks < 2
+        self.quiet_frames = 0;
+        is_connected && bell.sleep()
     }
 }
 
@@ -327,7 +326,7 @@ struct NativeHostHarness {
     presenter: Presenter,
     link: ServerLink,
     coordinators: CoordinatorSockets,
-    unpark: Arc<Unpark>,
+    bell: Arc<Bell>,
     accounts_file: Option<AccountsFile>,
     sessions_file: Option<SessionsFile>,
     dialed_commands: Vec<HostCommand>,
@@ -376,16 +375,16 @@ impl NativeHostHarness {
             );
         }
 
-        let unpark = Unpark::current();
+        let bell = Bell::of_this_thread();
         let mut coordinators = CoordinatorSockets::default();
-        coordinators.set_waker(Waker::from(Arc::clone(&unpark)));
+        coordinators.set_waker(Waker::from(Arc::clone(&bell)));
 
         Self {
             clock,
             presenter,
             link: ServerLink::default(),
             coordinators,
-            unpark,
+            bell,
             accounts_file: Some(accounts_file),
             sessions_file: Some(sessions_file),
             dialed_commands: Vec::new(),
@@ -437,7 +436,7 @@ impl NativeHostHarness {
                     });
                     self.link
                         .connect(&mut self.presenter, at, &address, name, role);
-                    self.link.set_waker(Waker::from(Arc::clone(&self.unpark)));
+                    self.link.set_waker(Waker::from(Arc::clone(&self.bell)));
                 }
                 HostCommand::Disconnect => {
                     self.dialed_commands.push(HostCommand::Disconnect);
@@ -477,19 +476,34 @@ impl NativeHostHarness {
         self.coordinators.has_links() || self.link.is_open()
     }
 
-    fn wait_until(&mut self, goal: &'static str, pred: impl Fn(&Self) -> bool) {
+    fn wait_until(&mut self, goal: &'static str, pred: impl Fn(&mut Self) -> bool) {
         let mut vigil = Vigil::default();
         for _ in 0..PATIENCE {
-            self.unpark.reset();
             self.step();
             if pred(self) {
                 return;
             }
-            if !vigil.goes_on(self.is_connected(), || self.unpark.was_woken()) {
+            if !vigil.goes_on(self.is_connected(), &self.bell) {
                 break;
             }
         }
-        expect(false, Expected::contract(goal, true));
+        expect(Some(self.situation()), Expected::contract(goal, None));
+    }
+
+    /// Where the player is, for whoever reads why a wait was in vain.
+    fn situation(&self) -> String {
+        let client = self.presenter.client();
+        let lobby = client.session().app().lobby();
+        format!(
+            "{:?}, slot {:?} of {}, service {}, server {}, notice {:?}, {:?}",
+            self.presenter.phase(),
+            lobby.slot,
+            lobby.seats.len(),
+            self.coordinators.has_links(),
+            self.link.is_open(),
+            client.menu_status_message(),
+            self.dialed_commands.last(),
+        )
     }
 
     fn ask(&mut self, command: CoordinatorCommand) -> gemdota_coordinator::RequestId {
@@ -544,19 +558,17 @@ fn wait_both(
 ) {
     let mut vigil = Vigil::default();
     for _ in 0..PATIENCE {
-        a.unpark.reset();
-        b.unpark.reset();
         a.step();
         b.step();
         if pred(a, b) {
             return;
         }
-        let was_woken = || a.unpark.was_woken() || b.unpark.was_woken();
-        if !vigil.goes_on(a.is_connected() || b.is_connected(), was_woken) {
+        if !vigil.goes_on(a.is_connected() || b.is_connected(), &a.bell) {
             break;
         }
     }
-    expect(false, Expected::contract(goal, true));
+    let situations = [a, b].map(|player| player.situation());
+    expect(Some(situations), Expected::contract(goal, None));
 }
 
 fn accounts_doc(address: &str, nickname: &str, login: &str) -> String {
@@ -1423,6 +1435,34 @@ fn switch_radovid_ladder_roundtrip(host: &mut NativeHostHarness) {
     });
 }
 
+/// Waits until no lookup of pictures is under way. A player who is looked up when the page opens
+/// again is not looked up anew, and a lookup asks for one part after the other.
+fn settle_picture_lookups(server: &LocalRadovidServer, host: &mut NativeHostHarness) {
+    let lookups = || {
+        let hub = server.hub.lock().expect("hub");
+        hub.coordinator.peek_avatar_queries().len()
+    };
+    let mut quiet_turns = 0;
+    for _ in 0..PATIENCE {
+        let before = lookups();
+        let search = String::new();
+        let request = host.ask(CoordinatorCommand::Lobbies { search });
+        host.wait_until("the service answers in turn", |h| {
+            h.presenter.last_coordinator_answer() == Some((request, Ok(())))
+        });
+        // What the answer to a part asks for next is counted a turn later.
+        quiet_turns = if lookups() == before {
+            quiet_turns + 1
+        } else {
+            0
+        };
+        if quiet_turns == 2 {
+            return;
+        }
+    }
+    panic!("the menu asks for pictures without an end");
+}
+
 fn verify_radovid_avatar_updates_and_own_avatar(
     server: &LocalRadovidServer,
     host: &mut NativeHostHarness,
@@ -1430,9 +1470,12 @@ fn verify_radovid_avatar_updates_and_own_avatar(
     glitch: gemdota_radovid::fixture::AccountId,
     valk_v1: gemdota_radovid::fixture::AvatarVersion,
 ) -> bool {
-    use super::menu_coordinator::{panel_avatar_bound, solid_wire_avatar_png};
+    use super::menu_coordinator::{
+        panel_avatar_bound, panel_avatar_cell_rgb, solid_wire_avatar_png,
+    };
     let mut bad_trailing = solid_wire_avatar_png([220, 40, 40]).into_bytes();
     bad_trailing.extend_from_slice(b"TRAILING_JUNK");
+    settle_picture_lookups(server, host);
     let valk_v2 = {
         let mut hub = server.hub.lock().expect("hub");
         let _ = hub.coordinator.set_raw_avatar(glitch, bad_trailing);
@@ -1453,6 +1496,12 @@ fn verify_radovid_avatar_updates_and_own_avatar(
                 .any(|batch| batch.contains(&(valk, Some(valk_v1))))
         },
     );
+    // A picture that is still to be decoded is not asked for again.
+    host.wait_until("the updated avatar is shown", |h| {
+        let client = h.presenter.client_mut();
+        panel_avatar_cell_rgb(client, &mut h.clock, &["LadderRow0"]) == Some([220, 160, 40])
+    });
+    settle_picture_lookups(server, host);
     // Wait until a subsequent revisit sends valk_v2, proving the updated avatar reply was applied.
     drop(
         server
@@ -1475,7 +1524,17 @@ fn verify_radovid_avatar_updates_and_own_avatar(
     });
     let trailing_garbage_placeholder =
         !panel_avatar_bound(host.presenter.client(), &["LadderRow2"]);
+    verify_radovid_avatar_removal_and_own_avatar(server, host, valk);
+    trailing_garbage_placeholder
+}
 
+fn verify_radovid_avatar_removal_and_own_avatar(
+    server: &LocalRadovidServer,
+    host: &mut NativeHostHarness,
+    valk: gemdota_radovid::fixture::AccountId,
+) {
+    use super::menu_coordinator::{panel_avatar_bound, solid_wire_avatar_png};
+    settle_picture_lookups(server, host);
     server
         .hub
         .lock()
@@ -1502,7 +1561,6 @@ fn verify_radovid_avatar_updates_and_own_avatar(
         h.presenter.last_coordinator_answer() == Some((own_rm, Ok(())))
             && !panel_avatar_bound(h.presenter.client(), &["LadderOwnRow"])
     });
-    trailing_garbage_placeholder
 }
 
 fn verify_radovid_player_card(host: &mut NativeHostHarness) -> (bool, bool, bool) {
