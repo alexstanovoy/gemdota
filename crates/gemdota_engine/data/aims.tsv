@@ -1,14 +1,14 @@
 # What Dota 7.42a, build 7029, shows on the ground while a cast waits for its aim, for every ability it shows more for than its range.
 # Read from what the client of build 7029 draws for each ability of a hero at its highest level, and from which values of its script it takes.
-# Vector casts are not here: their drag shows them. Two more of the abilities have no row:
-#   snapfire_scatterblast shows three particle systems of its own, and none of the shapes below is like them.
-#   bristleback_bristleback, which is cast at a point with Shard, has a line that is 0 long, so nothing of it shows.
+# Vector casts are not here: their drag shows them.
 #
 # area   ability  radius                 a circle under the cursor
 # target ability  radius                 the same around the unit under the cursor, if there is one
 # line   ability  length  start  end     from the caster towards the cursor, this wide to each side at its two ends
 # wedge  ability  radius  angle          the part of a circle around the caster that is this many degrees wide
+# none   ability  why                    nothing but its range is shown, though its area could make one expect more
 #   $name is a value of the ability at its level, and range is how far the cast reaches, attack how far the caster attacks.
+#   A number is what the client draws, for creeps, whose values nobody tells.
 #   a+b is a sum and a/2 a part. cursor:a ends at the cursor, or where a ends if that is nearer.
 #   arc:a is as wide as a fan of a degrees is at that length.
 area	abyssal_underlord_firestorm	$radius
@@ -23,6 +23,7 @@ area	batrider_sticky_napalm	$radius
 area	bex_cosmic_horrors	$impact_radius
 area	bex_tendril	$attack_range
 area	bloodseeker_blood_bath	$radius
+area	bota_black_dragon_searing_swoop	150
 area	brewmaster_storm_dispel_magic	$radius
 area	bristleback_hairball	$radius
 area	broodmother_spin_web	$radius
@@ -30,6 +31,7 @@ area	crystal_maiden_crystal_nova	$radius
 area	dark_seer_vacuum	$radius
 area	dark_willow_bramble_maze	$placement_range
 area	dark_willow_terrorize	$destination_radius
+area	dawnbreaker_solar_guardian	$radius
 area	death_prophet_silence	$radius
 area	disruptor_kinetic_field	$radius
 area	disruptor_static_storm	$radius
@@ -39,6 +41,7 @@ area	ember_spirit_sleight_of_fist	$radius
 area	enigma_black_hole	$radius
 area	enigma_midnight_pulse	$radius
 area	faceless_void_chronosphere	$radius
+area	faceless_void_time_walk	$radius
 area	furion_force_of_nature	$area_of_effect
 area	gyrocopter_call_down	$radius
 area	hoodwink_bushwhack	$trap_radius
@@ -54,6 +57,7 @@ area	item_meteor_hammer	$impact_radius
 area	item_roshans_banner	$radius
 area	item_seeds_of_serenity	$radius
 area	item_starforge	$impact_radius
+area	item_ward_dispenser	$true_sight_range
 area	item_ward_observer	$vision_range_tooltip
 area	item_ward_sentry	$true_sight_range
 area	juggernaut_healing_ward	$healing_ward_aura_radius
@@ -62,16 +66,20 @@ area	keeper_of_the_light_will_o_wisp	$radius
 target	kez_talon_toss	$radius
 area	kunkka_torrent	$radius
 area	largo_frogstomp	$radius
+area	legion_commander_press_the_attack	$radius
 area	leshrac_split_earth	$radius
 area	lich_ice_spire	$aura_radius
+area	lich_sinister_gaze	$aoe_scepter
 area	lina_light_strike_array	$light_strike_array_aoe
 area	lone_druid_entangle	$active_radius
+area	luna_eclipse	$radius
 area	mars_arena_of_blood	$radius
 area	medusa_gorgon_grasp	$radius
 area	meepo_earthbind	$radius
 area	meepo_fling_release	$impact_radius
 area	monkey_king_primal_spring	$impact_radius
 area	monkey_king_wukongs_command	$second_radius
+area	mud_golem_hurl_big_boulder	175
 area	muerta_the_calling	$dead_zone_distance
 area	obsidian_destroyer_sanity_eclipse	$radius
 area	oracle_rain_of_destiny	$radius
@@ -81,6 +89,8 @@ area	primal_beast_rock_throw	$impact_radius
 area	puck_dream_coil	$coil_radius
 area	puck_waning_rift	$radius
 area	pugna_nether_blast	$radius
+area	queenofpain_blink	$shard_aoe
+area	queenofpain_shadow_strike	$aoe_radius
 area	rattletrap_rocket_flare	$radius
 area	riki_smoke_screen	$radius
 area	riki_tricks_of_the_trade	$radius
@@ -116,14 +126,21 @@ area	warlock_rain_of_chaos	$aoe
 area	warlock_upheaval	$aoe
 area	witch_doctor_maledict	$radius
 area	zuus_cloud	$cloud_radius
+target	abaddon_death_coil	$effect_radius
 target	alchemist_unstable_concoction_throw	$midair_explosion_radius
 target	antimage_mana_void	$mana_void_aoe_radius
+target	bane_brain_sap	$shard_radius
+target	batrider_flaming_lasso	$grab_radius_scepter
 target	bex_eldritch_grasp	$tentacle_range
 target	centaur_double_edge	$radius
+target	doom_bringer_doom	$scepter_aura_radius
+target	dragon_knight_dragon_tail	$aoe
 target	enchantress_little_friends	$radius
 target	grimstroke_soul_chain	$chain_latch_radius
 target	jakiro_liquid_fire	$radius
 target	lich_frost_nova	$radius
+target	lion_finger_of_death	$splash_radius
+target	night_stalker_void	$cast_radius
 target	nyx_assassin_jolt	$aoe
 target	obsidian_destroyer_astral_imprisonment	$damage_radius
 target	omniknight_purification	$radius
@@ -133,6 +150,7 @@ target	shadow_demon_disseminate	$radius
 target	sven_storm_bolt	$bolt_aoe
 target	tiny_toss	$radius
 target	treant_eyes_in_the_forest	$vision_aoe
+target	warlock_shadow_word	$spell_aoe
 target	winter_wyvern_splinter_blast	$split_radius
 target	winter_wyvern_winters_curse	$radius
 line	bex_shriek	range	$projectile_width_start	$projectile_width_end
@@ -177,3 +195,17 @@ line	venomancer_venomous_gale	range	$radius	$radius
 line	void_spirit_astral_step	cursor:$max_travel_distance	$radius	$radius
 line	windrunner_powershot	range	$arrow_width	$arrow_width
 wedge	mars_gods_rebuke	$radius	$angle
+none	bristleback_bristleback	With Shard it is cast at a point, and its line is 0 long.
+none	furion_teleportation	The client draws nothing for it at all.
+none	grimstroke_dark_artistry	The client draws its range alone until a drag bends its way.
+none	item_disperser	The client draws its range alone: it goes to one unit.
+none	item_essence_distiller	The client draws nothing for it at all.
+none	meepo_poof	The client draws its range alone, with every upgrade.
+none	ogre_magi_ignite	The client draws its range alone, with every upgrade.
+none	phoenix_icarus_dive	The client draws its range alone, with every upgrade.
+none	primal_beast_onslaught	The client draws its range alone, with every upgrade.
+none	puck_illusory_orb	The client draws its range alone until a drag bends its way.
+none	skeleton_king_reincarnation	It works by itself and is never aimed. The client draws its range alone.
+none	snapfire_scatterblast	The client draws three particle systems of its own for it, and none of these shapes is like them.
+none	spectre_shadow_step	The client draws its range alone, with every upgrade.
+none	spirit_breaker_planar_pocket	It is cast on a unit. The client draws its range alone.

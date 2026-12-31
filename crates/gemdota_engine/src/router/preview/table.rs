@@ -91,7 +91,17 @@ const fn rows<const COUNT: usize>(text: &'static str) -> [Row; COUNT] {
 }
 
 const fn is_row(line: &str) -> bool {
-    !line.is_empty() && line.as_bytes()[0] != b'#'
+    !line.is_empty() && line.as_bytes()[0] != b'#' && after(line, UNSHOWN).is_none()
+}
+
+/// What begins the lines that tell why nothing is shown for an ability.
+const UNSHOWN: &str = "none\t";
+
+/// The abilities that nothing is shown for, each with the reason.
+#[cfg(test)]
+pub(super) fn unshown() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let lines = TEXT.lines().filter_map(|line| line.strip_prefix(UNSHOWN));
+    lines.map(|line| line.split_once('\t').expect(line))
 }
 
 /// Panics on a line that is no row, with that line.

@@ -619,3 +619,77 @@ fn carried_gleipnir_aim_circle_matches_strike_radius_without_double_bonus() {
         ),
     );
 }
+
+/// How much its splash covers around whoever the spell is aimed at.
+const FINGER_SPLASH: f32 = 325.0;
+/// How far a pair of wards lets one see what is unseen.
+const DISPENSER_REACH: f32 = 1050.0;
+
+#[test]
+fn a_spell_that_splashes_shows_its_circle_around_whom_it_is_aimed_at() {
+    let _gpu = gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_lion");
+    let scepter = dotaoss_core::item_by_key("item_ultimate_scepter").expect("a Scepter");
+    screen.act(Action::Setup(Cheat::Item { item: scepter }));
+    let [_, caster] = aim_places();
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::DRAGON_KNIGHT,
+        enemy: true,
+        at: caster + Vec2::from_ints(420, 60),
+    }));
+    screen.act(Action::Setup(Cheat::Teleport { at: caster }));
+    let foe = {
+        let seen = screen.presenter.match_snapshot(at(screen.now));
+        let frame = seen.frame.as_ref().expect("a match is on");
+        let mut units = frame.units();
+        let foe = units.find(|unit| unit.observation().hero == Some(HeroId::DRAGON_KNIGHT));
+        foe.expect("the enemy").position()
+    };
+    // On the side away from the hero, whose blows light the ground around them.
+    let angles = [-60.0, -30.0, 0.0];
+    let aimed = aim_key_pair(&mut screen, "KeyR", foe);
+    press(&mut screen, "KeyR");
+    screen.save("aim_lion_finger_of_death");
+    press(&mut screen, "Escape");
+    let beside_it = aim_key_pair(&mut screen, "KeyR", foe + Vec2::from_ints(800, 0));
+    let has_ring = |pair: &(Vec<u8>, Vec<u8>), present| {
+        eclipse_ring_matches(&screen, pair, foe, FINGER_SPLASH, &angles, present)
+    };
+    expect(
+        (has_ring(&aimed, true), has_ring(&beside_it, false)),
+        Expected::contract(
+            "the circle is around the enemy under the cursor, and goes with the cursor",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn a_pair_of_wards_shows_how_far_a_sentry_sees() {
+    let _gpu = gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_lion");
+    for key in ["item_ward_observer", "item_ward_sentry"] {
+        let item = dotaoss_core::item_by_key(key).expect(key);
+        screen.act(Action::Setup(Cheat::Item { item }));
+    }
+    let [_, caster] = aim_places();
+    let center = caster + Vec2::from_ints(300, 0);
+    let aimed = aim_key_pair(&mut screen, "KeyZ", center);
+    press(&mut screen, "KeyZ");
+    screen.save("aim_item_ward_dispenser");
+    // Trees and the panel of the demo stand over the rest of it.
+    let angles = [352.0, 344.0, 336.0];
+    let ring = eclipse_ring_matches(&screen, &aimed, center, DISPENSER_REACH, &angles, true);
+    let beyond = eclipse_ring_matches(
+        &screen,
+        &aimed,
+        center,
+        DISPENSER_REACH + 120.0,
+        &angles,
+        false,
+    );
+    expect(
+        (ring, beyond),
+        Expected::contract("a ring at the reach of a sentry", (true, true)),
+    );
+}

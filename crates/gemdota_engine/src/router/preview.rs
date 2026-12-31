@@ -137,8 +137,8 @@ fn fan(radius: i32, millidegrees: i64) -> [i32; 2] {
 mod tests {
     use super::{super::aim::aim_value, *};
     use crate::values::Growth;
-    use dotaoss_core::AoeBonus;
-    use dotaoss_proto::{AbilityId, Fixed, Inflictor};
+    use dotaoss_core::{AoeBonus, Behavior};
+    use dotaoss_proto::{AbilityId, Aim, Fixed, HeroUpgrades, Inflictor};
 
     const FROM: [i32; 2] = [4_000, 4_000];
 
@@ -372,6 +372,53 @@ mod tests {
                 };
                 assert!(is_wide, "{key}: {shape:?}");
             }
+        }
+    }
+
+    /// Whether the rules say of a cast that it covers an area, with these upgrades.
+    fn covers_an_area(def: &dotaoss_core::AbilityDef, upgrades: HeroUpgrades) -> bool {
+        let cast = dotaoss_core::effective_targeting(def, upgrades, false, |_| false);
+        let behavior = dotaoss_core::admission::native_behavior(def.key, 1, cast.behavior);
+        behavior.has(Behavior::AOE) && is_aimed(Some(cast.aim))
+    }
+
+    /// Whether the cursor aims it. A drag shows its own shapes.
+    fn is_aimed(aim: Option<Aim>) -> bool {
+        matches!(aim, Some(Aim::Point | Aim::Unit))
+    }
+
+    #[test]
+    fn every_aimed_cast_with_an_area_has_a_row_or_a_reason() {
+        let is_told = |key: &str| {
+            let is_drawn = ROWS.iter().any(|row| row.key == key);
+            is_drawn || table::unshown().any(|(own, _)| own == key)
+        };
+        let upgrades = |scepter_blessing, shard| HeroUpgrades {
+            scepter_blessing,
+            shard,
+            ..HeroUpgrades::default()
+        };
+        let upgrades = [
+            upgrades(false, false),
+            upgrades(true, false),
+            upgrades(false, true),
+        ];
+        let abilities = dotaoss_core::ABILITIES.iter();
+        let abilities =
+            abilities.filter(|def| upgrades.iter().any(|&with| covers_an_area(def, with)));
+        let items = dotaoss_core::ITEMS.iter();
+        let items = items.filter(|def| def.behavior.has(Behavior::AOE) && is_aimed(def.aim));
+        let keys = abilities.map(|def| def.key).chain(items.map(|def| def.key));
+        let gaps: Vec<_> = keys.filter(|key| !is_told(key)).collect();
+        assert!(gaps.is_empty(), "nothing tells of {gaps:?}");
+    }
+
+    #[test]
+    fn whatever_has_a_reason_to_show_nothing_shows_nothing() {
+        for (key, reason) in table::unshown() {
+            assert!(reason.len() > 20, "{key}: {reason}");
+            inflictor_of(key);
+            assert!(ROWS.iter().all(|row| row.key != key), "{key} has a row");
         }
     }
 }
