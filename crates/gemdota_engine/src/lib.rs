@@ -76,7 +76,7 @@ pub mod api {
     };
     pub use super::values::Growth;
     pub use super::world::{
-        ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, LatchedRun,
+        ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, LatchedRun, Moment,
         Occurrence, Perspective, RecentCast, ScanState, SceneBatch, SceneReader, SightCircle,
         TickContext, UnitSample, Windup, World, WorldError, WorldFrame, ability_key,
         collect_perspective_sight, has_non_attack_missile, is_attack_ability, is_attack_projectile,

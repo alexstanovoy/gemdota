@@ -31,6 +31,7 @@ fn rig(rare: Option<(&'static str, &'static str, u32, bool)>) -> ActorRig {
         bone_count: 1,
         activities: StandardActivities::resolve(&graph),
         cast_bindings: CastBindings::new_shared(Arc::clone(&graph), slots),
+        gestures: ModelGestures::default(),
         leap_activities: BTreeMap::new(),
         attack_binding: None,
         attack_particles: BTreeSet::new(),

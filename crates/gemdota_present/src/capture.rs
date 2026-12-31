@@ -714,6 +714,12 @@ pub struct UnitSnapshot {
     /// The sequence its body plays, if it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<String>,
+    /// How fast that goes, in ten-thousandths of what it is made for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sequence_rate_bp: Option<u32>,
+    /// The sequence of the gesture that the code of the game has it make on top of that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gesture: Option<String>,
     /// The modifier or the ability whose form its body is drawn in, with the level of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<String>,
@@ -2171,6 +2177,8 @@ async fn execute_capture_from_prepared(
                         .drawn_scale(unit.id)
                         .unwrap_or(0.0),
                     sequence: presenter.client().cast().sequence(unit.id),
+                    sequence_rate_bp: sequence_rate_bp(presenter, unit),
+                    gesture: presenter.client().cast().gesture(unit.id),
                     form: drawn_form(presenter, unit),
                     paint: paints.get(&sample.key()).map(|&effect| effect.to_owned()),
                 })
@@ -2609,8 +2617,16 @@ struct Standing<'a> {
     lift: Fixed,
     scale: f32,
     sequence: Option<&'a str>,
+    sequence_rate_bp: Option<u32>,
+    gesture: Option<&'a str>,
     form: Option<String>,
     paint: Option<String>,
+}
+
+fn sequence_rate_bp(presenter: &Presenter, unit: &UnitView) -> Option<u32> {
+    let rate = presenter.client().cast().sequence_rate(unit.id)?;
+    let rate = u64::from(rate.clip) * 10_000 / u64::from(rate.game.get());
+    u32::try_from(rate).ok()
 }
 
 fn drawn_form(presenter: &Presenter, unit: &UnitView) -> Option<String> {
@@ -2718,6 +2734,8 @@ fn snapshot_world<'a>(
                 lift,
                 scale,
                 sequence,
+                sequence_rate_bp,
+                gesture,
                 form,
                 paint,
             } = standing(u).unwrap_or_default();
@@ -2742,6 +2760,8 @@ fn snapshot_world<'a>(
                 lift_q16: lift.raw,
                 scale_q16: (scale * 65536.0).round() as i32,
                 sequence: sequence.map(str::to_owned),
+                sequence_rate_bp,
+                gesture: gesture.map(str::to_owned),
                 form,
                 paint,
             }

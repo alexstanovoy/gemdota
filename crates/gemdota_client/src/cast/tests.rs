@@ -127,7 +127,7 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         attack: gemdota_assets::AttackAnimData::default(),
     };
     let (cast_bindings, leap_activities, attack_binding) =
-        build_cooked_bindings(&graph, &anim_data, None);
+        build_cooked_bindings(&graph, &anim_data, None, &CodeGestures::default());
     let rig = ActorRig {
         appearance_key: None,
         model: Link::from_digest([3; 16]),
@@ -139,6 +139,7 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         bone_count: 1,
         activities: StandardActivities::resolve(&graph),
         cast_bindings,
+        gestures: ModelGestures::default(),
         leap_activities,
         attack_binding,
         attack_particles: BTreeSet::new(),

@@ -6,6 +6,9 @@ pub use courier::CourierCommand;
 pub use latch::LatchedRun;
 mod cast;
 pub use cast::{CastCommit, Windup};
+mod moments;
+pub use moments::Moment;
+use moments::Moments;
 mod occurrence;
 mod orbs;
 pub(crate) use orbs::Orbs;
@@ -401,6 +404,7 @@ struct Record {
     sights: Arc<Sights>,
     recent_casts: Arc<RecentCasts>,
     unit_lifts: Arc<UnitLifts>,
+    moments: Arc<Moments>,
     playout: Option<crate::api::PlayoutMap>,
     sequence: u64,
     view: Arc<WorldView>,
@@ -429,6 +433,7 @@ pub struct World {
     sights: Arc<Sights>,
     recent_casts: Arc<RecentCasts>,
     unit_lifts: Arc<UnitLifts>,
+    moments: Arc<Moments>,
     visual_lifts: Arc<[(EffectId, i32, LiftProfile)]>,
     latches: Arc<latch::LatchTable>,
     playout: Playout,
@@ -472,6 +477,7 @@ impl World {
             sights: Arc::default(),
             recent_casts: Arc::default(),
             unit_lifts: Arc::default(),
+            moments: Arc::default(),
             visual_lifts: parse_visual_lifts().into(),
             latches: Arc::new(latch::LatchTable::parse()),
             playout,
@@ -557,6 +563,7 @@ impl World {
         self.records.clear();
         self.visible_since.clear();
         self.recent_casts = Arc::default();
+        self.moments = Arc::default();
         self.unit_lifts = Arc::default();
         Ok(())
     }
@@ -745,6 +752,8 @@ impl World {
                 self.rate,
             );
         }
+        let before = self.records.back().map(|record| &*record.view);
+        Arc::make_mut(&mut self.moments).record(before, &view, events, now_us, self.rate);
         if self.unit_lifts.is_changed_by(&view, &self.visual_lifts) {
             let prev_view = self.records.back().map(|r| &*r.view);
             let step_ticks = prev_view
@@ -833,6 +842,7 @@ impl World {
             sights: Arc::clone(&self.sights),
             recent_casts: Arc::clone(&self.recent_casts),
             unit_lifts: Arc::clone(&self.unit_lifts),
+            moments: Arc::clone(&self.moments),
             playout,
             sequence,
             view,
@@ -904,6 +914,7 @@ impl World {
             sights: &earlier.sights,
             recent_casts: &earlier.recent_casts,
             unit_lifts: &earlier.unit_lifts,
+            moments: &earlier.moments,
             visual_lifts: &self.visual_lifts,
             latches: &self.latches,
             rate: self.rate,
@@ -946,6 +957,7 @@ pub struct WorldFrame<'a> {
     sights: &'a Sights,
     recent_casts: &'a RecentCasts,
     unit_lifts: &'a UnitLifts,
+    moments: &'a Moments,
     visual_lifts: &'a [(EffectId, i32, LiftProfile)],
     latches: &'a latch::LatchTable,
     rate: TickRate,
@@ -1156,6 +1168,11 @@ impl<'a> WorldFrame<'a> {
     #[must_use]
     pub fn recent_cast(&self, id: EntityId) -> Option<RecentCast> {
         self.recent_casts.active.get(&id).copied()
+    }
+
+    /// What has just happened to `id` and when in the time of the game, the oldest first.
+    pub fn moments(&self, id: EntityId) -> impl Iterator<Item = (Moment, i64)> + 'a {
+        self.moments.of(id)
     }
 
     pub fn unit(&self, id: EntityId) -> Option<UnitSample<'a>> {

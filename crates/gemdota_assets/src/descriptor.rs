@@ -1,9 +1,10 @@
 //! Split Pack v13 descriptors (`BootDescriptor` in `boot` bucket, `MatchDescriptor` in
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
-    Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, HeroArt, IconArt, ItemFaceArt, Link,
-    MapFrame, MinimapArt, ParticleSet, Result, Scale, ShopCatalog, SoundBank, SourceMap,
-    SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
+    Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, GestureBinding, HeroArt, IconArt,
+    ItemFaceArt, Link, MapFrame, MinimapArt, ParticleSet, Result, Scale, ShopCatalog, SoundBank,
+    SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture,
+    Tier, World,
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
@@ -984,6 +985,8 @@ pub struct MatchDescriptor {
     pub selection_particles: Vec<NamedParticle>,
     /// In the order of what gives them, and of the levels of each.
     pub forms: Vec<FormBinding>,
+    /// In the order of what starts them, and of the moments of each.
+    pub gestures: Vec<GestureBinding>,
     pub pings: Vec<PingLook>,
     pub hero_demo: Option<HeroDemoAddon>,
 }
@@ -999,6 +1002,7 @@ wire!(MatchDescriptor {
     unit_combat_meta,
     selection_particles,
     forms,
+    gestures,
     pings,
     hero_demo,
 });
@@ -1047,6 +1051,7 @@ impl MatchDescriptor {
             self.unit_combat_meta.len(),
             self.selection_particles.len(),
             self.forms.len(),
+            self.gestures.len(),
             self.pings.len(),
         ];
         if counts.into_iter().any(|n| n > MAX_TABLE) {

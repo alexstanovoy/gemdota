@@ -448,6 +448,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         unit_combat_meta: cooked_effects.unit_combat_meta,
         selection_particles: cooked_effects.selection_particles,
         forms: cooked_units.form_bindings,
+        gestures: crate::gestures::bindings()?,
         pings: cooked_effects.pings,
         hero_demo,
     };

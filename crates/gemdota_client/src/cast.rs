@@ -54,6 +54,10 @@ use std::{
     sync::Arc,
 };
 
+mod gestures;
+mod stage;
+use gestures::{Gestures, Gesturing, Given, ModelGestures, Seen};
+
 /// Fixed per-model GPU instance pool capacity for heroes (including illusions/clones).
 pub const HERO_MODEL_POOL_CAPACITY: usize = 8;
 
@@ -84,10 +88,15 @@ const GESTURE_SLOT_DEFAULT: u8 = 0;
 const GESTURE_SLOT_ABSOLUTE: u8 = 1;
 const GESTURE_SLOT_ATTACK: u8 = 2;
 const CONSTANT_OVERLAY_SLOT: u8 = 3;
+/// The next of them is that of the gestures that the code of the game starts.
+const CODE_GESTURE_SLOT: u8 = 4;
 /// How long before the match clock's zero constant layers began, in microseconds: longer than any
 /// time before the horn, so that a layer is as far along whenever its unit comes into view.
 const CONSTANT_LAYER_LEAD: i64 = 3_600_000_000;
 const _: () = assert!(CONSTANT_OVERLAY_SLOT > GESTURE_SLOT_ATTACK);
+/// The longest windup, in microseconds, that is over before it can be seen.
+const INSTANT_CAST_MICROS: u32 = 50_000;
+const _: () = assert!(CODE_GESTURE_SLOT > CONSTANT_OVERLAY_SLOT);
 
 /// Q16.16 3×4 affine bind-pose compensation matrix `M_parent_bind[p] * M_wearable_inv_bind[a]`.
 pub type BoneBindDelta = [[i32; 4]; 3];
@@ -119,6 +128,24 @@ pub struct PortraitSpec {
     pub ambient_color: [f32; 3],
     pub ambient_scale: f32,
     pub background_tint: Option<[f32; 3]>,
+}
+
+impl PortraitSpec {
+    fn of(portrait: &gemdota_assets::appearance::Portrait) -> Self {
+        let background = portrait.background.as_ref();
+        Self {
+            position: portrait.position,
+            angles: portrait.angles,
+            fov: portrait.fov,
+            far: portrait.far,
+            light_angles: portrait.light.angles,
+            light_color: portrait.light.color,
+            light_scale: portrait.light.scale,
+            ambient_color: portrait.light.ambient,
+            ambient_scale: portrait.light.ambient_scale,
+            background_tint: background.map(|background| background.tints[0]),
+        }
+    }
 }
 
 /// Resolved live actor instance targeted by the Match HUD 3D `<DOTAPortrait>` / `<DOTAScenePanel>`.
@@ -227,6 +254,8 @@ pub struct ActorRig {
     pub bone_count: usize,
     pub activities: StandardActivities,
     pub cast_bindings: CastBindings<'static>,
+    /// What the code of the game has it do besides.
+    pub gestures: ModelGestures,
     /// Override/leap activities keyed by ability for voluntary airborne leaps (e.g. Aghanim
     /// `ACT_DOTA_OVERRIDE_ABILITY_2` when the model also has a grounded `ACT_DOTA_CAST_ABILITY_2`).
     pub leap_activities: BTreeMap<AbilityId, ActivityId>,
@@ -488,6 +517,7 @@ pub struct ActorAnim {
     attack_attachment: &'static str,
     /// The animation of that swing as it is seen, once it has let go.
     throw: Option<Timing>,
+    gesturing: Gesturing,
 }
 
 /// Reference to one live animated actor and its staged wearable merge links for GPU submission.
@@ -529,6 +559,7 @@ impl ActorAnim {
             cues: Vec::new(),
             attack_attachment: ATTACK_ATTACHMENT,
             throw: None,
+            gesturing: Gesturing::default(),
         }
     }
 
@@ -544,6 +575,7 @@ impl ActorAnim {
         self.base_mode = BaseMode::None;
         self.base_rate_bp = dotaoss_proto::ActivityView::NOMINAL_RATE_BP;
         self.action = None;
+        self.gesturing = Gesturing::default();
         self.constant_started = false;
         self.last_time = GameTime(i64::MIN);
     }
@@ -1421,13 +1453,13 @@ impl ActorAnim {
 
     fn drive(
         &mut self,
-        (rig, meta): (&ActorRig, Option<&UnitCombatMeta>),
-        unit: &UnitSample<'_>,
-        frame: &WorldFrame<'_>,
-        recent_cast: Option<RecentCast>,
+        scene: &Scene<'_>,
         pose_errors: &mut u64,
         reached: &mut dyn FnMut(ReachedMarker<'_>),
     ) {
+        let Scene {
+            rig, unit, frame, ..
+        } = *scene;
         let obs = unit.observation();
         let at = frame.game_time();
         self.instance_key = unit.key();
@@ -1435,249 +1467,236 @@ impl ActorAnim {
         self.last_time = at;
         self.ensure_constant_layer(obs.id, rig, at);
 
-        let mut mod_buf = rig.activities.collect_modifiers(obs.activity.modifiers);
+        let mut mods = rig.activities.collect_modifiers(obs.activity.modifiers);
         let latched = unit.latched_run();
         let posture = match latched {
             Some(run) => rig.graph.modifier(run.modifier),
             None => posture(|name| rig.graph.modifier(name), obs),
         };
-        mod_buf.extend(posture);
-        let mods = mod_buf.as_slice();
-        let rate_bp = latched.map_or(obs.activity.rate_bp, |run| run.rate_bp);
-        let rate_bp = rate_bp.max(1);
-        let rate = rate_from_bp(rate_bp);
-
+        mods.extend(posture);
         if obs.hp <= 0 {
+            self.gesturing = Gesturing::default();
             self.force_base(
                 obs.id,
                 (BaseMode::Dead, rig.activities.die, Phase::Death),
-                mods,
+                &mods,
                 at,
                 pose_errors,
             );
             return;
         }
-        let mut voluntary_leap = false;
-        if let Some(forced) = obs.forced {
-            if let Some(ability) = voluntary_leap_ability(obs, forced) {
-                voluntary_leap = true;
-                if let Some(act) = resolve_leap_activity(rig, ability) {
-                    self.force_base(
-                        obs.id,
-                        (BaseMode::Leap(ability), Some(act), Phase::Cast),
-                        mods,
-                        at,
-                        pose_errors,
-                    );
-                    return;
-                }
-            } else if rig.activities.flail.is_some() {
-                self.force_base(
-                    obs.id,
-                    (BaseMode::Flail, rig.activities.flail, Phase::Rest),
-                    mods,
-                    at,
-                    pose_errors,
-                );
-                return;
-            }
-        }
-        if !voluntary_leap && let Some(leap_ability) = leap_effect_ability(obs) {
-            voluntary_leap = true;
-            if let Some(act) = resolve_leap_activity(rig, leap_ability) {
-                self.force_base(
-                    obs.id,
-                    (BaseMode::Leap(leap_ability), Some(act), Phase::Cast),
-                    mods,
-                    at,
-                    pose_errors,
-                );
-                return;
-            }
-        }
-        if is_perched_effect(obs)
-            && let Some(perch) = rig.activities.perch.or(rig.activities.idle)
-        {
-            self.force_base(
-                obs.id,
-                (BaseMode::Perch, Some(perch), Phase::Rest),
-                mods,
-                at,
-                pose_errors,
-            );
-            return;
-        }
-        if !voluntary_leap
-            && (obs.statuses.bits & StatusFlags::STUNNED) != 0
-            && rig.activities.disabled.is_some()
-        {
-            self.force_base(
-                obs.id,
-                (BaseMode::Disabled, rig.activities.disabled, Phase::Rest),
-                mods,
-                at,
-                pose_errors,
-            );
-            return;
-        }
-
-        if let Some(meta) = meta
-            && self.rest_as_objective(rig, &meta.objective_poses, unit, frame, pose_errors)
-        {
-            return;
-        }
-
-        let windups = meta.map_or(&[][..], |meta| &meta.windup_particles);
-        let tick = frame.game_tick();
-        let tick_rate = frame.rate();
-        let beats_per_second = Beat::PER_TICK * u64::from(tick_rate.per_second());
-        let map_id = frame.map_id();
-        let now_tick = dotaoss_proto::Tick::new(frame.header().tick);
-        let act_view = obs.action;
-        let elapsed_beats = act_view.map_or(0, |a| {
-            u32::try_from(a.phase_zero.until(now_tick)).unwrap_or(u32::MAX)
-        });
-
-        let [from, to] = unit.bracket();
-        let is_moving = latched.is_some() || from.xy != to.xy;
-        let action_owns_base = match act_view.map(|a| a.phase) {
-            Some(ActionPhase::CastPoint | ActionPhase::CastBackswing) => self.drive_cast_phase(
-                rig,
-                obs,
-                mods,
-                ActionStep {
-                    at,
-                    rate,
-                    elapsed_beats,
-                    beats_per_second,
-                    tick,
-                    tick_rate,
-                    map_id,
-                    recovery: act_view.is_some_and(|a| a.phase == ActionPhase::CastBackswing),
-                },
-                recent_cast,
-                pose_errors,
-            ),
-            Some(ActionPhase::Channel) => self.drive_channel_phase(
-                rig,
-                obs,
-                mods,
-                ActionStep {
-                    at,
-                    rate,
-                    elapsed_beats,
-                    beats_per_second,
-                    tick,
-                    tick_rate,
-                    map_id,
-                    recovery: false,
-                },
-                pose_errors,
-            ),
-            Some(ActionPhase::AttackWindup | ActionPhase::AttackBackswing) => self
-                .drive_attack_phase(
-                    rig,
-                    windups,
-                    obs,
-                    mods,
-                    ActionStep {
-                        at,
-                        rate,
-                        elapsed_beats,
-                        beats_per_second,
-                        tick,
-                        tick_rate,
-                        map_id,
-                        recovery: act_view.is_some_and(|a| a.phase == ActionPhase::AttackBackswing),
-                    },
-                    pose_errors,
-                ),
-            None => {
-                let timing = Timing {
-                    at,
-                    age: Age::ZERO,
-                    rate,
-                };
-                if self.go_on_gesturing(rig, (obs.id, frame.tethers()), mods, timing) {
-                    false
-                } else if let Some(rc) = recent_cast
-                    && !is_moving
-                    && obs.pos == rc.cast_pos
-                    && let key = draw_key(obs.id, 10, rc.start_tick as u64)
-                    && fast_cast_active(rig, self.animator.drivers(), rc, mods, key, at, rate)
-                {
-                    if let Some((
-                        ActionKind::Cast {
-                            ability: prev,
-                            began,
-                            ..
-                        },
-                        active,
-                    )) = self.action
-                        && prev == rc.ability
-                        && began == rc.start_tick
-                    {
-                        active.handle.slot() == Slot::Base
-                    } else {
-                        self.stop_active_action(at, pose_errors);
-                        let elapsed_us =
-                            u64::try_from(at.0.saturating_sub(rc.start_us)).unwrap_or(0);
-                        let cast_timing = Timing {
-                            at,
-                            age: Age::from_micros(elapsed_us).unwrap_or(Age::ZERO),
-                            rate,
-                        };
-                        if let Ok(active) = rig.cast_bindings.start(
-                            &mut self.animator,
-                            CastFact {
-                                ability: Some(ability_key(rc.ability)),
-                                stage: CastStage::Windup(rc.level),
-                                modifiers: mods,
-                                key,
-                                time: ActionTime::Elapsed(cast_timing),
-                            },
-                        ) {
-                            self.bump_program();
-                            let owns_base = active.handle.slot() == Slot::Base;
-                            if owns_base {
-                                self.base_mode = BaseMode::None;
-                            }
-                            self.action = Some((
-                                ActionKind::Cast {
-                                    ability: rc.ability,
-                                    began: rc.start_tick,
-                                    recovery: true,
-                                },
-                                active,
-                            ));
-                            owns_base
-                        } else {
-                            false
-                        }
-                    }
-                } else {
-                    self.stop_active_action(at, pose_errors);
-                    false
-                }
-            }
-        };
-
-        if !action_owns_base {
+        if !self.hold_pose(scene, &mods, pose_errors) {
+            let rate_bp = latched.map_or(obs.activity.rate_bp, |run| run.rate_bp);
             let gait = Gait {
                 entity: obs.id,
                 kind: obs.kind,
                 manner: Manner::of(obs.activity.modifiers, posture),
-                moving: is_moving,
-                rate_bp,
+                moving: scene.is_moving(),
+                rate_bp: rate_bp.max(1),
             };
-            let timing = Timing {
-                at,
-                age: Age::ZERO,
-                rate,
+            self.act_or_go(scene, gait, &mods, pose_errors);
+        }
+        if let Some(slot) = Slot::overlay(CODE_GESTURE_SLOT) {
+            let body = (&mut self.animator, slot);
+            let seen = Seen {
+                unit,
+                frame,
+                given: scene.given,
             };
-            self.drive_locomotion(rig, gait, mods, timing, pose_errors);
+            if self.gesturing.drive(body, &rig.gestures, &seen, &mods) {
+                self.bump_program();
+            }
         }
     }
+
+    /// Hold the pose of what is done to a unit or of what it is, if there is one.
+    fn hold_pose(&mut self, scene: &Scene<'_>, mods: &[ModifierId], pose_errors: &mut u64) -> bool {
+        let Scene {
+            rig,
+            meta,
+            unit,
+            frame,
+            ..
+        } = *scene;
+        let obs = unit.observation();
+        if let Some(held) = held_pose(rig, obs) {
+            self.force_base(obs.id, held, mods, frame.game_time(), pose_errors);
+            return true;
+        }
+        meta.is_some_and(|meta| {
+            self.rest_as_objective(rig, &meta.objective_poses, unit, frame, pose_errors)
+        })
+    }
+
+    /// Go on with what a unit is doing, and with how it goes about where that leaves its body free.
+    fn act_or_go(
+        &mut self,
+        scene: &Scene<'_>,
+        gait: Gait,
+        mods: &[ModifierId],
+        pose_errors: &mut u64,
+    ) {
+        let Scene {
+            rig,
+            meta,
+            unit,
+            frame,
+            recent_cast,
+            ..
+        } = *scene;
+        let obs = unit.observation();
+        let step = ActionStep::of(obs, frame, rate_from_bp(gait.rate_bp));
+        let has_body = match obs.action.map(|action| action.phase) {
+            Some(ActionPhase::CastPoint | ActionPhase::CastBackswing) => {
+                self.drive_cast_phase(rig, obs, mods, step, recent_cast, pose_errors)
+            }
+            Some(ActionPhase::Channel) => {
+                self.drive_channel_phase(rig, obs, mods, step, pose_errors)
+            }
+            Some(ActionPhase::AttackWindup | ActionPhase::AttackBackswing) => {
+                let windups = meta.map_or(&[][..], |meta| &meta.windup_particles);
+                self.drive_attack_phase(rig, windups, obs, mods, step, pose_errors)
+            }
+            None => self.finish_cast(scene, gait.moving, mods, step, pose_errors),
+        };
+        if !has_body {
+            self.drive_locomotion(rig, gait, mods, step.timing(), pose_errors);
+        }
+    }
+
+    /// Go on with the cast that a unit is just done with, if anything of that still shows. Whether
+    /// it has the whole body.
+    fn finish_cast(
+        &mut self,
+        scene: &Scene<'_>,
+        is_moving: bool,
+        mods: &[ModifierId],
+        step: ActionStep,
+        pose_errors: &mut u64,
+    ) -> bool {
+        let Scene {
+            rig,
+            unit,
+            frame,
+            recent_cast,
+            ..
+        } = *scene;
+        let obs = unit.observation();
+        let ActionStep { at, rate, .. } = step;
+        if self.go_on_gesturing(rig, (obs.id, frame.tethers()), mods, step.timing()) {
+            return false;
+        }
+        let recent = recent_cast.filter(|recent| !is_moving && obs.pos == recent.cast_pos);
+        let recent = recent.filter(|&recent| {
+            let key = draw_key(obs.id, 10, recent.start_tick as u64);
+            fast_cast_active(rig, self.animator.drivers(), recent, mods, key, at, rate)
+        });
+        let Some(recent) = recent else {
+            self.stop_active_action(at, pose_errors);
+            return false;
+        };
+        if let Some((ActionKind::Cast { ability, began, .. }, active)) = self.action
+            && ability == recent.ability
+            && began == recent.start_tick
+        {
+            return active.handle.slot() == Slot::Base;
+        }
+        self.stop_active_action(at, pose_errors);
+        self.show_fast_cast(rig, obs.id, recent, mods, step)
+    }
+
+    /// Show a cast that was over before anyone could see it. Whether it has the whole body.
+    fn show_fast_cast(
+        &mut self,
+        rig: &ActorRig,
+        entity: EntityId,
+        recent: RecentCast,
+        mods: &[ModifierId],
+        step: ActionStep,
+    ) -> bool {
+        let ActionStep { at, rate, .. } = step;
+        let elapsed = u64::try_from(at.0.saturating_sub(recent.start_us)).unwrap_or(0);
+        let fact = CastFact {
+            ability: Some(ability_key(recent.ability)),
+            stage: CastStage::Windup(recent.level),
+            modifiers: mods,
+            key: draw_key(entity, 10, recent.start_tick as u64),
+            time: ActionTime::Elapsed(Timing {
+                at,
+                age: Age::from_micros(elapsed).unwrap_or(Age::ZERO),
+                rate,
+            }),
+        };
+        let Ok(active) = rig.cast_bindings.start(&mut self.animator, fact) else {
+            return false;
+        };
+        self.bump_program();
+        let has_body = active.handle.slot() == Slot::Base;
+        if has_body {
+            self.base_mode = BaseMode::None;
+        }
+        let kind = ActionKind::Cast {
+            ability: recent.ability,
+            began: recent.start_tick,
+            recovery: true,
+        };
+        self.action = Some((kind, active));
+        has_body
+    }
+}
+
+/// What the body of a unit follows from on one frame.
+#[derive(Clone, Copy)]
+struct Scene<'a> {
+    rig: &'a ActorRig,
+    meta: Option<&'a UnitCombatMeta>,
+    unit: &'a UnitSample<'a>,
+    frame: &'a WorldFrame<'a>,
+    recent_cast: Option<RecentCast>,
+    given: &'a Given,
+}
+
+impl Scene<'_> {
+    fn is_moving(&self) -> bool {
+        let [from, to] = self.unit.bracket();
+        self.unit.latched_run().is_some() || from.xy != to.xy
+    }
+}
+
+/// The pose that what is done to a unit has it in, whatever it does itself.
+fn held_pose(rig: &ActorRig, obs: &UnitView) -> Option<(BaseMode, Option<ActivityId>, Phase)> {
+    let leap = |ability| {
+        let activity = resolve_leap_activity(rig, ability)?;
+        Some((BaseMode::Leap(ability), Some(activity), Phase::Cast))
+    };
+    let mut leaping = None;
+    if let Some(forced) = obs.forced {
+        leaping = voluntary_leap_ability(obs, forced);
+        let flail = (BaseMode::Flail, rig.activities.flail, Phase::Rest);
+        match leaping {
+            Some(ability) => {
+                if let Some(pose) = leap(ability) {
+                    return Some(pose);
+                }
+            }
+            None if rig.activities.flail.is_some() => return Some(flail),
+            None => {}
+        }
+    }
+    if leaping.is_none() {
+        leaping = leap_effect_ability(obs);
+        if let Some(pose) = leaping.and_then(leap) {
+            return Some(pose);
+        }
+    }
+    if is_perched_effect(obs)
+        && let Some(perch) = rig.activities.perch.or(rig.activities.idle)
+    {
+        return Some((BaseMode::Perch, Some(perch), Phase::Rest));
+    }
+    let is_stunned = leaping.is_none() && obs.statuses.bits & StatusFlags::STUNNED != 0;
+    let disabled = rig.activities.disabled.filter(|_| is_stunned)?;
+    Some((BaseMode::Disabled, Some(disabled), Phase::Rest))
 }
 
 #[derive(Clone, Copy)]
@@ -1694,6 +1713,37 @@ struct ActionStep {
 }
 
 impl ActionStep {
+    /// Of what `unit` does on `frame`, at the pace of `rate`.
+    fn of(unit: &UnitView, frame: &WorldFrame<'_>, rate: Rate) -> Self {
+        let now = dotaoss_proto::Tick::new(frame.header().tick);
+        let elapsed = unit.action.map_or(0, |action| {
+            u32::try_from(action.phase_zero.until(now)).unwrap_or(u32::MAX)
+        });
+        let phase = unit.action.map(|action| action.phase);
+        Self {
+            at: frame.game_time(),
+            rate,
+            elapsed_beats: elapsed,
+            beats_per_second: Beat::PER_TICK * u64::from(frame.rate().per_second()),
+            tick: frame.game_tick(),
+            tick_rate: frame.rate(),
+            map_id: frame.map_id(),
+            recovery: matches!(
+                phase,
+                Some(ActionPhase::CastBackswing | ActionPhase::AttackBackswing)
+            ),
+        }
+    }
+
+    /// Of what begins now.
+    fn timing(self) -> Timing {
+        Timing {
+            at: self.at,
+            age: Age::ZERO,
+            rate: self.rate,
+        }
+    }
+
     fn tick_micros(self) -> i64 {
         1_000_000 / i64::from(self.tick_rate.per_second())
     }
@@ -2069,103 +2119,6 @@ struct CorpseState {
     anim: Option<ActorAnim>,
 }
 
-struct StagedActorDraw<'a> {
-    rig: &'a ActorRig,
-    anim: &'a mut ActorAnim,
-    key: InstanceKey,
-    bracket: [BracketTransform; 2],
-    instance: Instance,
-    at: GameTime,
-}
-
-fn push_staged_actor_draws(
-    actors: &mut Vec<ActorDraw>,
-    per_model_counts: &mut BTreeMap<(Link<Model>, u16), usize>,
-    actors_capped: &mut u64,
-    staged: StagedActorDraw<'_>,
-) -> bool {
-    let StagedActorDraw {
-        rig,
-        anim,
-        key,
-        bracket,
-        instance,
-        at,
-    } = staged;
-    let pool_cap = if rig.is_hero {
-        HERO_MODEL_POOL_CAPACITY
-    } else {
-        UNIT_MODEL_POOL_CAPACITY
-    };
-    let base_count = per_model_counts.entry((rig.model, rig.skin)).or_insert(0);
-    if *base_count >= pool_cap {
-        *actors_capped = actors_capped.saturating_add(1);
-        return false;
-    }
-    *base_count += 1;
-
-    anim.staged_wearables.clear();
-    let base_bones = u16::try_from(rig.bone_count).unwrap_or(u16::MAX);
-    let base_digest = animator_digest(rig.model, base_bones, &anim.animator, at);
-    actors.push(ActorDraw {
-        draw_key: DrawKey {
-            pass: DrawPass::Opaque,
-            variant: rig.skin,
-            material_key: ResidencyKey::ZERO,
-            mesh_key: ResidencyKey::from_link(rig.model),
-            instance_key: key,
-            part: 0,
-        },
-        model: rig.model,
-        skin: rig.skin,
-        is_hero: rig.is_hero,
-        offscreen: false,
-        bracket,
-        instance,
-        bone_count: base_bones,
-        anim_digest: base_digest,
-        face: Vec::new(),
-    });
-    let is_empty_handed = anim.has_thrown();
-    for (idx, wearable) in rig.wearables.iter().enumerate() {
-        if is_empty_handed && wearable.is_weapon {
-            continue;
-        }
-        let w_count = per_model_counts
-            .entry((wearable.model, wearable.skin))
-            .or_insert(0);
-        if *w_count >= pool_cap {
-            *actors_capped = actors_capped.saturating_add(1);
-            continue;
-        }
-        *w_count += 1;
-        let part = (idx + 1) as u32;
-        anim.staged_wearables.push((part, idx));
-        let w_bones = u16::try_from(wearable.bone_merge.len()).unwrap_or(u16::MAX);
-        let w_digest = wearable_anim_digest(base_digest, wearable.model, wearable.merge_digest);
-        actors.push(ActorDraw {
-            draw_key: DrawKey {
-                pass: DrawPass::Opaque,
-                variant: wearable.skin,
-                material_key: ResidencyKey::ZERO,
-                mesh_key: ResidencyKey::from_link(wearable.model),
-                instance_key: key,
-                part,
-            },
-            model: wearable.model,
-            skin: wearable.skin,
-            is_hero: rig.is_hero,
-            offscreen: false,
-            bracket,
-            instance,
-            bone_count: w_bones,
-            anim_digest: w_digest,
-            face: Vec::new(),
-        });
-    }
-    true
-}
-
 struct PropAnim {
     prop_key: String,
     instance_key: InstanceKey,
@@ -2224,6 +2177,7 @@ pub struct Cast {
     rigs: BTreeMap<Look, ActorRig>,
     prop_rigs: BTreeMap<String, ActorRig>,
     forms: Forms,
+    gestures: Gestures,
     anims: BTreeMap<EntityId, ActorAnim>,
     prop_anims: BTreeMap<InstanceKey, PropAnim>,
     unit_meta: BTreeMap<EntityId, CorpseUnitMeta>,
@@ -2487,10 +2441,13 @@ impl Cast {
         self.ordered_rigs().count()
     }
 
-    /// Learn what modifiers turn units into.
-    pub(crate) fn learn_forms(&mut self, desc: &MatchDescriptor) {
+    /// Learn what modifiers turn units into, and what the code of the game has them do.
+    pub(crate) fn learn_bodies(&mut self, desc: &MatchDescriptor) {
         if self.forms.is_empty() {
             self.forms = Forms::read(desc);
+        }
+        if self.gestures.is_empty() {
+            self.gestures = Gestures::read(&desc.gestures);
         }
     }
 
@@ -2578,7 +2535,16 @@ impl Cast {
         Some(&rig.graph.sequence(playing)?.name)
     }
 
-    /// How fast that sequence goes.
+    /// The sequence of the gesture that the code of the game has the body of a unit make on top.
+    #[must_use]
+    pub fn gesture(&self, unit: EntityId) -> Option<&str> {
+        let anim = self.anims.get(&unit)?;
+        let playing = anim.gesturing.sequence(&anim.animator)?;
+        let rig = self.rigs.get(&anim.look)?;
+        Some(&rig.graph.sequence(playing)?.name)
+    }
+
+    /// How fast the sequence below the gestures goes.
     #[must_use]
     pub fn sequence_rate(&self, unit: EntityId) -> Option<Rate> {
         let anim = self.anims.get(&unit)?;
@@ -2895,6 +2861,7 @@ impl Cast {
                 assets,
                 template: look.template,
                 art,
+                gestures: &self.gestures,
             },
         ) else {
             return false;
@@ -3122,389 +3089,6 @@ impl Cast {
             all_done = forms < left;
         }
         (added, all_done)
-    }
-
-    /// Update persistent `Animator`s for every visible rigged unit and retained dying corpse,
-    /// emitting canonical `ActorDraw`s sorted strictly by `DrawKey` and deterministically capping
-    /// instances per `(model, skin)` to its pool capacity.
-    /// Every authored marker passed on the way is `reached` once.
-    pub fn stage_actors(
-        &mut self,
-        frame: &WorldFrame<'_>,
-        terrain: &TerrainGrid,
-        combat_meta: &BTreeMap<String, UnitCombatMeta>,
-        reached: &mut dyn FnMut(ReachedMarker<'_>),
-    ) -> Vec<ActorDraw> {
-        let mut active_entities = BTreeSet::new();
-        let mut actors = Vec::new();
-        let mut per_model_counts: BTreeMap<(Link<Model>, u16), usize> = BTreeMap::new();
-        let mut units: Vec<_> = frame.units().collect();
-        units.sort_by_key(UnitSample::key);
-        let at = frame.game_time();
-        let epoch = frame.header().epoch;
-
-        for unit in units {
-            let obs = unit.observation();
-            // Clear any corpse entry immediately if its EntityId reappeared alive
-            // (respawn, Aegis, Reincarnation, or Demo Hero reset).
-            if self
-                .corpses
-                .get(&obs.id)
-                .is_some_and(|c| c.death_time <= at)
-            {
-                self.corpses.remove(&obs.id);
-            }
-            let Some(look) = self.look_of(obs, frame) else {
-                continue;
-            };
-            let Some(rig) = self.rigs.get(&look) else {
-                continue;
-            };
-            active_entities.insert(obs.id);
-            let key = unit.key();
-            let anim = self
-                .anims
-                .entry(obs.id)
-                .or_insert_with(|| ActorAnim::new(look, key, rig));
-            if anim.look != look {
-                *anim = ActorAnim::new(look, key, rig);
-            }
-            let meta = combat_meta_of(look.template, combat_meta);
-            let recent_cast = frame.recent_cast(obs.id);
-            anim.drive(
-                (rig, meta),
-                &unit,
-                frame,
-                recent_cast,
-                &mut self.pose_errors,
-                reached,
-            );
-            if !has_body(obs) {
-                continue;
-            }
-
-            let [from_z, to_z] = unit.elevation_bracket(terrain);
-            let lift_q16 = rig.lift_q16();
-            let mut from = DrawTransform::IDENTITY;
-            from.origin[2] = from_z.raw.saturating_add(lift_q16);
-            from.scale = rig.scale;
-            let mut to = DrawTransform::IDENTITY;
-            to.origin[2] = to_z.raw.saturating_add(lift_q16);
-            to.scale = rig.scale;
-            let [red, green, blue] = unit.placed().map_or([1.0; 3], |placed| {
-                placed
-                    .colour
-                    .map(|part| srgb_to_linear(f32::from(part) / 255.0))
-            });
-            let instance = Instance {
-                from,
-                to,
-                radius: 256,
-                tint: [red, green, blue, 1.0],
-                cut: None,
-            };
-            let _ = push_staged_actor_draws(
-                &mut actors,
-                &mut per_model_counts,
-                &mut self.actors_capped,
-                StagedActorDraw {
-                    rig,
-                    anim,
-                    key,
-                    bracket: unit.bracket(),
-                    instance,
-                    at,
-                },
-            );
-        }
-
-        // Prune corpses from a previous epoch (e.g. replay seek / reset) and drive active corpses
-        // deterministically via `ACT_DOTA_DIE` -> `dota_unit_sink_delay` hold -> `dota_unit_sink_speed`
-        // opaque terrain sink until the scaled mesh height is submerged beneath ground.
-        use gemdota_assets::constants::{UNIT_SINK_DELAY_SECS, UNIT_SINK_SPEED};
-        let sink_delay_us = libm::roundf(UNIT_SINK_DELAY_SECS * 1_000_000.0) as i64;
-        self.corpses.retain(|_, corpse| corpse.epoch == epoch);
-        let mut retired_corpses = Vec::new();
-        let rigs = &self.rigs;
-        let is_night = frame.night();
-        let pose_errors = &mut self.pose_errors;
-        let actors_capped = &mut self.actors_capped;
-        for (&entity_id, corpse) in &mut self.corpses {
-            if active_entities.contains(&entity_id) {
-                continue;
-            }
-            if at < corpse.death_time {
-                corpse.anim = None;
-                continue;
-            }
-            let plain = Look::plain(corpse.template);
-            let by_night = *corpse.died_by_night.get_or_insert(is_night);
-            let form = corpse.forms[usize::from(by_night)];
-            let formed = Look { form, ..plain };
-            let look = if rigs.contains_key(&formed) {
-                formed
-            } else {
-                plain
-            };
-            let Some(rig) = rigs.get(&look) else {
-                continue;
-            };
-            if corpse.anim.as_ref().is_some_and(|anim| anim.look != look) {
-                corpse.anim = None;
-            }
-            let Some(die_act) = rig.activities.die else {
-                retired_corpses.push(entity_id);
-                continue;
-            };
-            if corpse.anim.is_none() {
-                let mut anim = ActorAnim::new(look, corpse.instance_key, rig);
-                let mods = rig.activities.collect_modifiers(corpse.modifiers);
-                anim.force_base(
-                    entity_id,
-                    (BaseMode::Dead, Some(die_act), Phase::Death),
-                    &mods,
-                    corpse.death_time,
-                    pose_errors,
-                );
-                if anim.base_mode != BaseMode::Dead {
-                    retired_corpses.push(entity_id);
-                    continue;
-                }
-                let clip_us = anim
-                    .animator
-                    .current(Slot::Base)
-                    .and_then(|seg| rig.graph.duration(seg.sequence, anim.animator.drivers()))
-                    .map_or(0, |span| i64::from(span.0));
-                corpse.clip_duration_us = clip_us;
-                corpse.anim = Some(anim);
-            }
-            let elapsed_us = at.0.saturating_sub(corpse.death_time.0);
-            let hold_end_us = corpse.clip_duration_us.saturating_add(sink_delay_us);
-            let sink_depth_units = rig.bounds_height.max(1.0);
-            let sink_duration_us =
-                libm::roundf((sink_depth_units / UNIT_SINK_SPEED) * 1_000_000.0) as i64;
-            let total_us = hold_end_us.saturating_add(sink_duration_us);
-            if elapsed_us >= total_us {
-                retired_corpses.push(entity_id);
-                continue;
-            }
-            let Some(anim) = corpse.anim.as_mut() else {
-                continue;
-            };
-            anim.drain_markers(entity_id, at, rig, reached);
-            anim.last_time = at;
-
-            let sink_units = if elapsed_us > hold_end_us {
-                (((elapsed_us - hold_end_us) as f32 * 1e-6) * UNIT_SINK_SPEED).min(sink_depth_units)
-            } else {
-                0.0
-            };
-            let sink_q16 = libm::roundf(sink_units * 65536.0) as i32;
-            let z: Fixed = terrain.height_at(corpse.pos);
-            let mut transform = DrawTransform::IDENTITY;
-            transform.origin[2] = z
-                .raw
-                .saturating_sub(sink_q16)
-                .saturating_add(rig.lift_q16());
-            transform.scale = rig.scale;
-            let instance = Instance {
-                from: transform,
-                to: transform,
-                radius: 256,
-                tint: [1.0; 4],
-                cut: None,
-            };
-            let _ = push_staged_actor_draws(
-                &mut actors,
-                &mut per_model_counts,
-                actors_capped,
-                StagedActorDraw {
-                    rig,
-                    anim,
-                    key: corpse.instance_key,
-                    bracket: corpse.bracket,
-                    instance,
-                    at,
-                },
-            );
-        }
-        for id in retired_corpses {
-            self.corpses.remove(&id);
-        }
-
-        self.anims.retain(|id, _| active_entities.contains(id));
-
-        // Stage 3D world props: visible runes, dropped ground items, and Lotus Pool orbs.
-        let loot_keys: Vec<Option<String>> = frame
-            .loot()
-            .iter()
-            .map(|loot| self.loot_prop_key(loot.item))
-            .collect();
-        let mut active_props: BTreeSet<InstanceKey> = BTreeSet::new();
-        let prop_rigs = &self.prop_rigs;
-        let prop_anims = &mut self.prop_anims;
-        let actors_capped = &mut self.actors_capped;
-        let mut stage_prop = |prop_key: &str,
-                              instance_key: InstanceKey,
-                              pos: Vec2,
-                              z_raw: i32,
-                              facing_brads: u16,
-                              scale_mul: f32| {
-            let Some(rig) = prop_rigs.get(prop_key) else {
-                return;
-            };
-            let base_count = per_model_counts.entry((rig.model, rig.skin)).or_insert(0);
-            if *base_count >= UNIT_MODEL_POOL_CAPACITY {
-                *actors_capped = actors_capped.saturating_add(1);
-                return;
-            }
-            *base_count += 1;
-            active_props.insert(instance_key);
-            let anim = prop_anims
-                .entry(instance_key)
-                .or_insert_with(|| PropAnim::new(prop_key.to_owned(), instance_key, rig));
-            if anim.prop_key != prop_key {
-                *anim = PropAnim::new(prop_key.to_owned(), instance_key, rig);
-            }
-            anim.ensure_idle(rig, at);
-            let bt = BracketTransform {
-                xy: [pos.x.raw, pos.y.raw],
-                facing: facing_brads,
-            };
-            let mut transform = DrawTransform::IDENTITY;
-            transform.origin[2] = z_raw;
-            transform.scale = rig.scale * scale_mul;
-            let base_bones = u16::try_from(rig.bone_count).unwrap_or(u16::MAX);
-            let base_digest = animator_digest(rig.model, base_bones, &anim.animator, at);
-            actors.push(ActorDraw {
-                draw_key: DrawKey {
-                    pass: DrawPass::Opaque,
-                    variant: rig.skin,
-                    material_key: ResidencyKey::ZERO,
-                    mesh_key: ResidencyKey::from_link(rig.model),
-                    instance_key,
-                    part: 0,
-                },
-                model: rig.model,
-                skin: rig.skin,
-                is_hero: false,
-                offscreen: false,
-                bracket: [bt, bt],
-                instance: Instance {
-                    from: transform,
-                    to: transform,
-                    radius: 128,
-                    tint: [1.0; 4],
-                    cut: None,
-                },
-                bone_count: base_bones,
-                anim_digest: base_digest,
-                face: Vec::new(),
-            });
-        };
-
-        for rune in frame.runes() {
-            let key = InstanceKey {
-                slot: rune.id.index(),
-                generation: rune.id.generation(),
-            };
-            let z = terrain.height_at(rune.pos).raw;
-            stage_prop(Self::rune_prop_key(rune.kind), key, rune.pos, z, 0, 1.0);
-        }
-
-        for (loot, prop_key) in frame.loot().iter().zip(&loot_keys) {
-            let Some(prop_key) = prop_key.as_deref() else {
-                continue;
-            };
-            let key = InstanceKey {
-                slot: loot.id.index(),
-                generation: loot.id.generation(),
-            };
-            let z = terrain.height_at(loot.pos).raw;
-            stage_prop(prop_key, key, loot.pos, z, 0, 1.0);
-        }
-
-        let pool_slots: Vec<[f32; 3]> = if !self.lotus_orb_slots.is_empty() {
-            self.lotus_orb_slots.clone()
-        } else {
-            self.prop_rigs
-                .get(WORLD_LOTUS_POOL_APPEARANCE)
-                .map(|rig| rig.lotus_orb_slots.clone())
-                .unwrap_or_default()
-        };
-        let map_draws_lotus_pools = frame.map_id() == dotaoss_core::DOTA_ID;
-        for pool in frame.pools() {
-            let Some(pool_unit) = frame.unit(pool.id) else {
-                continue;
-            };
-            let pool_tf = pool_unit.transform();
-            let pool_pos = Vec2 {
-                x: Fixed { raw: pool_tf.xy[0] },
-                y: Fixed { raw: pool_tf.xy[1] },
-            };
-            let pool_z = pool_unit.elevation(terrain).raw;
-            if !map_draws_lotus_pools && !active_entities.contains(&pool.id) {
-                let pool_key = InstanceKey {
-                    slot: pool.id.index(),
-                    generation: LOTUS_ORB_INSTANCE_TAG
-                        | (pool.id.generation() & LOTUS_ORB_GENERATION_MASK),
-                };
-                stage_prop(
-                    WORLD_LOTUS_POOL_APPEARANCE,
-                    pool_key,
-                    pool_pos,
-                    pool_z,
-                    pool_tf.facing,
-                    1.0,
-                );
-            }
-            if pool_slots.is_empty() {
-                continue;
-            }
-            let pool_yaw = (pool_tf.facing as f32) * (core::f32::consts::TAU / 65536.0);
-            let (sin_y, cos_y) = (libm::sinf(pool_yaw), libm::cosf(pool_yaw));
-            let count = usize::from(pool.lotuses);
-            for idx in 0..count {
-                let slot = pool_slots[idx % pool_slots.len()];
-                let dx = slot[0] * cos_y - slot[1] * sin_y;
-                let dy = slot[0] * sin_y + slot[1] * cos_y;
-                let orb_pos = Vec2 {
-                    x: Fixed {
-                        raw: pool_pos
-                            .x
-                            .raw
-                            .saturating_add(libm::roundf(dx * 65536.0) as i32),
-                    },
-                    y: Fixed {
-                        raw: pool_pos
-                            .y
-                            .raw
-                            .saturating_add(libm::roundf(dy * 65536.0) as i32),
-                    },
-                };
-                let orb_z = pool_z.saturating_add(libm::roundf(slot[2] * 65536.0) as i32);
-                let orb_key = InstanceKey {
-                    slot: pool.id.index(),
-                    generation: LOTUS_ORB_INSTANCE_TAG
-                        | (((idx as u32) + 1) << 24)
-                        | (pool.id.generation() & LOTUS_ORB_GENERATION_MASK),
-                };
-                let facing = ((libm::atan2f(dy, dx).rem_euclid(core::f32::consts::TAU))
-                    * (65536.0 / core::f32::consts::TAU)) as u16;
-                stage_prop(
-                    WORLD_LOTUS_ORB_APPEARANCE,
-                    orb_key,
-                    orb_pos,
-                    orb_z,
-                    facing,
-                    1.0,
-                );
-            }
-        }
-        self.prop_anims.retain(|key, _| active_props.contains(key));
-
-        actors.sort_by_key(|a| a.draw_key);
-        actors
     }
 
     /// Feed posed pick meshes (and bounding-box fallbacks for towers, buildings, wards, and
@@ -3786,6 +3370,7 @@ struct RigBuildContext<'a> {
     assets: &'a Assets,
     template: UnitTemplateId,
     art: Art<'a>,
+    gestures: &'a Gestures,
 }
 
 /// What a rig is to look like, and how large.
@@ -3844,14 +3429,6 @@ fn override_of(graph: &SequenceGraph, cast: &str) -> Option<String> {
     let over = format!("ACT_DOTA_OVERRIDE_ABILITY_{number}");
     let is_lacking = graph.activity(cast).is_none() && graph.activity(&over).is_some();
     is_lacking.then_some(over)
-}
-
-/// What a model plays when something comes back that an override let go of. It is named as the channel
-/// of that ability, which has none.
-fn return_of(graph: &SequenceGraph, over: &str) -> Option<String> {
-    let number = over.strip_prefix("ACT_DOTA_OVERRIDE_ABILITY_")?;
-    let returning = format!("ACT_DOTA_CHANNEL_ABILITY_{number}");
-    graph.activity(&returning).is_some().then_some(returning)
 }
 
 const AIRBORNE_POSES_TABLE: &str = include_str!("../data/airborne_poses.tsv");
@@ -4233,13 +3810,22 @@ pub fn build_cast_bindings(
     anim: &gemdota_assets::AnimBindings,
     unit_template: Option<&str>,
 ) -> CastBindings<'static> {
-    build_cooked_bindings(graph, anim, unit_template).0
+    let none = CodeGestures::default();
+    build_cooked_bindings(graph, anim, unit_template, &none).0
+}
+
+/// The gestures that the code of the game starts, all of them and those of one model.
+#[derive(Default)]
+struct CodeGestures<'a> {
+    all: Option<&'a Gestures>,
+    own: Option<&'a ModelGestures>,
 }
 
 fn build_cooked_bindings(
     graph: &Arc<SequenceGraph>,
     anim: &gemdota_assets::AnimBindings,
     unit_template: Option<&str>,
+    gestures: &CodeGestures<'_>,
 ) -> (
     CastBindings<'static>,
     BTreeMap<AbilityId, ActivityId>,
@@ -4254,7 +3840,7 @@ fn build_cooked_bindings(
     let mut cast_bindings = CastBindings::new_shared(Arc::clone(graph), slots);
     let mut leap_activities = BTreeMap::new();
     for row in &anim.casts {
-        let Some(ab_id) = dotaoss_core::ABILITIES
+        let Some(ability) = dotaoss_core::ABILITIES
             .iter()
             .find(|def| !def.key.is_empty() && def.key.eq_ignore_ascii_case(&row.ability))
             .map(|def| def.id)
@@ -4266,85 +3852,100 @@ fn build_cooked_bindings(
             && let Some(override_act) =
                 graph.activity(&format!("ACT_DOTA_OVERRIDE_ABILITY_{number}"))
         {
-            leap_activities.entry(ab_id).or_insert(override_act);
+            leap_activities.entry(ability).or_insert(override_act);
         }
-        let key = ability_key(ab_id);
-        if cast_bindings.get(key).is_some() {
-            continue;
-        }
-        let gesture = match row.gesture {
-            Some(0) => Some(GestureSlot::Default),
-            Some(1) => Some(GestureSlot::Absolute),
-            Some(2) => Some(GestureSlot::Attack),
-            _ => None,
-        };
-        let over = row
-            .cast
-            .as_deref()
-            .and_then(|cast| override_of(graph, cast));
-        let returning = over.as_deref().and_then(|over| return_of(graph, over));
-        // One of those is laid over whatever the body does.
-        let gesture = gesture.or(over.is_some().then_some(GestureSlot::Default));
-        let declared_present = row
-            .cast
-            .as_deref()
-            .is_some_and(|c| c != "ACT_INVALID" && graph.activity(c).is_some());
-        let named_cast = if over.is_none() && !declared_present {
-            resolve_named_cast_activity(graph, unit_template, &row.ability, row.behavior.as_deref())
-        } else {
-            None
-        };
-        let resolved_cast = over
-            .as_deref()
-            .or(named_cast.as_deref())
-            .or(row.cast.as_deref());
-        let resolved_cast_for_channel = over
-            .as_deref()
-            .or(named_cast.as_deref())
-            .or_else(|| declared_present.then_some(row.cast.as_deref()).flatten());
-        let resolved_channel =
-            resolve_channel_activity(graph, unit_template, row, resolved_cast_for_channel);
-        let playback =
-            Rate::ratio(u64::from(row.playback_millionths), 1_000_000).unwrap_or(Rate::NORMAL);
-        let parsed = AbilityAnimation {
-            cast: resolved_cast,
-            behavior: row.behavior.as_deref(),
-            channel: resolved_channel.as_deref(),
-            returning: returning.as_deref(),
-            gesture,
-            playback,
-            ignores_model_scale: row.ignores_model_scale,
-            points: row.points_us.iter().copied().map(Span).collect(),
-        };
-        if cast_bindings.bind_cooked(key, &parsed).is_err() {
-            continue;
+        if cast_bindings.get(ability_key(ability)).is_none() {
+            bind_cast(
+                &mut cast_bindings,
+                graph,
+                unit_template,
+                (ability, row),
+                gestures,
+            );
         }
     }
+    (
+        cast_bindings,
+        leap_activities,
+        bind_attack(graph, &anim.attack),
+    )
+}
 
-    let range_tiers: Vec<(u32, &str)> = anim
-        .attack
-        .range_tiers
+/// Bind what the scripts name for a cast, unless the code of the game has its own gesture for it.
+fn bind_cast(
+    bindings: &mut CastBindings<'static>,
+    graph: &SequenceGraph,
+    unit_template: Option<&str>,
+    (ability, row): (AbilityId, &gemdota_assets::CastAnimData),
+    gestures: &CodeGestures<'_>,
+) {
+    let gesture = match row.gesture {
+        Some(0) => Some(GestureSlot::Default),
+        Some(1) => Some(GestureSlot::Absolute),
+        Some(2) => Some(GestureSlot::Attack),
+        _ => None,
+    };
+    let over = row
+        .cast
+        .as_deref()
+        .and_then(|cast| override_of(graph, cast));
+    let returning = gestures.all.and_then(|all| all.returning(ability));
+    // One of those is laid over whatever the body does.
+    let gesture = gesture.or(over.is_some().then_some(GestureSlot::Default));
+    let is_present = |cast: &&str| *cast != "ACT_INVALID" && graph.activity(cast).is_some();
+    let declared = row.cast.as_deref().filter(is_present);
+    let named = (over.is_none() && declared.is_none())
+        .then(|| {
+            resolve_named_cast_activity(graph, unit_template, &row.ability, row.behavior.as_deref())
+        })
+        .flatten();
+    let own = over.as_deref().or(named.as_deref());
+    let channel = resolve_channel_activity(graph, unit_template, row, own.or(declared));
+    // A cast without a windup never shows but by the gesture that comes with it.
+    let is_instant = row
+        .points_us
         .iter()
-        .map(|t| (t.threshold_q16, t.modifier.as_str()))
-        .collect();
-    let speed_tiers: Vec<(u32, &str)> = anim
-        .attack
-        .speed_tiers
-        .iter()
-        .map(|t| (t.threshold_q16, t.modifier.as_str()))
-        .collect();
-    let attack_binding = graph.activity(ATTACK_ACTIVITY).and_then(|attack_act| {
-        AttackBinding::from_cooked(
-            Arc::clone(graph),
-            attack_act,
-            anim.attack.point_us.map(Span),
-            &range_tiers,
-            &speed_tiers,
-        )
-        .ok()
-        .map(|binding| binding.with_alternate(graph.activity(SECOND_ATTACK_ACTIVITY)))
+        .all(|&point| point <= INSTANT_CAST_MICROS);
+    let is_told = gestures.own.is_some_and(|own| own.tells_of_cast(ability));
+    let cast = own.or(row.cast.as_deref());
+    let parsed = AbilityAnimation {
+        cast: cast.filter(|_| !(is_instant && is_told)),
+        behavior: row.behavior.as_deref(),
+        channel: channel.as_deref(),
+        returning: returning.filter(|name| graph.activity(name).is_some()),
+        gesture,
+        playback: Rate::ratio(u64::from(row.playback_millionths), 1_000_000)
+            .unwrap_or(Rate::NORMAL),
+        ignores_model_scale: row.ignores_model_scale,
+        points: row.points_us.iter().copied().map(Span).collect(),
+    };
+    // It fails only for one that is bound already, and that has been looked at.
+    let bound = bindings.bind_cooked(ability_key(ability), &parsed);
+    debug_assert!(bound.is_ok(), "{} is bound twice", row.ability);
+}
+
+fn bind_attack(
+    graph: &Arc<SequenceGraph>,
+    attack: &gemdota_assets::AttackAnimData,
+) -> Option<AttackBinding<'static>> {
+    let tiers = |tiers: &'_ [gemdota_assets::ModifierTier]| -> Vec<(u32, String)> {
+        let tiers = tiers.iter();
+        tiers
+            .map(|tier| (tier.threshold_q16, tier.modifier.clone()))
+            .collect()
+    };
+    let [range, speed] = [&attack.range_tiers, &attack.speed_tiers].map(|own| tiers(own));
+    let [range, speed] = [&range, &speed].map(|own| {
+        let own = own
+            .iter()
+            .map(|(threshold, name)| (*threshold, name.as_str()));
+        own.collect::<Vec<_>>()
     });
-    (cast_bindings, leap_activities, attack_binding)
+    let activity = graph.activity(ATTACK_ACTIVITY)?;
+    let point = attack.point_us.map(Span);
+    let binding =
+        AttackBinding::from_cooked(Arc::clone(graph), activity, point, &range, &speed).ok()?;
+    Some(binding.with_alternate(graph.activity(SECOND_ATTACK_ACTIVITY)))
 }
 
 /// Modifiers measured in build 7029 that hide the unit's world body while invulnerable even when
@@ -4383,7 +3984,10 @@ fn fast_cast_active(
     let Some(bound) = rig.cast_bindings.get(ability_key(rc.ability)) else {
         return false;
     };
-    if bound.cast_point(rc.level).is_some_and(|p| p.0 > 50_000) {
+    if bound
+        .cast_point(rc.level)
+        .is_some_and(|point| point.0 > INSTANT_CAST_MICROS)
+    {
         return false;
     }
     let ActivityLink::Model(act) = bound.cast else {
@@ -4603,6 +4207,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         assets,
         template,
         art,
+        gestures,
     } = ctx;
     let Art {
         appearance,
@@ -4615,8 +4220,13 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         return None;
     };
     let graph = hydrate::sequence_graph(hydrated, pack, assets, model)?;
+    let own_gestures = gestures.of_model(&graph);
+    let code = CodeGestures {
+        all: Some(gestures),
+        own: Some(&own_gestures),
+    };
     let (cast_bindings, leap_activities, attack_binding) =
-        build_cooked_bindings(&graph, &appearance.anim, template.key());
+        build_cooked_bindings(&graph, &appearance.anim, template.key(), &code);
     let attack_particles = attack_particles(&graph);
     let lod = model.levels().next()?;
     let pick_mesh = hydrate::pick_mesh(
@@ -4631,50 +4241,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     let scale = scale.q16() as f32 / 65536.0;
     let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
 
-    let mut wearables = Vec::new();
-    if appearance.hero.is_some() {
-        for item in &appearance.equipment {
-            for part in item.wearable.iter().chain(&item.additional) {
-                let Some(w_key) = pack.key(part.model) else {
-                    continue;
-                };
-                let w_model = match assets.get(w_key) {
-                    AssetState::Ready(w_model) => w_model,
-                    AssetState::Pending => return None,
-                    AssetState::Missing(_) => continue,
-                };
-                if w_model.levels().next().is_none() {
-                    continue;
-                }
-                hydrate::learn_face(hydrated, part.model, w_model);
-                let resolved =
-                    resolve_wearable_bone_merge(&model.bones, &w_model.bones, &part.bone_merge);
-                let merge_digest = bone_merge_digest(&resolved.bone_merge, &resolved.bind_deltas);
-                wearables.push(WearableSpec {
-                    model: part.model,
-                    skin: part.skin,
-                    is_weapon: item.slot == WEAPON_SLOT,
-                    bone_merge: resolved.bone_merge,
-                    bind_deltas: resolved.bind_deltas,
-                    merge_digest,
-                });
-            }
-        }
-    }
-
-    let portrait = appearance.portrait.as_ref().map(|p| PortraitSpec {
-        position: p.position,
-        angles: p.angles,
-        fov: p.fov,
-        far: p.far,
-        light_angles: p.light.angles,
-        light_color: p.light.color,
-        light_scale: p.light.scale,
-        ambient_color: p.light.ambient,
-        ambient_scale: p.light.ambient_scale,
-        background_tint: p.background.as_ref().map(|b| b.tints[0]),
-    });
-
+    let wearables = wearables(hydrated, pack, assets, appearance, model)?;
     let activities = StandardActivities::resolve(&graph);
     let bounds_height = model_top_height(model, lod, scale);
 
@@ -4690,6 +4257,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         bone_count: model.bones.len(),
         activities,
         cast_bindings,
+        gestures: own_gestures,
         leap_activities,
         attack_binding,
         attack_particles,
@@ -4697,9 +4265,50 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         pick_mesh,
         hitboxes,
         wearables,
-        portrait,
+        portrait: appearance.portrait.as_ref().map(PortraitSpec::of),
         lotus_orb_slots: Vec::new(),
     })
+}
+
+/// What a hero wears on its `body`. None while a part of it is still to come.
+fn wearables(
+    hydrated: &mut Hydrated,
+    pack: &Pack,
+    assets: &Assets,
+    appearance: &Appearance,
+    body: &Model,
+) -> Option<Vec<WearableSpec>> {
+    let mut wearables = Vec::new();
+    if appearance.hero.is_none() {
+        return Some(wearables);
+    }
+    for item in &appearance.equipment {
+        for part in item.wearable.iter().chain(&item.additional) {
+            let Some(key) = pack.key(part.model) else {
+                continue;
+            };
+            let model = match assets.get(key) {
+                AssetState::Ready(model) => model,
+                AssetState::Pending => return None,
+                AssetState::Missing(_) => continue,
+            };
+            if model.levels().next().is_none() {
+                continue;
+            }
+            hydrate::learn_face(hydrated, part.model, model);
+            let resolved = resolve_wearable_bone_merge(&body.bones, &model.bones, &part.bone_merge);
+            let merge_digest = bone_merge_digest(&resolved.bone_merge, &resolved.bind_deltas);
+            wearables.push(WearableSpec {
+                model: part.model,
+                skin: part.skin,
+                is_weapon: item.slot == WEAPON_SLOT,
+                bone_merge: resolved.bone_merge,
+                bind_deltas: resolved.bind_deltas,
+                merge_digest,
+            });
+        }
+    }
+    Some(wearables)
 }
 
 /// Build an immutable CPU rig for a world prop appearance (rune, dropped item, or Lotus Pool prop).
@@ -4719,7 +4328,7 @@ fn build_prop_rig(
     let scale = appearance.scale.q16() as f32 / 65536.0;
     let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
     let (cast_bindings, leap_activities, attack_binding) =
-        build_cooked_bindings(&graph, &appearance.anim, None);
+        build_cooked_bindings(&graph, &appearance.anim, None, &CodeGestures::default());
     let activities = StandardActivities::resolve(&graph);
     let bounds_height = model_top_height(model, lod, scale);
     Some(ActorRig {
@@ -4734,6 +4343,7 @@ fn build_prop_rig(
         bone_count: model.bones.len(),
         activities,
         cast_bindings,
+        gestures: ModelGestures::default(),
         leap_activities,
         attack_binding,
         attack_particles: BTreeSet::new(),
@@ -5055,7 +4665,7 @@ mod bonemerge_tests {
             attack: gemdota_assets::AttackAnimData::default(),
         };
         let (cast_bindings, leap_activities, attack_binding) =
-            build_cooked_bindings(&graph, &anim, None);
+            build_cooked_bindings(&graph, &anim, None, &CodeGestures::default());
         let rig = ActorRig {
             appearance_key: None,
             model: Link::from_digest([2; 16]),
@@ -5067,6 +4677,7 @@ mod bonemerge_tests {
             bone_count: 1,
             activities: StandardActivities::resolve(&graph),
             cast_bindings,
+            gestures: ModelGestures::default(),
             leap_activities,
             attack_binding,
             attack_particles: BTreeSet::new(),

@@ -1802,7 +1802,7 @@ impl Client {
                 .collect();
         }
         if let Some(desc) = match_desc {
-            self.cast.learn_forms(desc);
+            self.cast.learn_bodies(desc);
         }
 
         // 0. DefaultKeymap from cooked Descriptor (unless the host installed custom Keys).

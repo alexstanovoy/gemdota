@@ -21,6 +21,7 @@ mod deform;
 mod expression;
 mod fields;
 mod forms;
+mod gestures;
 mod grass;
 mod heightfield;
 mod hero_demo;

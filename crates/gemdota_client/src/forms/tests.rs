@@ -69,7 +69,7 @@ pub(crate) fn unit(index: u32, effects: Vec<EffectView>, abilities: Vec<AbilityV
 }
 
 /// A few things the simulator knows that can be on a unit, each other than the last.
-fn effect(number: usize) -> &'static dotaoss_core::EffectDef {
+pub(crate) fn effect(number: usize) -> &'static dotaoss_core::EffectDef {
     let mut known = dotaoss_core::EFFECTS.iter().filter(|def| !def.retired);
     known.nth(number).expect("many effects")
 }

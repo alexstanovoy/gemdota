@@ -6,6 +6,7 @@ pub mod aligned;
 mod ambient;
 pub mod appearance;
 mod assets;
+mod body;
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub mod cache;
 pub mod constants;
@@ -35,6 +36,7 @@ pub use appearance::{
     ExpressionControl, ExpressionMove, LoadoutPortrait, ModifierTier, Selection, WornEffect,
 };
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
+pub use body::{GestureBinding, GestureCause, GestureMoment};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
 pub use cue::{
