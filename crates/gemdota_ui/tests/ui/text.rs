@@ -918,3 +918,54 @@ fn a_number_has_its_thousands_apart_unless_it_is_asked_for_raw() {
         assert_eq!(ui.panels()[0].text.as_deref(), Some(shown), "{pattern}");
     }
 }
+
+/// Texts in the font of the numbers, which has no letters, as the Pango that comes with the game lays
+/// them out at 18 pixels in its three weights: how wide they are, and how high. A space is of the
+/// face of what stands before it, or after it at the start, and letters of the other face make the
+/// line higher.
+#[test]
+fn numbers_among_words_are_as_wide_and_as_high_as_in_the_game() {
+    const WEIGHTS: [u16; 3] = [400, 600, 700];
+    let measured = [
+        ("Channeling 1.8s", [122, 124, 124], 22),
+        ("2.5s / 12.0s", [81, 86, 86], 22),
+        ("106 \u{2212}74", [64, 69, 69], 22),
+        ("106 +276", [73, 79, 79], 22),
+        ("Level 12", [61, 65, 65], 20),
+        ("1 234 567", [83, 90, 90], 20),
+        ("15 / 30 / 45", [94, 100, 100], 22),
+        ("+ 5", [22, 23, 23], 22),
+        (" 7 a", [38, 39, 39], 20),
+        ("Cooldown: 12.5", [117, 122, 122], 22),
+    ];
+    // The light face alone has the signs, and the game takes them from there for each weight.
+    let mut fonts = Fonts::default();
+    for family in ["radiancem", "radiance"] {
+        for weight in ["regular", "light", "semibold", "bold"] {
+            let face = font(&format!("{family}-{weight}"));
+            fonts.add_opentype(face).unwrap();
+        }
+    }
+    let fonts = Arc::new(fonts);
+    let mut wrong = Vec::new();
+    for (text, widths, height) in measured {
+        for (weight, width) in WEIGHTS.into_iter().zip(widths) {
+            let style = format!(
+                "font-family: RadianceM, Radiance; font-size: 18px; font-weight: {weight};"
+            );
+            let mut ui = label(text, &style);
+            ui.set_fonts(Arc::clone(&fonts));
+            ui.flush();
+            let row = &ui.panels()[0];
+            let line = &row.label.as_ref().unwrap().lines[0];
+            let [across, down] = row.geometry.rect.size;
+            let seen = [across, down, line.baseline].map(|length| length.raw() / 64);
+            // A label is a pixel higher than what Pango lays out in it.
+            let wanted = [width, height + 1, 15];
+            if seen != wanted {
+                wrong.push((text, weight, seen, wanted));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

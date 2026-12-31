@@ -5988,3 +5988,92 @@ fn stock_channel_bar_centers_advances_progress_and_hides_cleanly() {
         .unwrap();
     assert!(!hud.ui.panel(host).unwrap().geometry.visible);
 }
+
+/// Every text of a talent in a language of the game, by its token and with the numbers it asks for.
+fn talent_texts(language: &str) -> Vec<(String, Vec<gemdota_ui::SpecialValue>)> {
+    let path = format!("resource/localization/abilities_{language}.txt");
+    let table = install().read(&path).expect("the texts of abilities");
+    let table = String::from_utf8(table).expect("a table in UTF-8");
+    let rows = table.lines().filter_map(|line| {
+        let mut parts = line.split('"');
+        let (key, text) = (parts.nth(1)?, parts.nth(1)?);
+        let key = key.to_ascii_lowercase();
+        let is_talent =
+            key.starts_with("dota_tooltip_ability_special_bonus") && !key.ends_with("_description");
+        let names = text.split("{s:").skip(1);
+        let numbers = names.filter_map(|rest| rest.split_once('}'));
+        let numbers = numbers.map(|(name, _)| gemdota_ui::SpecialValue {
+            name: name.into(),
+            levels: vec!["125".into()],
+        });
+        (is_talent && !text.is_empty()).then(|| (key, numbers.collect()))
+    });
+    let texts: std::collections::BTreeMap<_, _> = rows.collect();
+    texts.into_iter().collect()
+}
+
+/// A talent has a button of 47 pixels for a text 170 wide. The game breaks a long one into lines there,
+/// and writes it smaller only where it is still too high.
+#[test]
+fn every_talent_is_told_whole_in_its_button_and_hardly_any_in_smaller_letters() {
+    use gemdota_ui::hud::{TalentChoice, TalentTier, TalentTreeView};
+    for (language, least) in [("english", 1691), ("russian", 1691)] {
+        let mut hud = Hud::mount(mount(61), 6).unwrap();
+        hud.ui.set_locale(install().locale_of(language));
+        let texts = talent_texts(language);
+        assert!(texts.len() >= least, "{} texts in {language}", texts.len());
+        let mut sizes = std::collections::BTreeMap::<(i32, usize), usize>::new();
+        let mut wrong = Vec::new();
+        for (page, texts) in texts.chunks(8).enumerate() {
+            let choice = |at: usize| {
+                let (key, specials) = texts.get(at).unwrap_or(&texts[0]);
+                TalentChoice {
+                    name: hud.ui.token(key).ok(),
+                    specials: specials.clone(),
+                    ..TalentChoice::default()
+                }
+            };
+            let tiers = [0, 2, 4, 6].map(|at| TalentTier {
+                left: choice(at),
+                right: choice(at + 1),
+            });
+            let talents = TalentTreeView {
+                has_tree: true,
+                open: true,
+                tiers,
+                ..TalentTreeView::default()
+            };
+            let facts = HudFacts {
+                talents,
+                ..HudFacts::default()
+            };
+            hud.bind(UiTime::from_micros(page as u64 * 1000 + 1000), &facts)
+                .unwrap();
+            for label in [2, 1, 4, 3, 6, 5, 8, 7].iter().take(texts.len()) {
+                let name = format!("UpgradeName{label}");
+                let label = hud.ui.resolve(hud.ui.root(), &name).unwrap();
+                let row = hud.ui.panel(label).unwrap();
+                let text = row.text.clone().unwrap_or_default();
+                let shaped = row.label.as_ref().expect("a text");
+                let [across, down] = shaped.size.map(|length| length.raw() / 64);
+                let letters = text.chars().filter(|c| !c.is_whitespace()).count();
+                let drawn = shaped.lines.iter().map(|line| line.glyphs.len());
+                let is_whole = drawn.sum::<usize>() >= letters && shaped.missing == 0;
+                if !is_whole || across > 170 || down > 48 || text.contains('{') {
+                    wrong.push((text.clone(), across, down));
+                }
+                let size = (shaped.em[1].raw() / 64, shaped.lines.len());
+                *sizes.entry(size).or_default() += 1;
+            }
+        }
+        assert!(wrong.is_empty(), "{language}: {wrong:?}");
+        let told = |is_it: fn(i32) -> bool| -> usize {
+            let of_size = sizes.iter().filter(|((size, _), _)| is_it(*size));
+            of_size.map(|(_, count)| count).sum()
+        };
+        let [whole, all] = [told(|size| size == 15), told(|_| true)];
+        assert!(50 * whole >= 49 * all, "{language}: {sizes:?}");
+        assert_eq!(told(|size| size < 13), 0, "{language}: {sizes:?}");
+        assert!(sizes.keys().all(|&(_, lines)| lines <= 3), "{sizes:?}");
+    }
+}

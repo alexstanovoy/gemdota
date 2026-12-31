@@ -991,7 +991,8 @@ fn colorblind_mode_has_blue_for_the_green_of_friends_as_filmed() {
         (1025, [84, 153, 52], [134, 174, 238]),
         (1028, [76, 143, 49], [94, 139, 214]),
     ];
-    let bar = |screen: &Screen, y| median(screen, [1085, y, 30, 1]);
+    // Between two figures of what it gains a second, which begin at the last of these rows.
+    let bar = |screen: &Screen, y| median(screen, [1105, y, 5, 1]);
     // The marks of towers and barracks, all of one side: how many pixels have the very colour.
     let marks = |screen: &Screen, colour: [u8; 3]| {
         let [x, y, width, height] = minimap(screen);

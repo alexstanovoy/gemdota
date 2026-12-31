@@ -17,7 +17,7 @@ use unicode_linebreak::linebreaks;
 use unicode_script::{Script, UnicodeScript};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{Align, Error, LayoutUnit as U, TextStyle, Ui, Viewport, Work};
+use crate::{Align, Error, LayoutUnit as U, Ratio, TextStyle, Ui, Viewport, Work};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FontId(u16);
@@ -50,6 +50,13 @@ fn format_control(c: char) -> bool {
             unicode_bidi::bidi_class(c),
             BN | LRE | LRO | RLE | RLO | PDF | LRI | RLI | FSI | PDI
         )
+}
+
+/// Whether a cluster shows nothing, and so takes the face of its neighbour.
+fn is_blank(cluster: &str) -> bool {
+    cluster
+        .chars()
+        .all(|c| c.is_whitespace() || format_control(c))
 }
 
 impl Face {
@@ -221,6 +228,11 @@ impl Grid {
         self.0.map_or(U::ZERO, |viewport| viewport.pixels(1))
     }
 
+    /// By how much a text that does not fit is made smaller at a time.
+    fn step(self) -> U {
+        self.0.map_or(U::px(1), |viewport| viewport.pixels(1))
+    }
+
     pub(crate) fn nearest(self, length: U) -> U {
         self.0
             .map_or(length, |viewport| viewport.nearest_pixels(length))
@@ -289,6 +301,23 @@ impl Shaper<'_> {
             .map(|units| self.grid.touched(em.scaled(units, face.em)))
     }
 
+    /// The place among `runs` of the one that holds this byte of the text.
+    fn run_at(&self, byte: usize) -> Option<usize> {
+        let index = self.runs.partition_point(|r| r.run.bytes.end <= byte);
+        let run = self.runs.get(index)?;
+        run.run.bytes.contains(&byte).then_some(index)
+    }
+
+    /// The face of a space that nothing stands before: that of the first letter after it in the same
+    /// run, or its own where there is none.
+    fn face_ahead(&self, text: &str, start: usize, key: Option<usize>) -> FontId {
+        let order = key.map_or(&self.order, |n| &self.runs[n].order);
+        let ahead = text.grapheme_indices(true);
+        let mut ahead = ahead.take_while(|(offset, _)| self.run_at(start + offset) == key);
+        let letter = ahead.find(|(_, grapheme)| !is_blank(grapheme));
+        self.face_for(order, letter.map_or(" ", |(_, letter)| letter))
+    }
+
     fn face_for(&self, order: &[FontId], cluster: &str) -> FontId {
         order
             .iter()
@@ -300,15 +329,18 @@ impl Shaper<'_> {
     fn shape_range(&mut self, text: &str, start: usize, rtl: bool, glyphs: &mut Vec<Glyph>) {
         let mut spans: Vec<(FontId, Script, Option<usize>, Range<usize>)> = Vec::new();
         for (offset, grapheme) in text.grapheme_indices(true) {
-            let index = self
-                .runs
-                .partition_point(|r| r.run.bytes.end <= start + offset);
-            let run = self
-                .runs
-                .get(index)
-                .filter(|r| r.run.bytes.contains(&(start + offset)));
-            let key = run.map(|_| index);
-            let font = self.face_for(run.map_or(&self.order, |r| &r.order), grapheme);
+            let key = self.run_at(start + offset);
+            // As in Pango, a space goes on in the face of what is before it: the digits of the game
+            // have a wide one of their own, which must not come between words.
+            let font = if is_blank(grapheme) {
+                let before = spans.last().filter(|(_, _, run, _)| *run == key);
+                before.map_or_else(
+                    || self.face_ahead(&text[offset..], start + offset, key),
+                    |&(font, ..)| font,
+                )
+            } else {
+                self.face_for(key.map_or(&self.order, |n| &self.runs[n].order), grapheme)
+            };
             let script = grapheme
                 .chars()
                 .map(|c| c.script())
@@ -458,18 +490,18 @@ impl Shaper<'_> {
     fn finish_line(&mut self, first: usize, out: &mut Label) {
         let mut ascent = self.ascent;
         let mut descent = self.line_height - self.ascent;
-        if !self.runs.is_empty() {
-            // A run of another face or size stands out of the line by as many whole pixels as its
-            // own rounded metrics exceed those of the label.
-            let [own_ascent, own_descent] = self.extent(self.order[0], self.drawn(self.em[1]));
-            for glyph in &out.glyphs[first..] {
-                if glyph.inline_image {
-                    ascent = ascent.max(glyph.em[1]);
-                } else {
-                    let [above, below] = self.extent(glyph.font, glyph.em[1]);
-                    ascent = ascent.max(self.ascent + above - own_ascent);
-                    descent = descent.max(self.line_height - self.ascent + below - own_descent);
-                }
+        // What is of another face or size stands out of the line by as many whole pixels as its own
+        // rounded metrics exceed those of the label. That goes for a letter as well that the face of
+        // the label does not have.
+        let own_em = self.drawn(self.em[1]);
+        let [own_ascent, own_descent] = self.extent(self.order[0], own_em);
+        for glyph in &out.glyphs[first..] {
+            if glyph.inline_image {
+                ascent = ascent.max(glyph.em[1]);
+            } else if glyph.font != self.order[0] || glyph.em[1] != own_em {
+                let [above, below] = self.extent(glyph.font, glyph.em[1]);
+                ascent = ascent.max(self.ascent + above - own_ascent);
+                descent = descent.max(self.line_height - self.ascent + below - own_descent);
             }
         }
         let height = ascent + descent;
@@ -564,37 +596,168 @@ impl Shaper<'_> {
     }
 }
 
-impl Label {
-    /// `least` is how wide the label is at least, by its `min-width`.
-    fn fit(&mut self, style: &TextStyle, room: [U; 2], fixed_width: bool, least: U, grid: Grid) {
-        let over = |a: usize| self.size[a] > room[a] && room[a] > U::ZERO;
-        let ratio = |a: usize| (i64::from(room[a].raw()), i64::from(self.size[a].raw()));
-        let tightest = (0..2).filter(|&a| over(a)).map(ratio);
-        let tightest = tightest.min_by(|(a, b), (c, d)| (a * d).cmp(&(c * b)));
-        // A label that is only too low for its text stays as wide as that would have been.
-        let wide = self.size[0].min(room[0]);
-        if let Some((part, whole)) = tightest.filter(|_| style.shrink) {
-            let shrink = |v: U| v.scaled(part as i32, whole as i32);
-            self.em = self.em.map(shrink);
-            for glyph in &mut self.glyphs {
-                glyph.origin = glyph.origin.map(shrink);
-                glyph.em = glyph.em.map(shrink);
-                glyph.advance = shrink(glyph.advance);
-            }
-            for line in &mut self.lines {
-                line.width = shrink(line.width);
-                line.baseline = shrink(line.baseline);
-            }
-            self.size = [wide, shrink(self.size[1])];
-        }
-        let width = if fixed_width {
-            room[0]
-        } else {
-            self.size[0].max(least)
+/// What the sheet and the document say of the text of a label.
+struct Setting<'a> {
+    fonts: &'a Fonts,
+    style: &'a TextStyle,
+    runs: &'a [crate::TextRun],
+    text: &'a str,
+    /// How much larger the label is drawn along each axis than its sheet says.
+    scale: [Ratio; 2],
+    language: Option<Language>,
+    grid: Grid,
+    /// How wide a line gets before it ends in dots, if it does.
+    ellipsis_at: Option<U>,
+}
+
+/// How the lines of a text stand.
+struct Spacing {
+    /// Whether the sheet tells how high they are.
+    is_given: bool,
+    /// How high a line of these letters is by itself, and an empty one between paragraphs.
+    natural: U,
+    empty: Option<U>,
+}
+
+impl<'a> Setting<'a> {
+    /// What shapes the text with letters smaller than the sheet has them by `lowered`.
+    fn shaper(&self, lowered: U) -> (Shaper<'a>, Spacing) {
+        let (style, grid) = (self.style, self.grid);
+        let [x, y] = self.scale;
+        let declared = [x.apply(style.size), y.apply(style.size)];
+        let em = declared.map(|em| (em - lowered).max(grid.step()));
+        // Words of another size get smaller in the same proportion.
+        let lower = |size: U, axis: usize| match declared[axis].raw() {
+            whole @ 1.. if lowered > U::ZERO => grid.nearest(size.scaled(em[axis].raw(), whole)),
+            _ => size,
         };
+        let order = self.fonts.priority(style);
+        let face = &self.fonts.0[usize::from(order[0].0)];
+        let natural = face.natural_height(em[1], grid);
+        let given_height = match style.line_height {
+            crate::Length::Percent(ratio) => {
+                Some(ratio.apply(em[1])).filter(|height| *height > natural)
+            }
+            other => other.scaled(y).absolute(em[1]),
+        }
+        .map(|height| height.max(U::ZERO));
+        // Letters stand no higher in a line that is too low for them than in one of their own.
+        let natural_ascent = face.ascent(em[1], grid);
+        let ascent = given_height.map_or(natural_ascent, |height| {
+            grid.whole(height.scaled(4, 5)).max(natural_ascent)
+        });
+        let runs = self.runs.iter().map(|run| ShapingRun {
+            run,
+            order: self.fonts.priority(&run.style),
+            em: [
+                lower(x.apply(run.style.size), 0),
+                lower(y.apply(run.style.size), 1),
+            ],
+            spacing: x.apply(run.style.spacing),
+        });
+        // The spacing of paragraphs is the size of the text that an empty line between them would have.
+        let empty = Some(style.paragraph_spacing)
+            .filter(|spacing| *spacing > U::ZERO)
+            .map(|spacing| face.natural_height(spacing, grid));
+        let shaper = Shaper {
+            fonts: self.fonts,
+            runs: runs.collect(),
+            order,
+            language: self.language.clone(),
+            em,
+            spacing: x.apply(style.spacing),
+            line_height: given_height.unwrap_or(natural),
+            ascent,
+            top: U::ZERO,
+            grid,
+            buffer: UnicodeBuffer::new(),
+        };
+        let spacing = Spacing {
+            is_given: given_height.is_some(),
+            natural,
+            empty,
+        };
+        (shaper, spacing)
+    }
+
+    /// The text in lines no wider than `width`, if they may break.
+    fn set(&self, width: Option<U>, lowered: U) -> Label {
+        let (mut shaper, spacing) = self.shaper(lowered);
+        let grid = self.grid;
+        let mut out = Label {
+            em: shaper.em,
+            ..Label::default()
+        };
+        let mut offset = 0;
+        let mut before = 0;
+        // How far down the text would end if the sheet told nothing of its lines.
+        let mut natural_end = U::ZERO;
+        for line in self.text.split('\n') {
+            let top = shaper.top;
+            before = out.lines.len();
+            shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
+            if let Some(height) = spacing.empty.filter(|_| line.trim().is_empty()) {
+                shaper.top = top + height;
+                out.size[1] = shaper.top;
+                natural_end += height;
+            } else {
+                let lines = (out.lines.len() - before) as i32;
+                natural_end += (spacing.natural - grid.shrink()).scaled(lines, 1);
+            }
+            offset += line.len() + 1;
+        }
+        // The game leaves a device pixel more below a last paragraph that takes several lines.
+        // Where the sheet tells how high they are, lines that are too low for their letters follow
+        // each other closer, and the box is still as high as without that.
+        let is_wrapped = out.lines.len() > before + 1;
+        let below = if is_wrapped { grid.shrink() } else { U::ZERO };
+        out.size[1] = if spacing.is_given {
+            out.size[1].max(natural_end + grid.shrink() + below)
+        } else {
+            out.size[1] + below
+        };
+        if let Some(width) = self.ellipsis_at {
+            shaper.apply_ellipsis(width, &mut out);
+        }
+        out.size = [grid.touched(out.size[0]), grid.whole(out.size[1])];
+        out
+    }
+
+    /// The text as large as it is in `room`. It takes more lines first, as many as there is height
+    /// for, and only then gets smaller, by whole device pixels as in the game.
+    fn fitted(&self, room: [U; 2]) -> Label {
+        let width = (self.style.wrap && !self.style.ellipsis).then_some(room[0]);
+        let whole = self.set(width, U::ZERO);
+        if !self.style.shrink || whole.fits(room) {
+            return whole;
+        }
+        // A label that is only too low for its text stays as wide as that would have been.
+        let wide = whole.size[0].min(room[0]);
+        let step = self.grid.step();
+        let sizes = whole.em[1].raw() / step.raw().max(1);
+        let mut out = whole;
+        for lowered in 1..sizes {
+            out = self.set(width, step.scaled(lowered, 1));
+            if out.fits(room) {
+                break;
+            }
+        }
+        out.size[0] = out.size[0].max(wide);
+        out
+    }
+}
+
+impl Label {
+    /// Whether it goes into `room`. A side of it without a length has no end.
+    fn fits(&self, room: [U; 2]) -> bool {
+        (0..2).all(|axis| self.size[axis] <= room[axis] || room[axis] <= U::ZERO)
+    }
+
+    /// Puts each line where the sheet has it across a label of this `width`.
+    fn align(&mut self, align: Align, width: U, grid: Grid) {
         for line in &self.lines {
             let free = width - line.width;
-            let offset = match style.align {
+            let offset = match align {
                 Align::Start => U::ZERO,
                 Align::Center => grid.nearest(free.scaled(1, 2)),
                 Align::End => free,
@@ -686,99 +849,24 @@ impl Ui {
             return [U::ZERO; 2];
         };
         let style = &row.style.text;
-        let [x, y] = row.style.scale;
-        let em = [x.apply(style.size), y.apply(style.size)];
-        let order = self.fonts.priority(style);
-        let face = &self.fonts.0[usize::from(order[0].0)];
-        let natural_height = face.natural_height(em[1], grid);
-        let natural_ascent = face.ascent(em[1], grid);
-        let given_height = match style.line_height {
-            crate::Length::Percent(ratio) => {
-                Some(ratio.apply(em[1])).filter(|height| *height > natural_height)
-            }
-            other => other.scaled(y).absolute(em[1]),
-        }
-        .map(|height| height.max(U::ZERO));
-        let line_height = given_height.unwrap_or(natural_height);
-        // Letters stand no higher in a line that is too low for them than in one of their own.
-        let ascent = given_height.map_or(natural_ascent, |height| {
-            grid.whole(height.scaled(4, 5)).max(natural_ascent)
-        });
-        let mut shaper = Shaper {
+        let setting = Setting {
             fonts: &self.fonts,
-            runs: row
-                .runs
-                .iter()
-                .map(|run| ShapingRun {
-                    run,
-                    order: self.fonts.priority(&run.style),
-                    em: [x.apply(run.style.size), y.apply(run.style.size)],
-                    spacing: x.apply(run.style.spacing),
-                })
-                .collect(),
-            order,
+            style,
+            runs: &row.runs,
+            text,
+            scale: row.style.scale,
             language: self.locale.language().parse().ok(),
-            em,
-            spacing: x.apply(style.spacing),
-            line_height,
-            ascent,
-            top: U::ZERO,
             grid,
-            buffer: UnicodeBuffer::new(),
+            ellipsis_at: Some(room[0]).filter(|width| style.ellipsis && *width > U::ZERO),
         };
-        // The spacing of paragraphs is the size of the text that an empty line between them would have.
-        let empty_line = Some(style.paragraph_spacing)
-            .filter(|spacing| *spacing > U::ZERO)
-            .map(|spacing| face.natural_height(spacing, grid));
-        let mut set = |width: Option<U>| {
-            let mut out = Label {
-                em,
-                ..Label::default()
-            };
-            shaper.top = U::ZERO;
-            let mut offset = 0;
-            let mut before = 0;
-            // How far down the text would end if the sheet told nothing of its lines.
-            let mut natural_end = U::ZERO;
-            for line in text.split('\n') {
-                let top = shaper.top;
-                before = out.lines.len();
-                shaper.paragraph(line.trim_end_matches('\r'), offset, width, &mut out);
-                if let Some(height) = empty_line.filter(|_| line.trim().is_empty()) {
-                    shaper.top = top + height;
-                    out.size[1] = shaper.top;
-                    natural_end += height;
-                } else {
-                    let lines = (out.lines.len() - before) as i32;
-                    natural_end += (natural_height - grid.shrink()).scaled(lines, 1);
-                }
-                offset += line.len() + 1;
-            }
-            // The game leaves a device pixel more below a last paragraph that takes several lines.
-            // Where the sheet tells how high they are, lines that are too low for their letters follow
-            // each other closer, and the box is still as high as without that.
-            let is_wrapped = out.lines.len() > before + 1;
-            let below = if is_wrapped { grid.shrink() } else { U::ZERO };
-            out.size[1] = if given_height.is_none() {
-                out.size[1] + below
-            } else {
-                out.size[1].max(natural_end + grid.shrink() + below)
-            };
-            out
+        let mut out = setting.fitted(room);
+        let width = if fixed_width {
+            room[0]
+        } else {
+            // At least as wide as its `min-width`.
+            out.size[0].max(least_width)
         };
-        let wraps = style.wrap && !style.ellipsis;
-        let grows = row.style.layout.size[1] == crate::Length::Fit;
-        // A label takes another line where it may grow by one, and makes its text smaller where not.
-        let wrapped = (wraps && (!style.shrink || grows)).then(|| set(Some(room[0])));
-        let mut out = wrapped
-            .filter(|out| !style.shrink || out.size[1] <= room[1])
-            .unwrap_or_else(|| set(None));
-        if style.ellipsis && room[0] > U::ZERO {
-            shaper.apply_ellipsis(room[0], &mut out);
-        }
-        out.size[0] = grid.touched(out.size[0]);
-        out.size[1] = grid.whole(out.size[1]);
-        out.fit(style, room, fixed_width, least_width, grid);
+        out.align(style.align, width, grid);
         out.measure_ink(&self.fonts, &mut self.metrics);
         let size = out.size;
         row.label = Some(out);

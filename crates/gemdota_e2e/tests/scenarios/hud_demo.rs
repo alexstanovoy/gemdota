@@ -2288,3 +2288,52 @@ mod chromium {
         );
     }
 }
+
+/// Where the bright letters of a label lie within a part of the screen: from the first to the last
+/// column that has any, and the same of the rows.
+fn ink(screen: &Screen, [x, y, width, height]: [usize; 4]) -> [usize; 4] {
+    /// Of 765, for what is written and none of the button under it.
+    const BRIGHT: f32 = 450.0;
+    let part = screen.brightness([x, y, width, height]);
+    let lit = (0..part.len()).filter(|&place| part[place] > BRIGHT);
+    let lit: Vec<_> = lit.map(|n| [n % width, n / width]).collect();
+    let ends = |axis: usize, from: usize| {
+        let along = lit.iter().map(|place| from + place[axis]);
+        let ends = along.clone().min().zip(along.max());
+        ends.expect("something is written there")
+    };
+    let [(left, right), (top, bottom)] = [ends(0, x), ends(1, y)];
+    [left, right, top, bottom]
+}
+
+/// A space is as wide as the letters around it make it, also where another font has to draw them.
+#[test]
+fn the_words_on_the_buttons_are_as_wide_as_in_the_game() {
+    /// So far around the letters of a button there is nothing else.
+    const AROUND: usize = 12;
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of(HeroId::AXE);
+    screen.hand(Gesture::Move, [960, 400]);
+    wait(&mut screen, 20);
+    screen.save("demo_buttons");
+    // The first and the last column and row of each, on a picture of the game at this size.
+    let labels = [
+        ("SWAP TEAM", [18, 88, 398, 405]),
+        ("CHANGE MY HERO", [75, 204, 216, 225]),
+        ("INVULN", [26, 79, 359, 368]),
+        ("RESET", [121, 160, 395, 404]),
+    ];
+    let inked = labels.map(|(label, [left, right, top, bottom])| {
+        let part = [
+            left - AROUND,
+            top - AROUND / 2,
+            right - left + 2 * AROUND,
+            bottom - top + AROUND,
+        ];
+        (label, ink(&screen, part))
+    });
+    for ((label, seen), (_, wanted)) in inked.into_iter().zip(labels) {
+        let is_there = seen.iter().zip(wanted).all(|(a, b)| a.abs_diff(b) <= 1);
+        expect_that((seen, wanted), is_there, label);
+    }
+}

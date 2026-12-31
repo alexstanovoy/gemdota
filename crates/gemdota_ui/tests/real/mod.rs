@@ -65,20 +65,7 @@ pub fn install() -> &'static Install {
                 .add_opentype(shared.read_file(&core, &path).unwrap().into())
                 .unwrap();
         }
-        let mut locale = Locale::new("en");
-        let tables = dota
-            .entries()
-            .filter(|e| e.dir() == "resource/localization" && e.name().ends_with("_english"))
-            .map(|e| e.path());
-        locale
-            .load_tables("english", tables, |path| dota.read_file(&game, path).ok())
-            .unwrap();
-        let core_pano_loc = root.join("../core/panorama/localization/panorama_english.txt");
-        if core_pano_loc.is_file() {
-            locale
-                .extend(&std::fs::read(&core_pano_loc).unwrap())
-                .unwrap();
-        }
+        let locale = locale(&dota, &game, "english");
         Install {
             game,
             dota,
@@ -86,12 +73,39 @@ pub fn install() -> &'static Install {
             shared,
             index,
             fonts: Arc::new(fonts),
-            locale: Arc::new(locale),
+            locale,
         }
     })
 }
 
+/// All that the game says in one of its languages, and in English where that has no words for it.
+fn locale(dota: &Vpk, game: &DirSource, language: &str) -> Arc<Locale> {
+    let root = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
+    let mut locale = Locale::new("en");
+    let mut languages = vec!["english", language];
+    languages.dedup();
+    for language in languages {
+        let ending = format!("_{language}");
+        let tables = dota
+            .entries()
+            .filter(|e| e.dir() == "resource/localization" && e.name().ends_with(&ending))
+            .map(|e| e.path());
+        locale
+            .load_tables(language, tables, |path| dota.read_file(game, path).ok())
+            .unwrap();
+        let shared = format!("../core/panorama/localization/panorama_{language}.txt");
+        if let Ok(table) = std::fs::read(root.join(shared)) {
+            locale.extend(&table).unwrap();
+        }
+    }
+    Arc::new(locale)
+}
+
 impl Install {
+    pub fn locale_of(&self, language: &str) -> Arc<Locale> {
+        locale(&self.dota, &self.game, language)
+    }
+
     pub fn languages(&self) -> Vec<String> {
         let mut languages = self
             .dota
