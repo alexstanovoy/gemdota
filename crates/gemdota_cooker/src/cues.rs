@@ -129,13 +129,11 @@ fn collect_names<'a>(
         | Amount::Countdown
         | Amount::CountdownHalf
         | Amount::CountdownDigits
-        | Amount::Progress(_)
         | Amount::Remaining(_)
             if is_worn => {}
         Amount::Countdown
         | Amount::CountdownHalf
         | Amount::CountdownDigits
-        | Amount::Progress(_)
         | Amount::Remaining(_) => out.push("the time of a modifier"),
         Amount::Duration => out.push(
             ["duration", "AbilityDuration"]
@@ -174,8 +172,8 @@ fn check_values(
         cue,
     }: &Row,
 ) -> Result<()> {
-    // What a modifier is worn for is told by the match.
-    let is_worn = matches!(cue.on, Trigger::Effect | Trigger::EffectEnd);
+    // How long a modifier is worn for is told by the match, and only while it is.
+    let is_worn = cue.on == Trigger::Effect;
     let is_known = |name: &str| has_value(ability, name);
     let points = cue.points.iter().chain(&cue.caught);
     let said = points.flat_map(|point| match &point.source {
@@ -476,9 +474,9 @@ mod tests {
             ])
         );
         assert_eq!(
-            numbers("$progress,$remaining*100,$half_size"),
+            numbers("$remaining,$remaining*100,$half_size"),
             Some([
-                Amount::Progress(1.0),
+                Amount::Remaining(1.0),
                 Amount::Remaining(100.0),
                 Amount::HalfSize
             ])
@@ -500,10 +498,13 @@ mod tests {
             check_values(&row(&line).expect("a whole row"))
         };
         check("effect").expect("the match tells how long a modifier lasts yet");
-        let error = check("cast")
-            .expect_err("a cast has no such time")
-            .to_string();
-        assert!(error.contains("the time of a modifier"), "{error}");
+        for (on, why) in [
+            ("cast", "a cast has no such time"),
+            ("effect_end", "one that is over has no time left"),
+        ] {
+            let error = check(on).expect_err(why).to_string();
+            assert!(error.contains("the time of a modifier"), "{error}");
+        }
     }
 
     #[test]

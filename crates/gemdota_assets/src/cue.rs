@@ -132,9 +132,7 @@ pub enum Amount {
     CountdownHalf,
     /// How many digits the two are together.
     CountdownDigits,
-    /// How much of its time the modifier has lasted, from zero to this.
-    Progress(f32),
-    /// How much of its time is left, from this to zero.
+    /// How much of the modifier's time is left, from this to zero.
     Remaining(f32),
     /// Half of [`Self::Size`], which is how far the game has a model reach.
     HalfSize,
@@ -158,10 +156,9 @@ wire_enum!(Amount {
     13 => Countdown,
     14 => CountdownHalf,
     15 => CountdownDigits,
-    16 => Progress(whole),
-    17 => Remaining(whole),
-    18 => HalfSize,
-    19 => Product(product),
+    16 => Remaining(whole),
+    17 => HalfSize,
+    18 => Product(product),
 });
 
 impl Amount {
@@ -184,11 +181,7 @@ impl Amount {
     pub fn is_of_time(&self) -> bool {
         matches!(
             self,
-            Self::Countdown
-                | Self::CountdownHalf
-                | Self::CountdownDigits
-                | Self::Progress(_)
-                | Self::Remaining(_)
+            Self::Countdown | Self::CountdownHalf | Self::CountdownDigits | Self::Remaining(_)
         )
     }
 }
@@ -742,7 +735,6 @@ fn parse_live(name: &str) -> Option<Amount> {
     let whole = whole.parse().ok();
     let whole = whole.filter(|whole: &f32| whole.abs() <= LARGEST)?;
     let share = match name {
-        "progress" => Amount::Progress(whole),
         "remaining" => Amount::Remaining(whole),
         _ if whole != 1.0 => return None,
         "stacks" => Amount::Stacks,

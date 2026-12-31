@@ -38,9 +38,8 @@
 #           and $half_size half of that. $a*$b one value times another.
 #           $stacks how many of the modifier the bearer has now, $stacks_tens and $stacks_ones its digits, and $stacks>N is 1
 #           while there are more than N of it. $countdown the whole seconds it has left, $countdown_half the digit for the half
-#           beside them and $countdown_digits how many digits they are. $progress how much of its time it has lasted, from 0
-#           to 1, and $remaining how much is left; $remaining*100 the same of 100. What follows | is set once the missile has
-#           caught something.
+#           beside them and $countdown_digits how many digits they are. $remaining how much of its time is left, from 1 to 0,
+#           and $remaining*100 the same of 100. What follows | is set once the missile has caught something.
 cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/abyssal_underlord_firestorm_wave.vpcf	out every:$wave_interval*$wave_count	0=point 1=caster 2=caster@attach_hitloc 4=$radius,$radius,$radius	24
 cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/underlord_firestorm_pre.vpcf	out	0=point 1=$radius,$burn_interval,$burn_interval	168
 cast	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pit_cast.vpcf	out	0=caster@attach_attack1	151

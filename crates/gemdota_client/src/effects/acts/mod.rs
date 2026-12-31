@@ -2065,7 +2065,6 @@ fn told_of_modifier(amount: &Amount, parties: &Parties) -> Option<f32> {
             let whole = halves_left(parties)? / 2;
             Some(whole.checked_ilog10().unwrap_or(0) as f32 + 2.0)
         }
-        Amount::Progress(whole) => Some(whole * (1.0 - share_left(parties)?)),
         Amount::Remaining(whole) => Some(whole * share_left(parties)?),
         _ => None,
     }
@@ -2124,7 +2123,6 @@ pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Partie
         | Amount::Countdown
         | Amount::CountdownHalf
         | Amount::CountdownDigits
-        | Amount::Progress(_)
         | Amount::Remaining(_) => told_of_modifier(amount, parties),
         Amount::Size => parties.size,
         Amount::HalfSize => Some(parties.size? / 2.0),
@@ -2438,7 +2436,6 @@ mod tests {
         assert_eq!(of_time(12.0), [Some(12.0), Some(1.0), Some(3.0)]);
         let half = parties(1, 1.25);
         assert_eq!(told(&Amount::Remaining(100.0), &half), Some(25.0));
-        assert_eq!(told(&Amount::Progress(1.0), &half), Some(0.75));
         assert_eq!(told(&Amount::HalfSize, &half), Some(107.0));
         assert_eq!(told(&Amount::Countdown, &Parties::default()), None);
     }
