@@ -2,6 +2,7 @@
 //! the next order, and the HUD goes back to them with it. The same panels for whoever only watches.
 use super::{
     hud_demo::wait,
+    hud_facts::Seated,
     hud_gameplay::{beside, find, pixel},
     hud_heroes::{self, demo_pack_dir, expect_that, panel},
     hud_states::{at_cursor, expect_refused, press_key},
@@ -255,6 +256,62 @@ fn the_open_tree_closes_with_another_unit_and_tells_the_talents_of_whoever_is_lo
     expect(
         is_tree_open(&screen),
         Expected::contract("a tower has no tree", false),
+    );
+}
+
+/// A player learns nothing for an enemy, so the keys that would do it keep what they do without the
+/// tree.
+#[test]
+fn the_open_tree_of_an_enemy_leaves_the_number_keys_to_the_groups() {
+    let _gpu = super::gpu_permit();
+    let mut screen = Seated::new().screen;
+    let own = own_hero(&screen);
+    tap(&mut screen, "Digit1", CTRL);
+    let is_lina = |unit: &UnitView| unit.hero == Some(HeroId::LINA);
+    let (lina, _) = find(&screen, is_lina).expect("the enemy");
+    look_at(&mut screen, lina);
+    toggle_tree(&mut screen);
+    screen.save("talents_of_an_enemy_in_a_match");
+    expect(
+        (hand(&screen).1, is_tree_open(&screen)),
+        Expected::contract("the talents of the enemy are told", (Some(lina), true)),
+    );
+    tap(&mut screen, "Digit1", BARE);
+    wait(&mut screen, 10);
+    expect(
+        (hand(&screen).1, is_tree_open(&screen)),
+        Expected::contract(
+            "the group is in hand, and the tree gone",
+            (Some(own), false),
+        ),
+    );
+}
+
+/// The key of the tree, which is not under its icon as that is hidden for a tower.
+const TREE_KEY: &str = "KeyU";
+
+#[test]
+fn the_key_of_the_tree_opens_none_for_a_tower_and_none_for_the_hero_after_it() {
+    let _gpu = super::gpu_permit();
+    let mut screen = demo_of("npc_dota_hero_juggernaut");
+    let own = own_hero(&screen);
+    tap(&mut screen, "Digit1", CTRL);
+    let (tower, _) = find(&screen, is_enemy_tower).expect("a tower of the enemy");
+    look_at(&mut screen, tower);
+    tap(&mut screen, TREE_KEY, BARE);
+    wait(&mut screen, 10);
+    tap(&mut screen, "Digit1", BARE);
+    wait(&mut screen, 20);
+    screen.save("no_talents_after_a_tower");
+    let after_tower = (hand(&screen).1, is_tree_open(&screen));
+    tap(&mut screen, TREE_KEY, BARE);
+    wait(&mut screen, 20);
+    expect(
+        (after_tower, is_tree_open(&screen)),
+        Expected::contract(
+            "the key of the group takes the hero without a tree, and the key of the tree opens it then",
+            ((Some(own), false), true),
+        ),
     );
 }
 

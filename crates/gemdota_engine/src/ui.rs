@@ -307,6 +307,8 @@ pub struct MatchHud {
     talent_open: bool,
     /// Whose tree was shown last. The open tree closes once the interface tells of another.
     talents_of: Option<TalentsOf>,
+    /// Whether the player learns talents for them.
+    can_learn_talents: bool,
     talent_revision: u64,
     /// What each key of the open tree learns, by the number of its [`TalentPick`].
     talent_picks: [Option<Action>; 3],
@@ -399,6 +401,7 @@ impl MatchHud {
             top_revision: 0,
             talent_open: false,
             talents_of: None,
+            can_learn_talents: false,
             talent_revision: 1,
             pending_slot: None,
             colorblind: false,
@@ -661,9 +664,10 @@ impl MatchHud {
         self.pings.push(TimedPing { at, world, color });
     }
 
-    /// Toggle the interactive Talent Tree drawer (`StatBranchDrawer`).
+    /// Toggle the interactive Talent Tree drawer (`StatBranchDrawer`). What is shown may have none.
     pub fn set_talents_open(&mut self, open: bool) {
-        self.talent_open = open;
+        let has_tree = self.shown.is_none() || self.talents_of.is_some();
+        self.talent_open = open && has_tree;
     }
 
     #[must_use]
@@ -671,12 +675,11 @@ impl MatchHud {
         self.talent_open
     }
 
-    /// Whether the open tree has its keys to itself. Whoever watches learns nothing with them, and
-    /// they do what they do without it.
+    /// Whether the open tree has its keys to itself. Whoever watches learns nothing with them, nor
+    /// does a player for an enemy, and they do what they do without it.
     #[must_use]
     pub fn takes_talent_keys(&self) -> bool {
-        let commands = |shown: DisplayedHud| shown.command_seat.is_some();
-        self.talent_open && self.shown.is_some_and(commands)
+        self.talent_open && self.can_learn_talents
     }
 
     /// What a key of the open tree orders: the lowest talent of its side that there is to learn.
@@ -1001,14 +1004,13 @@ impl MatchHud {
             self.last_hotkey_commandable = Some(can_command);
         }
         let talents_of = TalentsOf::shown(frame, unit, unit_player);
-        if self.talents_of != talents_of {
-            // One that was opened ahead of the first hero there is stays open for it.
-            if self.talents_of.is_some() {
-                self.talent_open = false;
-                self.talent_offers = false;
-            }
-            self.talents_of = talents_of;
+        // One that was opened ahead of the first picture stays open for the hero on it.
+        let is_another = self.talents_of.is_some() && self.talents_of != talents_of;
+        if is_another || talents_of.is_none() {
+            self.talent_open = false;
+            self.talent_offers = false;
         }
+        self.talents_of = talents_of;
         // One's own hero learns while it is dead as well.
         let is_own = talents_of.is_some_and(|of| of.seat.is_some() && of.seat == local_seat);
         let can_learn = if is_own {
@@ -1016,6 +1018,7 @@ impl MatchHud {
         } else {
             unit_can_command
         };
+        self.can_learn_talents = talents_of.is_some() && can_learn;
         let mut talents = self.build_talents(frame, talents_of, can_learn);
         self.talent_picks = talent_picks(&talents);
         for (key, pick) in talents.pick_keys.iter_mut().zip(&self.talent_picks) {
@@ -2254,7 +2257,7 @@ impl MatchHud {
                 ))));
             }
             if action.key() == TALENT_TOGGLE_KEY {
-                self.talent_open = !self.talent_open;
+                self.set_talents_open(!self.talent_open);
                 return Ok(Some(HudPress::HudStateChanged));
             }
             if action.key() == TALENT_ATTR_KEY {
