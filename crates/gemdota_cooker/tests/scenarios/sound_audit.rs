@@ -390,11 +390,16 @@ fn every_effect_with_a_sound_is_one_that_a_client_is_shown() {
     let roles = bindings.coverage().into_keys();
     let labels = roles.map(|role| bindings.describe(role));
     let labels: Vec<String> = labels
-        .filter(|label| label.starts_with("Result(modifier_"))
+        .filter_map(|label| {
+            let of = label.strip_prefix("Result(")?.strip_suffix(')')?;
+            let turns = ["applied:", "removed:"].iter();
+            let of = turns.fold(of, |of, turn| of.strip_prefix(turn).unwrap_or(of));
+            of.starts_with("modifier_").then(|| of.to_owned())
+        })
         .collect();
-    let shown = |label: &String| {
+    let shown = |of: &String| {
         let mut effects = EFFECTS.iter().filter(|def| !def.retired && !def.hidden);
-        effects.any(|def| *label == format!("Result({})", def.key))
+        effects.any(|def| *of == def.key)
     };
     println!("{} effects have a sound", labels.len());
     let unseen: Vec<&String> = labels.iter().filter(|label| !shown(label)).collect();

@@ -66,8 +66,10 @@ enum Part {
     Animation,
     /// What a spell does some time after its cast.
     Sequel,
-    /// An effect that is put on or goes away.
-    Effect,
+    /// An effect that is put on.
+    EffectApplied,
+    /// One that goes away, maybe on the tick on which another of its kind is put on.
+    EffectRemoved,
 }
 
 /// A cue that may start with more clips than this, as the score does, is waited for until it names

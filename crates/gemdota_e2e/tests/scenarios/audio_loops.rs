@@ -671,6 +671,35 @@ fn an_effect_is_heard_once_as_it_is_put_on_and_once_as_it_goes_away() {
 }
 
 #[test]
+fn an_effect_that_ends_as_another_of_its_kind_is_put_on_is_heard_to_end_and_to_begin_anew() {
+    let [key, effect] = ["slark_pounce", "modifier_slark_pounce_leash"];
+    let sounds = ["Hero_Slark.Pounce.Leash", "Hero_Slark.Pounce.End"];
+    let effect = EffectId::from_key(effect).expect("a stock effect");
+    let mut stage = Stage::new(&[key]);
+    let (own, foe) = (stage.own, stage.foe);
+    let leashed = |number: u32| {
+        move |_: &Stage, view: &mut WorldView| {
+            lay(view, foe, effect, own, key);
+            let mut units = view.units.iter_mut();
+            let bearer = units.find(|unit| unit.id == foe).expect("the bearer");
+            bearer.effects.last_mut().expect("the leash").key = number;
+        }
+    };
+    stage.show(5, |_, _| {});
+    let heard = [1, 2, 3].map(|number| {
+        stage.show(LATE_ENOUGH, leashed(number));
+        starts(&stage, &sounds)
+    });
+    expect(
+        heard,
+        Expected::contract(
+            "one leash on each tick that puts one on, and the end of the one before with it",
+            [[1, 0], [2, 1], [3, 2]].map(Vec::from),
+        ),
+    );
+}
+
+#[test]
 fn an_effect_that_comes_out_of_the_fog_or_goes_into_it_is_not_heard_to_begin_or_to_end() {
     let [key, effect] = ["slark_pounce", "modifier_slark_pounce_leash"];
     let sounds = ["Hero_Slark.Pounce.Leash", "Hero_Slark.Pounce.End"];

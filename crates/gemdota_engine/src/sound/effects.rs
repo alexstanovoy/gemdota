@@ -35,7 +35,7 @@ impl Tick<'_> {
         for (place, laid) in &now {
             // What a unit bore as it came into sight was put on before that.
             if !before.contains_key(place) && self.scene.before(place.0).is_some() {
-                self.turn(*place, *laid, laid.turns.applied)?;
+                self.turn(*place, *laid, laid.turns.applied, Part::EffectApplied)?;
             }
         }
         for (place, laid) in &before {
@@ -45,14 +45,20 @@ impl Tick<'_> {
                 || self.digest.poses.contains_key(&bearer)
                 || self.is_friend(bearer);
             if is_told && !now.contains_key(place) {
-                self.turn(*place, *laid, laid.turns.removed)?;
+                self.turn(*place, *laid, laid.turns.removed, Part::EffectRemoved)?;
             }
         }
         self.scene.effects = now;
         Ok(())
     }
 
-    fn turn(&mut self, place: Place, laid: Laid, role: Option<Trigger>) -> Result<(), Error> {
+    fn turn(
+        &mut self,
+        place: Place,
+        laid: Laid,
+        role: Option<Trigger>,
+        part: Part,
+    ) -> Result<(), Error> {
         let (bearer, effect, _) = place;
         let Some(hook) = role.and_then(|role| self.desk.inflictor(laid.by, role)) else {
             return Ok(());
@@ -76,11 +82,7 @@ impl Tick<'_> {
         } else {
             return Ok(());
         };
-        let request = self.request(
-            change(self.view.tick, bearer.index()),
-            Part::Effect,
-            origins,
-        );
+        let request = self.request(change(self.view.tick, bearer.index()), part, origins);
         let request = Request {
             key: Key {
                 marker: effect.number(),
