@@ -190,6 +190,33 @@ pub struct OrderRules {
     pub keeps_interaction: bool,
 }
 
+impl OrderRules {
+    /// Whether an order that does not wait is kept from `unit`, which channels something that the
+    /// player wants to go on until Stop or Hold.
+    #[must_use]
+    pub fn hold_back(self, action: Action, unit: &dotaoss_proto::UnitView) -> bool {
+        let breaks_off = action.is_for_group() && !matches!(action, Action::Stop | Action::Hold);
+        if !breaks_off || unit.statuses.bits & dotaoss_proto::StatusFlags::CHANNELLING == 0 {
+            return false;
+        }
+        let channel = unit
+            .action
+            .filter(|action| action.phase == dotaoss_proto::ActionPhase::Channel);
+        let ability = channel.and_then(|channel| match channel.inflictor {
+            Some(dotaoss_proto::Inflictor::Ability(id)) => Some(id),
+            _ => None,
+        });
+        let mut kinds = dotaoss_core::UNIT_KINDS.iter();
+        if unit.active_item() == Some(dotaoss_proto::ItemSlot::TOWN_PORTAL) {
+            self.keeps_teleport
+        } else if ability.is_some() && kinds.any(|kind| kind.interact == ability) {
+            self.keeps_interaction
+        } else {
+            self.keeps_channel
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Input {
     Connect {
@@ -1206,17 +1233,7 @@ impl<S: SessionPort> ClientApp<S> {
                         | Action::DropFromStash(_)
                         | Action::Cheat(_)
                 );
-                let is_group_order = matches!(
-                    action,
-                    Action::Move(_)
-                        | Action::Attack(_)
-                        | Action::Follow(_)
-                        | Action::MoveDirection(_)
-                        | Action::Patrol(_)
-                        | Action::Stop
-                        | Action::Hold
-                        | Action::UnitCheat { .. }
-                );
+                let is_group_order = action.is_for_group();
                 let skip_own_hero = matches!(
                     action,
                     Action::UnitCheat {
@@ -1266,13 +1283,9 @@ impl<S: SessionPort> ClientApp<S> {
                         _ => alloc::vec![None],
                     }
                 };
-                let breaks_off =
-                    is_group_order && !queued && !matches!(action, Action::Stop | Action::Hold);
-                if breaks_off {
-                    let unit = |id: Option<EntityId>| id.or(own_hero);
-                    targets.retain(|&id| {
-                        !unit(id).is_some_and(|id| world.goes_on_channelling(id, self.rules))
-                    });
+                if !queued {
+                    let is_held_back = |id| world.is_held_back(id, action, self.rules);
+                    targets.retain(|&id| !id.or(own_hero).is_some_and(is_held_back));
                     if targets.is_empty() {
                         return Ok(());
                     }

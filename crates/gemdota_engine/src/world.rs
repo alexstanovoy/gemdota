@@ -1828,30 +1828,11 @@ impl World {
         own
     }
 
-    /// Whether a unit channels something that the player wants to go on until Stop or Hold.
-    pub(crate) fn goes_on_channelling(&self, id: EntityId, rules: OrderRules) -> bool {
-        let Some(view) = self.records.back().map(|record| &record.view) else {
-            return false;
-        };
-        let Some(unit) = view.unit(id) else {
-            return false;
-        };
-        let ability = unit
-            .action
-            .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
-            .and_then(|a| match a.inflictor {
-                Some(dotaoss_proto::Inflictor::Ability(id)) => Some(id),
-                _ => None,
-            });
-        let mut kinds = dotaoss_core::UNIT_KINDS.iter();
-        unit.statuses.bits & dotaoss_proto::StatusFlags::CHANNELLING != 0
-            && if unit.active_item() == Some(dotaoss_proto::ItemSlot::TOWN_PORTAL) {
-                rules.keeps_teleport
-            } else if ability.is_some() && kinds.any(|kind| kind.interact == ability) {
-                rules.keeps_interaction
-            } else {
-                rules.keeps_channel
-            }
+    /// Whether an order is kept from a unit by what the player set.
+    pub(crate) fn is_held_back(&self, id: EntityId, action: Action, rules: OrderRules) -> bool {
+        let latest = self.records.back();
+        let unit = latest.and_then(|record| record.view.unit(id));
+        unit.is_some_and(|unit| rules.hold_back(action, unit))
     }
 
     pub fn confirm_target(&self, stamp: Presented, id: EntityId) -> Result<(), InputError> {

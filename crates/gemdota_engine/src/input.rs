@@ -298,6 +298,22 @@ pub enum Action {
 }
 
 impl Action {
+    /// Whether all units in hand are to do it, and not only the first of them.
+    #[must_use]
+    pub const fn is_for_group(self) -> bool {
+        matches!(
+            self,
+            Self::Move(_)
+                | Self::Attack(_)
+                | Self::Follow(_)
+                | Self::MoveDirection(_)
+                | Self::Patrol(_)
+                | Self::Stop
+                | Self::Hold
+                | Self::UnitCheat { .. }
+        )
+    }
+
     pub fn order(self) -> Result<RecordedOrder, InputError> {
         self.recorded(None, QueueMode::Now)
     }
