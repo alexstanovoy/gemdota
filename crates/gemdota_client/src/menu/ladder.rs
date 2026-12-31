@@ -6,7 +6,7 @@ use super::{
     fault_notice_token,
 };
 use gemdota_coordinator::{
-    Answer, AvatarData, AvatarQuery, AvatarVersion, Command, Fault, FaultKind,
+    Answer, AvatarData, AvatarDelta, AvatarQuery, AvatarVersion, Command, Fault, FaultKind,
     Group as CoordinatorGroup, LadderPage, LadderRow as CoordinatorRow, Mode as CoordinatorMode,
     PlayerCard, PlayerId, RequestId,
 };
@@ -32,14 +32,18 @@ const MAX_CONCURRENT_AVATAR_BATCHES: usize = 4;
 /// Maximum untrusted wire avatar PNGs decoded per frame so main-thread UI frames stay smooth.
 pub(super) const MAX_AVATAR_DECODES_PER_FRAME: usize = 2;
 
-/// Minimum time gap between distinct frame decode budgets (1 ms).
-const SAME_FRAME_DECODE_WINDOW_NANOS: u64 = 1_000_000;
-
-/// Fallback backoff when a failed avatar batch omits `retry_after` (1 s).
+/// Wait after the first refused avatar batch that omits `retry_after` (1 s), doubled by each
+/// further refusal in a row.
 const DEFAULT_AVATAR_RETRY_NANOS: u64 = 1_000_000_000;
 
-/// Upper bound on coordinator-supplied avatar retry backoffs (60 s).
+/// Upper bound on every avatar retry wait, whether supplied by the coordinator or doubled (60 s).
 const MAX_AVATAR_RETRY_NANOS: u64 = 60_000_000_000;
+
+/// Doublings after which [`DEFAULT_AVATAR_RETRY_NANOS`] has reached [`MAX_AVATAR_RETRY_NANOS`].
+const MAX_AVATAR_RETRY_DOUBLINGS: u32 = 6;
+
+const _: () =
+    assert!(DEFAULT_AVATAR_RETRY_NANOS << MAX_AVATAR_RETRY_DOUBLINGS >= MAX_AVATAR_RETRY_NANOS);
 
 /// Wire avatar payload queued for budgeted per-frame PNG decoding.
 pub(super) struct PendingAvatarDecode {
@@ -89,16 +93,19 @@ pub(super) struct LadderState {
     pub visible_range: Range<usize>,
     /// Accounts already checked for avatar updates within the current ladder snapshot.
     pub avatars_checked: BTreeSet<PlayerId>,
-    /// In-flight `Command::Avatars` batches tagged by service key and queried account IDs.
-    pub avatar_requests: BTreeMap<RequestId, (ServiceKey, Vec<PlayerId>)>,
+    /// In-flight `Command::Avatars` batches tagged by service key, as they were asked: an entry
+    /// asked about by its cached version can be evicted before the reply calls it unchanged.
+    pub avatar_requests: BTreeMap<RequestId, (ServiceKey, Vec<AvatarQuery>)>,
     /// Deduplicated accounts awaiting batched `Command::Avatars` dispatch.
     pub avatar_queue: VecDeque<PlayerId>,
     /// Earliest monotonic instant at which another `Command::Avatars` batch may be sent after a fault.
     pub avatar_retry_after: Option<Instant>,
+    /// Waits in a row that ended in another refusal without `retry_after`.
+    pub avatar_refusals: u32,
     /// Wire avatar payloads waiting for budgeted per-frame PNG decoding.
     pub pending_avatar_decodes: VecDeque<PendingAvatarDecode>,
-    /// Frame timestamp and decode count enforcing [`MAX_AVATAR_DECODES_PER_FRAME`].
-    pub decode_budget: Option<(Instant, usize)>,
+    /// Frame that has spent its [`MAX_AVATAR_DECODES_PER_FRAME`]; a host may step it twice.
+    pub decoded_at: Option<Instant>,
     /// In-flight own `Command::SetAvatar` requests to refresh cached version on `Answer::Done`.
     pub own_avatar_set_requests: BTreeSet<RequestId>,
     /// In-flight own `Command::RemoveAvatar` requests to clear cached entry on `Answer::Done`.
@@ -123,8 +130,9 @@ impl LadderState {
         self.avatar_requests.clear();
         self.avatar_queue.clear();
         self.avatar_retry_after = None;
+        self.avatar_refusals = 0;
         self.pending_avatar_decodes.clear();
-        self.decode_budget = None;
+        self.decoded_at = None;
     }
 
     pub fn on_service_change(&mut self, on_ladder_page: bool) {
@@ -139,8 +147,9 @@ impl LadderState {
         self.avatar_requests.clear();
         self.avatar_queue.clear();
         self.avatar_retry_after = None;
+        self.avatar_refusals = 0;
         self.pending_avatar_decodes.clear();
-        self.decode_budget = None;
+        self.decoded_at = None;
         self.own_avatar_set_requests.clear();
         self.own_avatar_remove_requests.clear();
         if self.from_service {
@@ -190,7 +199,7 @@ impl LadderState {
             || self
                 .avatar_requests
                 .values()
-                .any(|(_, batch)| batch.contains(&player))
+                .any(|(_, batch)| batch.iter().any(|query| query.player == player))
             || self
                 .pending_avatar_decodes
                 .iter()
@@ -486,15 +495,11 @@ impl MenuStage {
             self.ladder.pending_avatar_decodes.clear();
             return;
         };
-        let same_frame = self.ladder.decode_budget.is_some_and(|(stamp, _)| {
-            at.since(stamp)
-                .is_ok_and(|d| d.nanos() < SAME_FRAME_DECODE_WINDOW_NANOS)
-        });
-        let (frame_stamp, mut decoded_now) = if same_frame {
-            self.ladder.decode_budget.unwrap_or((at, 0))
-        } else {
-            (at, 0)
-        };
+        if self.ladder.decoded_at == Some(at) || self.ladder.pending_avatar_decodes.is_empty() {
+            return;
+        }
+        self.ladder.decoded_at = Some(at);
+        let mut decoded_now = 0;
         let mut changed = false;
         while decoded_now < MAX_AVATAR_DECODES_PER_FRAME {
             let Some(next) = self.ladder.pending_avatar_decodes.pop_front() else {
@@ -519,7 +524,6 @@ impl MenuStage {
             changed |= entry_changed;
             decoded_now += 1;
         }
-        self.ladder.decode_budget = Some((frame_stamp, decoded_now));
         if changed {
             self.bump_dashboard_revision();
         }
@@ -602,11 +606,12 @@ impl MenuStage {
                     cached: self.avatar_cache.version(&service, player),
                 })
                 .collect();
-            let request = self.desk.ask(at_duration(at), Command::Avatars(queries));
+            let command = Command::Avatars(queries.clone());
+            let request = self.desk.ask(at_duration(at), command);
             self.ladder.internal_requests.insert(request);
             self.ladder
                 .avatar_requests
-                .insert(request, (service.clone(), batch));
+                .insert(request, (service.clone(), queries));
         }
     }
 
@@ -812,88 +817,97 @@ impl MenuStage {
         }
         match result {
             Ok(Answer::Avatars(deltas)) => {
-                let queried_set: BTreeSet<PlayerId> = queried.iter().copied().collect();
-                let mut updated_players = BTreeSet::new();
-                let mut removed_any = false;
-                for delta in deltas {
-                    if !queried_set.contains(&delta.player) {
-                        continue;
-                    }
-                    updated_players.insert(delta.player);
-                    match &delta.avatar {
-                        Some(data) => {
-                            if self.avatar_cache.version(&service, delta.player)
-                                == Some(data.version)
-                            {
-                                self.avatar_cache.touch(&service, delta.player);
-                            } else {
-                                self.ladder.enqueue_avatar_decode(
-                                    service.clone(),
-                                    delta.player,
-                                    data.clone(),
-                                );
-                            }
-                        }
-                        None => {
-                            self.ladder.pending_avatar_decodes.retain(|item| {
-                                !(item.service == service && item.player == delta.player)
-                            });
-                            removed_any |= self.avatar_cache.remove(&service, delta.player);
-                        }
-                    }
-                }
-                for player in queried {
-                    if !updated_players.contains(&player) {
-                        self.avatar_cache.touch(&service, player);
-                    }
-                }
-                if removed_any {
-                    self.bump_dashboard_revision();
-                }
-                self.pump_avatar_decodes(at);
+                self.ladder.avatar_refusals = 0;
+                self.apply_avatar_deltas(&service, &queried, deltas);
             }
-            Err(fault) => {
-                self.on_avatar_batch_fault(at, &service, &queried, fault);
-            }
+            Err(fault) => self.on_avatar_batch_fault(at, &service, &queried, fault),
             _ => {}
         }
         true
+    }
+
+    /// Queues new pictures for decoding, drops removed ones, and keeps those called unchanged.
+    fn apply_avatar_deltas(
+        &mut self,
+        service: &ServiceKey,
+        queried: &[AvatarQuery],
+        deltas: &[AvatarDelta],
+    ) {
+        let asked: BTreeSet<PlayerId> = queried.iter().map(|query| query.player).collect();
+        let mut updated = BTreeSet::new();
+        let mut removed_any = false;
+        for delta in deltas.iter().filter(|delta| asked.contains(&delta.player)) {
+            let player = delta.player;
+            updated.insert(player);
+            match &delta.avatar {
+                Some(data) if self.avatar_cache.version(service, player) == Some(data.version) => {
+                    self.avatar_cache.touch(service, player);
+                }
+                Some(data) => {
+                    self.ladder
+                        .enqueue_avatar_decode(service.clone(), player, data.clone());
+                }
+                None => {
+                    self.ladder
+                        .pending_avatar_decodes
+                        .retain(|item| !(item.service == *service && item.player == player));
+                    removed_any |= self.avatar_cache.remove(service, player);
+                }
+            }
+        }
+        let mut evicted = Vec::new();
+        for query in queried.iter().filter(|q| !updated.contains(&q.player)) {
+            self.avatar_cache.touch(service, query.player);
+            let is_gone = self.avatar_cache.version(service, query.player).is_none();
+            if query.cached.is_some() && is_gone {
+                evicted.push(query.player);
+            }
+        }
+        self.forget_checked_avatars(service, &evicted);
+        if removed_any {
+            self.bump_dashboard_revision();
+        }
+    }
+
+    /// Lets the avatars of `players` be asked for again: those of visible ladder rows with the next
+    /// frame, and those of an open profile card or the signed-in account at once.
+    fn forget_checked_avatars(&mut self, service: &ServiceKey, players: &[PlayerId]) {
+        let inspected = self.ladder.inspected.as_ref().map(|card| card.player);
+        let own_card = self.ladder.own_card.as_ref();
+        let own = own_card
+            .filter(|card| card.avatar.is_some())
+            .map(|card| card.player);
+        for &player in players {
+            self.ladder.avatars_checked.remove(&player);
+            if inspected == Some(player) || own == Some(player) {
+                self.ladder.queue_avatar(service, player);
+            }
+        }
     }
 
     fn on_avatar_batch_fault(
         &mut self,
         at: Instant,
         service: &ServiceKey,
-        queried: &[PlayerId],
+        queried: &[AvatarQuery],
         fault: &Fault,
     ) {
-        for &player in queried {
-            self.ladder.avatars_checked.remove(&player);
-        }
-        let wait_nanos = fault
-            .retry_after
-            .map(|d| d.as_nanos().min(u128::from(MAX_AVATAR_RETRY_NANOS)) as u64)
-            .unwrap_or(DEFAULT_AVATAR_RETRY_NANOS)
-            .max(1);
-        if let Ok(due) = at.after(EngineDuration::from_nanos(wait_nanos)) {
-            let next_due = match self.ladder.avatar_retry_after {
-                Some(existing) if existing > due => existing,
-                _ => due,
-            };
-            self.ladder.avatar_retry_after = Some(next_due);
-        }
-        let inspected_player = self.ladder.inspected.as_ref().map(|p| p.player);
-        let own_sync_player = self
-            .ladder
-            .own_card
-            .as_ref()
-            .filter(|c| c.avatar.is_some())
-            .map(|c| c.player);
-        for &player in queried {
-            if inspected_player == Some(player) || own_sync_player == Some(player) {
-                self.ladder.queue_avatar(service, player);
+        let running = self.ladder.avatar_retry_after.filter(|&due| at < due);
+        let wait_nanos = match fault.retry_after {
+            Some(wait) => u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX).max(1),
+            None => {
+                let doublings = self.ladder.avatar_refusals.min(MAX_AVATAR_RETRY_DOUBLINGS);
+                // Batches refused together are one refusal.
+                self.ladder.avatar_refusals = doublings + u32::from(running.is_none());
+                DEFAULT_AVATAR_RETRY_NANOS << doublings
             }
+        };
+        let wait = EngineDuration::from_nanos(wait_nanos.min(MAX_AVATAR_RETRY_NANOS));
+        if let Ok(due) = at.after(wait) {
+            self.ladder.avatar_retry_after = running.max(Some(due));
         }
+        let players: Vec<PlayerId> = queried.iter().map(|query| query.player).collect();
+        self.forget_checked_avatars(service, &players);
     }
 
     /// Synchronizes own cached remote avatar when `SetAvatar` or `RemoveAvatar` completes.

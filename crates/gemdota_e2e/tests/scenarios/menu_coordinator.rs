@@ -3598,6 +3598,134 @@ fn ladder_scroll_100_rows_evicts_and_refetches_visible_avatars() {
 }
 
 #[test]
+fn avatars_evicted_while_the_service_calls_them_unchanged_are_fetched_again() {
+    let (mut client, mut clock, handle, link) = league_client(8052, MenuCapabilities::default());
+    let page = || gemdota_coordinator::LadderPage {
+        mode: Mode::SoloMid,
+        group: gemdota_coordinator::Group::Humans,
+        prefix: String::new(),
+        rows: (0..100u64)
+            .map(|i| scripted_ladder_row(1001 + i, i as u32 + 1, &format!("P_{i:03}"), 3000))
+            .collect(),
+        own: None,
+    };
+    click_panel_path(&mut client, &mut clock, &["TopBarLearn"], 20);
+    let of_page = answer_ladder(&mut client, &mut clock, &handle, link, page());
+    let _ = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+    let top = visible_ladder_rows(&client, 100);
+
+    // The rows come again, and the service takes its time to say that no picture has changed.
+    click_panel_path(&mut client, &mut clock, &["LadderMode0"], 0);
+    let of_mode = answer_ladder(&mut client, &mut clock, &handle, link, page());
+    expect(
+        [of_page, of_mode],
+        Expected::contract(
+            "the page and the tab of the mode ask for the rows",
+            [true; 2],
+        ),
+    );
+    let held: Vec<_> = handle
+        .take_recorded()
+        .into_iter()
+        .filter_map(|asked| match asked.command {
+            CoordinatorCommand::Avatars(queries) => Some((asked.request, queries)),
+            _ => None,
+        })
+        .collect();
+    let asks_by_version = held
+        .iter()
+        .flat_map(|(_, queries)| queries)
+        .filter(|query| query.cached.is_some())
+        .count();
+    while !visible_ladder_rows(&client, 100).contains(&99) {
+        scroll_ladder(&mut client, &mut clock, -5);
+        let _ = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+    }
+    scroll_ladder(&mut client, &mut clock, 300);
+    let _ = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+    let evicted = top
+        .iter()
+        .filter(|row| !panel_avatar_bound(&client, &[&format!("LadderRow{row}")]))
+        .count();
+    for (request, _) in held {
+        handle.push_event(Event::Answered {
+            request,
+            result: Ok(Answer::Avatars(Vec::new())),
+        });
+    }
+    deliver_msg(&mut client, &mut clock, link, b"unchanged");
+    let _ = answer_recorded_avatar_batches(&mut client, &mut clock, &handle, link);
+    expect(
+        (
+            asks_by_version >= top.len(),
+            evicted == top.len(),
+            visible_ladder_rows(&client, 100) == top,
+            all_visible_rows_match_rgb(&mut client, &mut clock, &top, 1001),
+        ),
+        Expected::contract(
+            "every row that lost its picture while the service was asked about it has it again",
+            (true, true, true, true),
+        ),
+    );
+}
+
+/// Answers the last query for a ladder, if there is one.
+fn answer_ladder(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    handle: &ScriptHandle,
+    link: LinkId,
+    page: gemdota_coordinator::LadderPage,
+) -> bool {
+    let asked = handle.take_recorded().into_iter().rev();
+    let mut ladders = asked.filter(|r| matches!(r.command, CoordinatorCommand::Ladder { .. }));
+    let Some(ladder) = ladders.next() else {
+        return false;
+    };
+    handle.push_event(Event::Answered {
+        request: ladder.request,
+        result: Ok(Answer::Ladder(page)),
+    });
+    deliver_msg(client, clock, link, b"ladder");
+    true
+}
+
+/// What the service says at once in reply to a search takes effect with the key, not a frame later.
+#[test]
+fn enter_in_the_ladder_search_applies_a_match_assigned_with_the_reply() {
+    let (mut client, mut clock, handle, _) = league_client(8053, MenuCapabilities::default());
+    click_panel_path(&mut client, &mut clock, &["TopBarLearn"], 20);
+    type_into(&mut client, &mut clock, "LadderSearch", "mid");
+    drop(handle.take_recorded());
+    drop(client.drain_host_commands());
+    handle.queue_reaction(Reaction::Answer {
+        result: Err(FaultKind::AlreadyPlaying.into()),
+        events: vec![Event::Assigned(dual_endpoint_assignment())],
+    });
+    send_key(&mut client, &mut clock, "Enter", true);
+    let asked: Vec<_> = recorded_commands(&handle);
+    expect(
+        (
+            asked,
+            connect_addresses(&client.drain_host_commands()),
+            client.phase(),
+        ),
+        Expected::contract(
+            "Enter asks for the prefix, and the match that comes with the reply is joined",
+            (
+                vec![CoordinatorCommand::Ladder {
+                    mode: Mode::SoloMid,
+                    group: gemdota_coordinator::Group::Humans,
+                    prefix: "mid".into(),
+                }],
+                vec!["tls://game.example.org:20003".to_owned()],
+                Phase::Connecting,
+            ),
+        ),
+    );
+}
+
+#[test]
 fn throttled_avatar_batch_honors_retry_after_and_recovers() {
     use gemdota_coordinator::Fault;
     let (mut client, mut clock, handle, link) = league_client(8055, MenuCapabilities::default());

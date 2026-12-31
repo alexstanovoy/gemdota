@@ -5002,6 +5002,7 @@ mod tests {
         });
         let t2 = gemdota_engine::api::Manual::instant(2_016_000_000);
         let _ = stage.on_coordinator_message(t2, link, b"av1", false);
+        let _ = stage.step_coordinator(t2, Phase::Offline, false);
         let svc = stage.active_avatar_service_key().expect("service key");
         assert!(stage.avatar_cache.get(&svc, PlayerId(10)).is_some());
 
@@ -5038,6 +5039,8 @@ mod tests {
             }])),
         });
         let _ = stage.on_coordinator_message(t2, link, b"av2", false);
+        let t3 = gemdota_engine::api::Manual::instant(2_032_000_000);
+        let _ = stage.step_coordinator(t3, Phase::Offline, false);
         assert_eq!(
             stage.avatar_cache.version(&svc, PlayerId(10)),
             Some(peer_v2)
@@ -5135,23 +5138,20 @@ mod tests {
         let (mut stage, handle, link) = scripted_league_stage();
         let mut t = 2_000_000_000u64;
         deliver_avatar_batch(&mut stage, &handle, link, 16, &mut t);
-        assert_eq!(
-            stage.avatar_cache.decode_attempts(),
-            ladder::MAX_AVATAR_DECODES_PER_FRAME
-        );
-        assert_eq!(
-            stage.ladder.pending_avatar_decodes.len(),
-            16 - ladder::MAX_AVATAR_DECODES_PER_FRAME
-        );
-        for _ in 0..10 {
+        let mut decoded = vec![stage.avatar_cache.decode_attempts()];
+        for _ in 0..8 {
+            // A page steps its coordinator twice in a frame, both times at the time of the frame.
+            for _ in 0..2 {
+                let at = gemdota_engine::api::Manual::instant(t);
+                let _ = stage.step_coordinator(at, Phase::Offline, false);
+            }
+            decoded.push(stage.avatar_cache.decode_attempts());
             t += 16_000_000;
-            let _ = stage.step_coordinator(
-                gemdota_engine::api::Manual::instant(t),
-                Phase::Offline,
-                false,
-            );
         }
-        assert_eq!(stage.avatar_cache.decode_attempts(), 16);
+        let two_a_frame: Vec<usize> = (0..=8)
+            .map(|frame| frame * ladder::MAX_AVATAR_DECODES_PER_FRAME)
+            .collect();
+        assert_eq!(decoded, two_a_frame);
         assert!(stage.ladder.pending_avatar_decodes.is_empty());
 
         assert!(stage.avatars().is_some());
@@ -5161,6 +5161,34 @@ mod tests {
             assert!(stage.avatars().is_some());
         }
         assert_eq!(stage.avatar_sheet.rebuilds(), rebuilds_before);
+    }
+
+    #[test]
+    fn avatar_refusals_without_retry_after_double_the_wait_up_to_a_minute() {
+        const STEP_MILLIS: u64 = 100;
+        let (mut stage, handle, link) = scripted_league_stage();
+        let mut t = 2_000_000_000u64;
+        deliver_avatar_batch(&mut stage, &handle, link, 1, &mut t);
+        let decodes = gemdota_engine::api::Manual::instant(t);
+        let _ = stage.step_coordinator(decodes, Phase::Offline, false);
+        stage.ladder.avatars_checked.clear();
+        t += 16_000_000;
+        let mut asked_at = Vec::new();
+        for step in 0..2_500u64 {
+            let at = gemdota_engine::api::Manual::instant(t + step * STEP_MILLIS * 1_000_000);
+            let _ = stage.step_coordinator(at, Phase::Offline, false);
+            for asked in handle.take_recorded() {
+                assert!(matches!(asked.command, Command::Avatars(_)));
+                asked_at.push(step * STEP_MILLIS / 1_000);
+                handle.push_event(Event::Answered {
+                    request: asked.request,
+                    result: Err(FaultKind::NotAllowed.into()),
+                });
+                let _ = stage.on_coordinator_message(at, link, b"refused", false);
+            }
+        }
+        let waits: Vec<u64> = asked_at.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
     }
 
     #[test]
