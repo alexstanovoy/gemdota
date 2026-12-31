@@ -123,13 +123,26 @@ pub const fn map_game_transport(transport: WireTransport) -> GameTransport {
     }
 }
 
+/// The bit in the first byte of [`RulesetInfo::info`] that marks a hero demo of DotaOSS: one player
+/// with cheats on a map of its own, which nobody queues or opens a lobby for.
+const INFO_DEMO: u8 = 1;
+
+fn is_hero_demo(ruleset: &RulesetInfo) -> bool {
+    let flags = ruleset.info.first();
+    flags.is_some_and(|flags| flags & INFO_DEMO != 0)
+}
+
+/// How well a ruleset suits new lobbies, of which the greatest wins: the build of this client, then
+/// what the service prefers, then one without a ladder. A lobby of a rated one is not rated either.
+type LobbyFitness = (bool, bool, bool);
+
 /// Bidirectional index between protocol rulesets and coordinator modes/queues.
 #[derive(Clone, Debug, Default)]
 pub struct RulesetCatalog {
     queues_by_key: BTreeMap<(u8, bool), (RulesetId, Audience)>,
     ladder_by_mode: BTreeMap<u8, RulesetId>,
-    /// `(ruleset_id, exact_fingerprint_match, is_lobby_default)` per mode discriminant.
-    lobby_by_mode: BTreeMap<u8, (RulesetId, bool, bool)>,
+    /// The ruleset of new lobbies per mode discriminant, with how well it suits them.
+    lobby_by_mode: BTreeMap<u8, (RulesetId, LobbyFitness)>,
     ruleset_to_queue: BTreeMap<RulesetId, Queue>,
     ruleset_to_mode: BTreeMap<RulesetId, Mode>,
     /// How many players need a seat before a lobby of the ruleset can start.
@@ -141,12 +154,13 @@ impl RulesetCatalog {
     ///
     /// Rulesets whose `game_fingerprint` matches `expected_fingerprint` take
     /// priority; rulesets whose `game == "dotaoss"` serve as fallback so build
-    /// mismatches still reach `GameVersionMismatch` -> `FaultKind::OtherBuild`.
+    /// mismatches still reach `GameVersionMismatch` -> `FaultKind::OtherBuild`. Hero demos are left
+    /// out, as they look like Solo Mid by their teams.
     #[must_use]
     pub fn from_rulesets(rulesets: &[RulesetInfo], expected_fingerprint: u64) -> Self {
         let mut catalog = Self::default();
         for exact_only in [true, false] {
-            for ruleset in rulesets {
+            for ruleset in rulesets.iter().filter(|ruleset| !is_hero_demo(ruleset)) {
                 let matches_build = ruleset.game_fingerprint == expected_fingerprint;
                 let matches_game = ruleset.game.eq_ignore_ascii_case(DOTAOSS_GAME_LABEL);
                 if exact_only && !matches_build {
@@ -189,19 +203,12 @@ impl RulesetCatalog {
                         .ladder_by_mode
                         .entry(mode_key)
                         .or_insert_with(|| ruleset.id.clone());
-                } else {
-                    let should_insert = match catalog.lobby_by_mode.get(&mode_key) {
-                        None => true,
-                        Some(&(_, prev_exact, prev_default)) => {
-                            exact_only == prev_exact && ruleset.lobby_default && !prev_default
-                        }
-                    };
-                    if should_insert {
-                        catalog.lobby_by_mode.insert(
-                            mode_key,
-                            (ruleset.id.clone(), exact_only, ruleset.lobby_default),
-                        );
-                    }
+                }
+                let fitness = (matches_build, ruleset.lobby_default, !ruleset.rated);
+                let held = catalog.lobby_by_mode.get(&mode_key);
+                if held.is_none_or(|&(_, held)| held < fitness) {
+                    let suited = (ruleset.id.clone(), fitness);
+                    catalog.lobby_by_mode.insert(mode_key, suited);
                 }
             }
         }
@@ -237,14 +244,8 @@ impl RulesetCatalog {
     /// Looks up the custom lobby ruleset for `mode`.
     #[must_use]
     pub fn lobby_ruleset(&self, mode: Mode) -> Option<&RulesetId> {
-        self.lobby_by_mode
-            .get(&mode_discriminant(mode))
-            .map(|(id, _, _)| id)
-            .or_else(|| {
-                self.queues_by_key
-                    .get(&(mode_discriminant(mode), false))
-                    .map(|(id, _)| id)
-            })
+        let suited = self.lobby_by_mode.get(&mode_discriminant(mode));
+        suited.map(|(id, _)| id)
     }
 
     /// Resolves a wire `RulesetId` back to its coordinator [`Queue`].
@@ -682,6 +683,107 @@ mod tests {
         let dirty = " \u{202e}Hero\x07\nName\u{200b} ";
         assert_eq!(sanitize_display_text(dirty, 20), "HeroName");
         assert_eq!(sanitize_display_text("abcdefghij", 4), "abcd");
+    }
+
+    /// A ruleset of this build without a queue, which everybody can play.
+    fn ruleset(id: &str, teams: &[u8], is_rated: bool) -> RulesetInfo {
+        RulesetInfo {
+            id: RulesetId(id.into()),
+            name: id.into(),
+            game: "dotaoss".into(),
+            game_fingerprint: 42,
+            teams: teams.to_vec(),
+            rated: is_rated,
+            info: Vec::new(),
+            audience: Audience::Everyone,
+            lobby_min_players: 1,
+            lobby_default: false,
+            games_per_account: radovid_proto::AccountGameLimit::Limited(1),
+            rating_ruleset: None,
+            rating_window: None,
+        }
+    }
+
+    fn hero_demo() -> RulesetInfo {
+        RulesetInfo {
+            info: vec![INFO_DEMO],
+            audience: Audience::HumansOnly,
+            ..ruleset("demo", SOLO_MID_TEAMS, false)
+        }
+    }
+
+    fn lobby_rulesets(rulesets: &[RulesetInfo]) -> [Option<String>; 2] {
+        let catalog = RulesetCatalog::from_rulesets(rulesets, 42);
+        let of_mode = |mode| catalog.lobby_ruleset(mode).map(|id| id.0.clone());
+        [Mode::AllPick, Mode::SoloMid].map(of_mode)
+    }
+
+    #[test]
+    fn a_hero_demo_is_in_no_list_though_its_teams_are_those_of_solo_mid() {
+        let window = radovid_proto::RatingWindow {
+            initial: 1,
+            widen_per_minute: 1,
+            maximum: 1,
+        };
+        let demo = RulesetInfo {
+            rating_window: Some(window),
+            ..hero_demo()
+        };
+        for is_rated in [false, true] {
+            let demo = RulesetInfo {
+                rated: is_rated,
+                ..demo.clone()
+            };
+            let catalog = RulesetCatalog::from_rulesets(&[demo], 42);
+            assert_eq!(catalog.available_queues(), []);
+            assert_eq!(catalog.lobby_ruleset(Mode::SoloMid), None);
+            assert_eq!(catalog.ladder_ruleset(Mode::SoloMid), None);
+            assert_eq!(catalog.mode_for_ruleset(&RulesetId("demo".into())), None);
+        }
+        // Other bits of the byte mean something else.
+        let mut other = ruleset("later", SOLO_MID_TEAMS, false);
+        other.info = vec![2, INFO_DEMO];
+        assert_eq!(lobby_rulesets(&[other]), [None, Some("later".into())]);
+    }
+
+    #[test]
+    fn a_lobby_takes_the_default_of_the_service_and_else_a_ruleset_without_a_ladder() {
+        let mut full = ruleset("full", ALL_PICK_TEAMS, true);
+        full.lobby_default = true;
+        let shipped = [
+            full,
+            ruleset("solo_mid", SOLO_MID_TEAMS, true),
+            hero_demo(),
+            ruleset("full_unranked", ALL_PICK_TEAMS, false),
+            ruleset("solo_mid_unranked", SOLO_MID_TEAMS, false),
+        ];
+        let suited = [Some("full".into()), Some("solo_mid_unranked".into())];
+        assert_eq!(lobby_rulesets(&shipped), suited);
+        let mut reversed = shipped;
+        reversed.reverse();
+        assert_eq!(lobby_rulesets(&reversed), suited, "in whatever order");
+    }
+
+    #[test]
+    fn a_service_with_only_rated_rulesets_has_lobbies_of_them() {
+        let rated = [
+            ruleset("full", ALL_PICK_TEAMS, true),
+            ruleset("solo_mid", SOLO_MID_TEAMS, true),
+        ];
+        let suited = [Some("full".into()), Some("solo_mid".into())];
+        assert_eq!(lobby_rulesets(&rated), suited);
+    }
+
+    #[test]
+    fn the_build_of_the_client_goes_before_the_default_of_the_service() {
+        let mut other_build = ruleset("other_build", ALL_PICK_TEAMS, false);
+        other_build.game_fingerprint = 43;
+        other_build.lobby_default = true;
+        let own_build = ruleset("own_build", ALL_PICK_TEAMS, true);
+        let both = [other_build.clone(), own_build];
+        assert_eq!(lobby_rulesets(&both), [Some("own_build".into()), None]);
+        let suited = [Some("other_build".into()), None];
+        assert_eq!(lobby_rulesets(&[other_build]), suited);
     }
 
     #[test]

@@ -3,7 +3,8 @@ use super::{ConnId, ServerAction, TestCoordinator};
 use radovid_proto::{
     AccountId, Audience, ClientMsg, Error as WireError, Event as WireEvent, LOBBY_COUNTDOWN_MS,
     LOBBY_NO_SLOT, LobbyId, LobbyMember, LobbyState, LobbySummary, MAX_LOBBY_LIST,
-    MAX_LOBBY_MEMBERS, Reply, RulesetId, Secret, ServerMsg, valid_lobby_name, valid_lobby_password,
+    MAX_LOBBY_MEMBERS, Reply, RulesetId, RulesetInfo, Secret, ServerMsg, valid_lobby_name,
+    valid_lobby_password,
 };
 
 type Actions = Vec<(ConnId, ServerAction)>;
@@ -39,6 +40,10 @@ impl Lobby {
         members.filter(|member| member.slot != LOBBY_NO_SLOT)
     }
 
+    fn has_room(&self) -> bool {
+        self.members.len() < MAX_LOBBY_MEMBERS
+    }
+
     fn unready(&mut self) {
         for member in &mut self.members {
             member.is_ready = false;
@@ -50,6 +55,18 @@ impl TestCoordinator {
     /// Tells whether the unrated rulesets have cheats for a lobby to turn on. They do at first.
     pub fn set_lobby_cheats(&mut self, are_offered: bool) {
         self.has_lobby_cheats = are_offered;
+    }
+
+    /// Offers these rulesets to whoever connects from now on.
+    pub fn set_rulesets(&mut self, rulesets: Vec<RulesetInfo>) {
+        self.rulesets = rulesets;
+    }
+
+    /// The ruleset of a lobby, by its name.
+    #[must_use]
+    pub fn lobby_ruleset(&self, name: &str) -> Option<&RulesetId> {
+        let lobby = self.lobbies.values().find(|lobby| lobby.name == name);
+        lobby.map(|lobby| &lobby.ruleset)
     }
 
     /// Gives all lobbies teams of these sizes.
@@ -131,7 +148,8 @@ impl TestCoordinator {
             let is_found = [&lobby.name, &owner.nickname]
                 .iter()
                 .any(|text| text.to_lowercase().contains(&query));
-            let is_open = lobby.starts_at_ms.is_none() && self.free_slot(lobby).is_some();
+            let is_free = lobby.has_room() && self.free_slot(lobby).is_some();
+            let is_open = lobby.starts_at_ms.is_none() && is_free;
             (is_found && is_open).then(|| LobbySummary {
                 id: lobby.id,
                 name: lobby.name.clone(),
@@ -152,6 +170,8 @@ impl TestCoordinator {
         }
     }
 
+    /// Answers a request, and then tells everybody what came of it: a connection writes its answer
+    /// before the news.
     pub(super) fn handle_lobby_msg(
         &mut self,
         conn: ConnId,
@@ -160,10 +180,12 @@ impl TestCoordinator {
         msg: ClientMsg,
         out: &mut Actions,
     ) {
-        match self.answer_lobby_msg(account, msg, out) {
+        let mut news = Actions::new();
+        match self.answer_lobby_msg(account, msg, &mut news) {
             Ok(reply) => self.push_reply(out, conn, seq, reply),
             Err(error) => self.push_refused(out, conn, seq, error),
         }
+        out.append(&mut news);
     }
 
     fn answer_lobby_msg(
@@ -312,7 +334,7 @@ impl TestCoordinator {
                 return Err(WireError::Starting);
             }
             let slot = self.free_slot(room).ok_or(WireError::LobbyFull)?;
-            if room.members.len() >= MAX_LOBBY_MEMBERS {
+            if !room.has_room() {
                 return Err(WireError::LobbyFull);
             }
             match (password, &room.password) {

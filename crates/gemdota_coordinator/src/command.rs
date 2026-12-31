@@ -210,7 +210,8 @@ pub enum Command {
     /// Opens a lobby and takes a seat in it.
     CreateLobby(LobbyTerms),
     /// Replaces all terms of the own lobby but its name, which stays. No password opens it to
-    /// everybody, and everybody has to get ready again.
+    /// everybody, and everybody has to get ready again. Cheats come last: an answer of
+    /// [`FaultKind::NoCheats`](crate::FaultKind::NoCheats) means that all the other terms hold.
     ChangeLobby(LobbyTerms),
     /// Turns the cheats of the own lobby on or off, and leaves its other terms as they are, also a
     /// password that is not known here. Everybody has to get ready again.

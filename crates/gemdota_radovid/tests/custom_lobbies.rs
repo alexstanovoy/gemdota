@@ -10,6 +10,7 @@ use gemdota_radovid::{
     RadovidConnector,
     fixture::{AccountKind, ConnId, ServerAction, TestCoordinator},
 };
+use radovid_proto::{AccountGameLimit, Audience, MAX_LOBBY_MEMBERS, RulesetId, RulesetInfo};
 use std::time::Duration;
 
 const FINGERPRINT: u64 = 0x1122_3344_5566_7788;
@@ -34,8 +35,12 @@ struct Table {
 impl Table {
     /// A service with these players logged in.
     fn of(logins: &[&'static str]) -> Self {
+        Self::at(TestCoordinator::new(FINGERPRINT), logins)
+    }
+
+    fn at(server: TestCoordinator, logins: &[&'static str]) -> Self {
         let mut table = Self {
-            server: TestCoordinator::new(FINGERPRINT),
+            server,
             players: Vec::new(),
             requests: 0,
         };
@@ -297,6 +302,11 @@ fn every_refusal_tells_what_is_wrong() {
 
     table.does(0, Command::CreateLobby(terms("Taken")));
     let lobby = table.room(0).expect("the lobby").lobby;
+    // Not even a lobby that asks for none is sent a password that no lobby can have.
+    for password in ["", &"x".repeat(33), &"x".repeat(1025), "line\nbreak"] {
+        let impossible = join(lobby, Some(password));
+        assert_eq!(table.refuses(1, impossible), FaultKind::BadLobbyPassword);
+    }
     let again = Command::CreateLobby(terms("TAKEN"));
     assert_eq!(table.refuses(1, again), FaultKind::LobbyNameTaken);
     let start = || Command::SetReady(true);
@@ -350,6 +360,29 @@ fn a_lobby_without_a_free_seat_is_full_and_not_listed() {
 }
 
 #[test]
+fn a_lobby_with_as_many_players_as_it_can_have_is_not_listed_though_seats_are_free() {
+    const GUESTS: [&str; 33] = [
+        "g_01", "g_02", "g_03", "g_04", "g_05", "g_06", "g_07", "g_08", "g_09", "g_10", "g_11",
+        "g_12", "g_13", "g_14", "g_15", "g_16", "g_17", "g_18", "g_19", "g_20", "g_21", "g_22",
+        "g_23", "g_24", "g_25", "g_26", "g_27", "g_28", "g_29", "g_30", "g_31", "g_32", "g_33",
+    ];
+    let mut table = Table::of(&GUESTS);
+    table.does(0, Command::CreateLobby(terms("Crowd")));
+    let lobby = table.room(0).expect("the lobby").lobby;
+    let last = GUESTS.len() - 1;
+    for guest in 1..last {
+        assert_eq!(table.lobbies(last, "").len(), 1);
+        table.does(guest, join(lobby, None));
+        table.does(guest, Command::TakeSlot(None));
+    }
+    let room = table.room(0).expect("the lobby");
+    assert_eq!(room.members.len(), MAX_LOBBY_MEMBERS);
+    assert_eq!(table.lobbies(last, ""), []);
+    let refused = table.refuses(last, join(lobby, None));
+    assert_eq!(refused, FaultKind::LobbyFull);
+}
+
+#[test]
 fn terms_change_together_and_cheats_follow_them() {
     let mut table = Table::of(&["host", "guest"]);
     let locked = LobbyTerms {
@@ -396,6 +429,113 @@ fn a_lobby_whose_rules_have_no_cheats_opens_without_them_and_says_so() {
 }
 
 #[test]
+fn new_terms_hold_though_their_cheats_are_refused() {
+    let mut table = Table::of(&["host", "guest"]);
+    let locked = |word: &str| LobbyTerms {
+        password: Some(Secret::new(word.into())),
+        has_cheats: true,
+        ..terms("Partly")
+    };
+    table.does(0, Command::CreateLobby(locked("alpha")));
+    table.server.set_lobby_cheats(false);
+    let changed = LobbyTerms {
+        mode: Mode::SoloMid,
+        ..locked("beta")
+    };
+    let refused = table.refuses(0, Command::ChangeLobby(changed));
+    assert_eq!(refused, FaultKind::NoCheats);
+    let room = table.room(0).expect("the lobby");
+    assert_eq!(room.terms.mode, Mode::SoloMid);
+    assert!(!room.terms.has_cheats && !room.has_cheat_option);
+    let old = join(room.lobby, Some("alpha"));
+    assert_eq!(table.refuses(1, old), FaultKind::BadLobbyPassword);
+    table.does(1, join(room.lobby, Some("beta")));
+}
+
+/// A ruleset as the service announces it, with the teams of its games.
+fn ruleset(id: &str, teams: &[u8], is_rated: bool) -> RulesetInfo {
+    RulesetInfo {
+        id: RulesetId(id.into()),
+        name: id.into(),
+        game: "dotaoss".into(),
+        game_fingerprint: FINGERPRINT,
+        teams: teams.to_vec(),
+        rated: is_rated,
+        info: Vec::new(),
+        audience: Audience::Everyone,
+        lobby_min_players: 1,
+        lobby_default: false,
+        games_per_account: AccountGameLimit::Limited(1),
+        rating_ruleset: None,
+        rating_window: None,
+    }
+}
+
+fn table_with(rulesets: Vec<RulesetInfo>) -> Table {
+    let mut server = TestCoordinator::new(FINGERPRINT);
+    server.set_rulesets(rulesets);
+    Table::at(server, &["host", "guest"])
+}
+
+/// The rulesets of a lobby that opens in one mode and changes to the other.
+fn rulesets_of_lobby(table: &mut Table, modes: [Mode; 2]) -> [String; 2] {
+    let [first, second] = modes.map(|mode| LobbyTerms {
+        mode,
+        ..terms("Friday")
+    });
+    let of_lobby = |table: &Table| {
+        let ruleset = table.server.lobby_ruleset("Friday");
+        ruleset.expect("a lobby of that name").0.clone()
+    };
+    table.does(0, Command::CreateLobby(first));
+    let opened = of_lobby(table);
+    table.does(0, Command::ChangeLobby(second));
+    [opened, of_lobby(table)]
+}
+
+#[test]
+fn a_solo_mid_lobby_is_no_hero_demo_and_all_pick_takes_the_default_of_the_service() {
+    let full = RulesetInfo {
+        lobby_default: true,
+        ..ruleset("full", &[5, 5], true)
+    };
+    let demo = RulesetInfo {
+        info: vec![1],
+        audience: Audience::HumansOnly,
+        ..ruleset("demo", &[1, 1], false)
+    };
+    let mut table = table_with(vec![
+        full,
+        ruleset("solo_mid", &[1, 1], true),
+        demo,
+        ruleset("full_unranked", &[5, 5], false),
+        ruleset("solo_mid_unranked", &[1, 1], false),
+    ]);
+    let rulesets = rulesets_of_lobby(&mut table, [Mode::SoloMid, Mode::AllPick]);
+    assert_eq!(rulesets, ["solo_mid_unranked", "full"]);
+}
+
+#[test]
+fn a_service_with_only_rated_rulesets_plays_its_lobbies() {
+    let mut table = table_with(vec![
+        ruleset("full", &[5, 5], true),
+        ruleset("solo_mid", &[1, 1], true),
+    ]);
+    let rulesets = rulesets_of_lobby(&mut table, [Mode::AllPick, Mode::SoloMid]);
+    assert_eq!(rulesets, ["full", "solo_mid"]);
+    let room = table.room(0).expect("the own lobby");
+    assert_eq!(room.terms.mode, Mode::SoloMid);
+    let listed = table.lobbies(1, "");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].mode, Mode::SoloMid);
+    table.does(1, join(room.lobby, None));
+    table.does(1, Command::SetReady(true));
+    table.does(0, Command::SetReady(true));
+    table.wait(COUNTDOWN);
+    assert_started(&table.news(0), room.lobby, SeatKey([1; 32]));
+}
+
+#[test]
 fn whoever_is_removed_or_loses_the_host_is_told_why() {
     let mut table = Table::of(&["host", "guest", "third"]);
     table.does(0, Command::CreateLobby(terms("Short")));
@@ -417,9 +557,9 @@ fn whoever_is_removed_or_loses_the_host_is_told_why() {
     drop(table.news(1));
     drop(table.news(0));
     table.does(0, Command::LeaveLobby);
-    let closed = [Event::LobbyLeft(lobby, LobbyEnd::Closed)];
-    assert_eq!(table.news(1), closed);
-    assert_eq!(table.news(0), closed, "and it is told once");
+    assert_eq!(table.news(1), [Event::LobbyLeft(lobby, LobbyEnd::Closed)]);
+    let left = [Event::LobbyLeft(lobby, LobbyEnd::Left)];
+    assert_eq!(table.news(0), left, "and it is told once");
     assert_eq!(table.lobbies(1, ""), []);
 }
 

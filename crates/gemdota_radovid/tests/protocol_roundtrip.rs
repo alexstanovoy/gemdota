@@ -1,6 +1,7 @@
 use gemdota_coordinator::{
     Answer, AvatarBytes, AvatarQuery, Command, Connector, Coordinator, Event, Fault, FaultKind,
-    GameTransport, MAX_AVATAR_BYTES, Mode, OfferId, PlayerId, Queue, RequestId, SeatKey, Secret,
+    GameTransport, LobbyTerms, MAX_AVATAR_BYTES, Mode, OfferId, PlayerId, Queue, RequestId,
+    SeatKey, Secret,
 };
 use gemdota_radovid::{
     DESCRIPTOR, RadovidConnector, SERVICE_ID, decode_session_token, normalize_control_url,
@@ -9,9 +10,10 @@ use radovid_proto::{
     AccountGameLimit, AccountId, AccountInfo, AccountKind, Activities, Audience, Avatar,
     AvatarChange, AvatarVersion as WireAvatarVersion, ClientFrame, ClientMsg, Error as WireError,
     Event as WireEvent, GameEndpoint as WireEndpoint, GameTransport as WireTransport, Handoff,
-    MAX_MESSAGE_BYTES, MatchId as WireMatchId, PROTO_VERSION, Proposal, ProposalId, QueueEntry,
-    QueueEntryId, QueueLeftReason, RatingWindow, Reply, RulesetId, RulesetInfo, SeatInfo,
-    ServerMsg, SessionToken, Ticket, decode_request, encode_message,
+    LobbyId as WireLobbyId, LobbySummary, MAX_MESSAGE_BYTES, MatchId as WireMatchId, PROTO_VERSION,
+    Proposal, ProposalId, QueueEntry, QueueEntryId, QueueLeftReason, RatingWindow, Reply,
+    RulesetId, RulesetInfo, SeatInfo, ServerMsg, SessionToken, Ticket, decode_request,
+    encode_message,
 };
 use std::time::Duration;
 
@@ -58,6 +60,14 @@ fn sample_rulesets(fp: u64) -> Vec<RulesetInfo> {
 }
 
 fn open_and_welcome(address: &str, fp: u64) -> (Box<dyn Coordinator>, Vec<Event>) {
+    welcome_with(address, fp, sample_rulesets(fp))
+}
+
+fn welcome_with(
+    address: &str,
+    fp: u64,
+    rulesets: Vec<RulesetInfo>,
+) -> (Box<dyn Coordinator>, Vec<Event>) {
     let connector = RadovidConnector::new(fp);
     assert_eq!(connector.descriptor().id, SERVICE_ID);
     assert_eq!(connector.descriptor(), &DESCRIPTOR);
@@ -83,7 +93,7 @@ fn open_and_welcome(address: &str, fp: u64) -> (Box<dyn Coordinator>, Vec<Event>
         reply: Reply::Welcome {
             proto: PROTO_VERSION,
             server: "Arena\u{202e}One".into(),
-            rulesets: sample_rulesets(fp),
+            rulesets,
         },
     })
     .expect("encode welcome");
@@ -97,7 +107,10 @@ fn open_and_welcome(address: &str, fp: u64) -> (Box<dyn Coordinator>, Vec<Event>
 }
 
 fn open_and_login(address: &str, fp: u64) -> Box<dyn Coordinator> {
-    let (mut session, _) = open_and_welcome(address, fp);
+    log_in(open_and_welcome(address, fp).0)
+}
+
+fn log_in(mut session: Box<dyn Coordinator>) -> Box<dyn Coordinator> {
     session
         .submit(
             RequestId(1),
@@ -1913,4 +1926,102 @@ fn leaderboard_account_deduplication_and_fixture_roundtrip() {
         } if deltas.len() == 1 && deltas[0].player == PlayerId(bob.0)
     )));
     assert_eq!(coord.take_avatar_queries().len(), 2);
+}
+
+/// The rulesets of a service with every kind of them, in the order in which it lists them.
+fn rulesets_with_hero_demo() -> Vec<RulesetInfo> {
+    let of = |id: &str, place: usize, rated| RulesetInfo {
+        id: RulesetId(id.into()),
+        rated,
+        ..sample_rulesets(FP).remove(place)
+    };
+    let (solo_mid, all_pick) = (0, 1);
+    vec![
+        RulesetInfo {
+            lobby_default: true,
+            ..of("full", all_pick, true)
+        },
+        of("solo_mid", solo_mid, true),
+        RulesetInfo {
+            info: vec![1],
+            ..of("demo", solo_mid, false)
+        },
+        of("full_unranked", all_pick, false),
+        of("solo_mid_unranked", solo_mid, false),
+    ]
+}
+
+fn sent(session: &mut Box<dyn Coordinator>, request: u32, command: Command) -> ClientFrame {
+    let submitted = session.submit(RequestId(request), command);
+    submitted.expect("a command that can be sent");
+    let frame = session.next_outgoing().expect("a frame for it");
+    decode_request(&frame).expect("a sound frame")
+}
+
+#[test]
+fn a_hero_demo_is_neither_searched_for_nor_opened_nor_listed_as_a_lobby() {
+    let (session, _) = welcome_with("ws://127.0.0.1:4460", FP, rulesets_with_hero_demo());
+    let mut session = log_in(session);
+    let terms = |mode| LobbyTerms {
+        name: "Friday".into(),
+        mode,
+        password: None,
+        has_bots: true,
+        has_cheats: false,
+    };
+    for (request, mode, expected) in [
+        (2, Mode::SoloMid, "solo_mid_unranked"),
+        (3, Mode::AllPick, "full"),
+    ] {
+        let frame = sent(&mut session, request, Command::CreateLobby(terms(mode)));
+        let ClientMsg::LobbyCreate { ruleset, .. } = frame.msg else {
+            panic!("no lobby is asked for: {frame:?}");
+        };
+        assert_eq!(ruleset.0, expected);
+    }
+    let search = String::new();
+    let asked = sent(&mut session, 4, Command::Lobbies { search });
+    let lobby = |id: u32, ruleset: &str| LobbySummary {
+        id: WireLobbyId(id),
+        name: ruleset.into(),
+        ruleset: RulesetId(ruleset.into()),
+        owner: AccountId(7),
+        owner_nickname: "Aurora".into(),
+        audience: Audience::Everyone,
+        locked: false,
+        members: 1,
+        seats: 10,
+        version: None,
+    };
+    let rulesets = ["demo", "full", "solo_mid_unranked"];
+    let list = (1..).zip(rulesets).map(|(id, rules)| lobby(id, rules));
+    let reply = Reply::Lobbies {
+        list: list.collect(),
+    };
+    let seq = asked.seq;
+    let answer = encode_message(&ServerMsg::Reply { seq, reply }).expect("encode the list");
+    session.receive(&answer).expect("receive the list");
+    let Some(Event::Answered {
+        result: Ok(Answer::Lobbies(rows)),
+        ..
+    }) = session.next_event()
+    else {
+        panic!("the list is not answered");
+    };
+    let listed: Vec<_> = rows.iter().map(|row| (row.lobby.0, row.mode)).collect();
+    assert_eq!(listed, [(2, Mode::AllPick), (3, Mode::SoloMid)]);
+
+    let queue = Queue {
+        mode: Mode::SoloMid,
+        is_ranked: false,
+    };
+    let search = Command::Search {
+        queue,
+        allows_bots: true,
+    };
+    let frame = sent(&mut session, 5, search);
+    let ClientMsg::QueueJoin { ruleset, .. } = frame.msg else {
+        panic!("no queue is joined: {frame:?}");
+    };
+    assert_eq!(ruleset.0, "solo_mid_unranked");
 }

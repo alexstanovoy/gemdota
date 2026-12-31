@@ -57,8 +57,12 @@ const fn audience_of(has_bots: bool) -> Audience {
     }
 }
 
-fn wire_password(password: Option<&Secret>) -> Option<WireSecret> {
-    password.map(|password| WireSecret(password.expose().to_owned()))
+/// A password as it is sent, if the service can take it. It hangs up on one that is far too long.
+fn wire_password(password: Option<&Secret>) -> Result<Option<WireSecret>, Fault> {
+    if password.is_some_and(|password| !valid_lobby_password(password.expose())) {
+        return Err(Fault::new(FaultKind::BadLobbyPassword));
+    }
+    Ok(password.map(|password| WireSecret(password.expose().to_owned())))
 }
 
 /// The rules and the password of a lobby, if the service will take them.
@@ -66,13 +70,10 @@ fn wire_terms(
     catalog: &RulesetCatalog,
     terms: &LobbyTerms,
 ) -> Result<(RulesetId, Option<WireSecret>), Fault> {
-    let password = terms.password.as_ref();
-    if password.is_some_and(|password| !valid_lobby_password(password.expose())) {
-        return Err(Fault::new(FaultKind::BadLobbyPassword));
-    }
+    let password = wire_password(terms.password.as_ref())?;
     let ruleset = catalog.lobby_ruleset(terms.mode).cloned();
     let ruleset = ruleset.ok_or_else(|| Fault::new(FaultKind::NoSuchQueue))?;
-    Ok((ruleset, wire_password(password)))
+    Ok((ruleset, password))
 }
 
 impl RadovidSession {
@@ -120,7 +121,7 @@ impl RadovidSession {
             Command::JoinLobby { lobby, password } => {
                 let msg = ClientMsg::LobbyJoin {
                     lobby: wire_lobby(lobby)?,
-                    password: wire_password(password.as_ref()),
+                    password: wire_password(password.as_ref())?,
                 };
                 (msg, LobbyOp::Join)
             }
