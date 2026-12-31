@@ -25,12 +25,12 @@ use crate::{
     world_overlay,
 };
 use dotaoss_proto::{
-    AbilityId, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor, Ticks,
-    UnitKind, UnitView, Vec2, WorldView,
+    AbilityId, CooldownView, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor,
+    Ticks, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota_assets::{
-    Amount, Bearers, Cue, CuePoint, Numbers, Place, Quotient, Scaled, Source, Spot, Term, Trigger,
-    Until, Who, constants::HIT_ATTACHMENT,
+    Ahead, Amount, Bearers, Cue, CuePoint, Flown, Numbers, Orbit, Place, Product, Quotient, Scaled,
+    Source, Spot, Term, Trigger, Until, Who, constants::HIT_ATTACHMENT,
 };
 use gemdota_engine::api::{
     CueSubject, GameTime, Growth, TerrainGrid, TickContext, UnitSample, WorldPoint,
@@ -170,6 +170,10 @@ pub(super) struct Parties {
     pub stacks: u32,
     /// How large the model of the bearer is, from corner to corner.
     pub size: Option<f32>,
+    /// Whom the caster of a modifier aimed the ability at that it comes from.
+    pub aimed: Option<EntityId>,
+    /// The bearer is something built.
+    pub is_building: bool,
     /// The bearer is on the other side than the caster.
     pub foes: bool,
     /// It is the bearer the caster aimed at, and nobody it reached from there.
@@ -195,6 +199,9 @@ pub(super) struct Parties {
     pub marks_illusion: bool,
     /// How long the modifier lasts, in seconds.
     pub duration: Option<f32>,
+    /// When it is over, in microseconds of the match, and how many seconds are left until then.
+    pub ends_at: Option<i64>,
+    pub remaining: Option<f32>,
     /// How far the ground that is covered reaches.
     pub radius: Option<f32>,
     /// Caster progression and bonus state driving unified value evaluation.
@@ -220,6 +227,8 @@ impl Parties {
             Bearers::Aimed => self.is_aimed_at,
             Bearers::OnRadiantGround => !self.on_dire_ground,
             Bearers::OnDireGround => self.on_dire_ground,
+            Bearers::Buildings => self.is_building,
+            Bearers::Units => !self.is_building,
         }
     }
 }
@@ -249,6 +258,10 @@ pub(super) struct Tie {
     /// When it is over at the latest.
     end: Option<i64>,
     pub(super) placed: bool,
+    /// Where its caster stood and which way they faced when it was put in its place. What lies on
+    /// the ground does not turn with them after.
+    stood: FxVec3,
+    faced: Quat,
     /// Set when a live ground/wall zone's geometry shifted while keeping the same `zone.id`.
     geometry_dirty: bool,
     /// Normalized position along `start..end` (`0.0..=1.0`) for a sampled single-point wall cue.
@@ -472,25 +485,7 @@ impl EffectStage {
         };
         let start = began + in_micros(delay);
         let until = &entry.cue.until;
-        let is_live_ground = matches!(cause, Some(Cause::Ground { .. }));
-        let lasts = match until {
-            Until::After(amount) => seconds(amount).or(Some(0.0)),
-            Until::Zone if is_live_ground => None,
-            Until::Zone => zone_seconds(entry.of, &parties),
-            Until::Arrival(speed) => {
-                let most = entry
-                    .of
-                    .and_then(|of| book::value(of, "range", parties.level, parties.growth));
-                let way = parties.way.unwrap_or_default().length();
-                seconds(speed).map(|speed| way.min(most.unwrap_or(f32::MAX)) / speed.max(1.0))
-            }
-            Until::Itself | Until::Effect | Until::Flight | Until::Unit => None,
-        };
-        let end = match until {
-            Until::Effect | Until::Flight | Until::Unit => None,
-            Until::Zone if is_live_ground => None,
-            _ => Some(start + lasts.map_or(LONGEST_MICROS, in_micros)),
-        };
+        let end = end_of(&entry, &parties, cause.as_ref(), start);
         let is_past = end.is_some_and(|end| end < now)
             || *until == Until::Itself && now - start >= MOST_MISSED_MICROS;
         if is_past {
@@ -502,18 +497,7 @@ impl EffectStage {
             Until::Zone => matches!(cause, Cause::Ground { .. }),
             _ => true,
         });
-        let orbit_count = entry
-            .cue
-            .points
-            .iter()
-            .find_map(|p| match &p.source {
-                Source::Orbit(orbit) => Some(orbit),
-                _ => None,
-            })
-            .map(|orbit| {
-                let raw = seconds(&orbit.count).unwrap_or(1.0);
-                (libm::roundf(raw) as i32).clamp(1, 16) as usize
-            });
+        let orbit_count = copies_in_orbit(&entry, &parties);
         let instances = orbit_count.unwrap_or(1);
         let base_var = variation(entry.seed_key, &parties, began);
         let ability = match entry.of {
@@ -556,6 +540,8 @@ impl EffectStage {
                     cause,
                     end,
                     placed: false,
+                    stood: FxVec3::ZERO,
+                    faced: Quat::IDENTITY,
                     geometry_dirty: false,
                     wall_sample_frac: None,
                     returns: None,
@@ -937,14 +923,20 @@ impl Seen<'_> {
         let growth = worn
             .caster
             .map_or_else(Growth::default, |id| self.figures.around.frame.growth(id));
+        let whom = aim(worn.caster).and_then(|aim| aim.target);
+        let ends = |time: CooldownView| self.now + i64::from(time.left.count()) * self.tick;
         let parties = Parties {
+            stacks: stacks_of(unit, worn.id),
+            ends_at: worn.time.map(ends),
             caster: worn.caster,
             target: worn.caster.filter(|id| *id != unit.id).or_else(aimed),
             bearer: Some(unit.id),
             partner,
             is_copy: caster.is_some_and(is_copy),
+            is_building: is_building(unit),
             foes: are_foes(unit, caster),
-            is_aimed_at: aim(worn.caster).and_then(|aim| aim.target) == Some(unit.id),
+            is_aimed_at: whom == Some(unit.id),
+            aimed: whom,
             on_dire_ground: is_dire_ground(self.figures, unit.pos),
             point: aim(worn.caster).and_then(|aim| aim.point),
             way: aim(worn.caster).and_then(|aim| aim.way),
@@ -1181,7 +1173,7 @@ impl Tie {
         let places = own.filter(|point| {
             matches!(
                 point.source,
-                Source::Place(_) | Source::Ahead(_) | Source::Orbit(_)
+                Source::Place(_) | Source::Ahead(_) | Source::Orbit(_) | Source::Flown(_)
             )
         });
         let places = places.filter_map(|point| CpIndex::new(point.index.into()));
@@ -1223,14 +1215,10 @@ impl Tie {
         if is_first && lacks_withheld_point(&self.entry.cue, self.entry.of, &self.parties) {
             return false;
         }
-        let caster = figures.unit(self.parties.caster);
-        self.parties.is_unhurt = caster.is_some_and(|unit| unit.hp >= unit.max_hp);
-        if let (Some(Cause::Worn { effect, .. }), Some(bearer)) =
-            (self.cause, figures.unit(self.parties.bearer))
-        {
-            self.parties.stacks = stacks_of(bearer, effect);
+        self.tell_modifier(figures, micros);
+        if is_first && let Some(pose) = self.caster_pose(figures) {
+            (self.stood, self.faced) = pose;
         }
-        self.parties.size = figures.size(self.parties.bearer);
         let cue = &self.entry.cue;
         let usual = self.default_place();
         let returned: &[CuePoint] = if self.returns.is_some() {
@@ -1272,7 +1260,7 @@ impl Tie {
                 continue;
             }
             let source = self.source(point);
-            let is_due = is_new || follows(source);
+            let is_due = is_new || follows(source, cue.repeat.is_some());
             if is_due
                 && !self.put(index, source, points, figures, micros)
                 && is_first
@@ -1288,6 +1276,34 @@ impl Tie {
             points.complete();
         }
         true
+    }
+
+    /// Has the numbers told of a modifier and its bearer be those of the frame, for as long as they
+    /// are there.
+    fn tell_modifier(&mut self, figures: Figures<'_>, micros: i64) {
+        let frame = figures.around.frame;
+        let caster = figures.unit(self.parties.caster);
+        self.parties.is_unhurt = caster.is_some_and(|unit| unit.hp >= unit.max_hp);
+        self.parties.size = figures.size(self.parties.bearer);
+        let worn = match (self.cause, figures.unit(self.parties.bearer)) {
+            (Some(Cause::Worn { effect, caster, .. }), Some(bearer)) => {
+                let mut effects = bearer.effects.iter();
+                let worn = effects.find(|worn| worn.id == effect && worn.caster == caster);
+                worn.map(|worn| (bearer, worn))
+            }
+            _ => None,
+        };
+        if let Some((bearer, worn)) = worn {
+            self.parties.stacks = stacks_of(bearer, worn.id);
+            if let Some(time) = worn.time {
+                let tick = 1_000_000 / i64::from(frame.rate().per_second());
+                let [left, total] = [time.left, time.total].map(|t| i64::from(t.count()) * tick);
+                self.parties.ends_at = Some(frame.snapshot_time().micros() + left);
+                self.parties.duration = Some(total as f32 / 1_000_000.0);
+            }
+        }
+        let left = self.parties.ends_at.map(|end| (end - micros).max(0));
+        self.parties.remaining = left.map(|left| left as f32 / 1_000_000.0);
     }
 
     /// What a point is given. A missile that comes back with nothing goes to where it was let go.
@@ -1361,85 +1377,11 @@ impl Tie {
         }
         match source {
             Source::Place(place) => return self.put_at(index, place, points, figures),
-            Source::Ahead(ahead) => {
-                let distance = self.amount(&ahead.distance).unwrap_or(0.0);
-                let aside = self.amount(&ahead.aside).unwrap_or(0.0);
-                let (place, basis) = if ahead.from_point {
-                    let anchor = self.parties.point.or(self.parties.target_left).or_else(|| {
-                        self.parties
-                            .target
-                            .and_then(|id| figures.around.frame.unit(id))
-                            .map(|unit| root_of(&unit, figures.around.terrain).position)
-                    });
-                    let Some(anchor) = anchor else {
-                        return false;
-                    };
-                    let caster_pos = self
-                        .parties
-                        .left
-                        .or_else(|| self.caster_pose(figures).map(|(pos, _)| pos));
-                    let fallback = self.way(figures).unwrap_or(FxVec3::X);
-                    resolve_from_point(
-                        anchor,
-                        caster_pos,
-                        self.parties.landed,
-                        fallback,
-                        distance,
-                        aside,
-                    )
-                } else {
-                    let Some((caster_pos, rotation)) = self.caster_pose(figures) else {
-                        return false;
-                    };
-                    let basis = self
-                        .parties
-                        .way
-                        .and_then(FxVec3::try_normalize)
-                        .map_or(rotation, |dir| {
-                            super::turn_about(FxVec3::Z, libm::atan2f(dir.y, dir.x))
-                        });
-                    (
-                        caster_pos + basis * FxVec3::new(distance, aside, 0.0),
-                        basis,
-                    )
-                };
-                let height = figures.ground_under(place) + ahead.lift;
-                points.set_transform(index, place.truncate().extend(height), basis);
-            }
+            Source::Ahead(ahead) => return self.put_ahead(index, ahead, points, figures),
             Source::Orbit(orbit) => {
-                let center = if let Some(point) = self.parties.point {
-                    point
-                } else if let Some(unit) = self
-                    .parties
-                    .bearer
-                    .and_then(|id| figures.around.frame.unit(id))
-                {
-                    root_of(&unit, figures.around.terrain).position
-                } else {
-                    return false;
-                };
-                let full_radius = self.amount(&orbit.radius).unwrap_or(0.0);
-                let v0 = self.amount(&orbit.speed).unwrap_or(0.0);
-                let accel = orbit.accel.as_ref().and_then(|a| self.amount(a));
-                let vmax = orbit.max_speed.as_ref().and_then(|v| self.amount(v));
-                let expand = orbit.expand.as_ref().and_then(|e| self.amount(e));
-                let elapsed = ((micros - self.parties.started_at).max(0) as f32) / 1_000_000.0;
-                let base_phase = self.parties.orbit_phase.unwrap_or(0.0);
-                let params = OrbitParams {
-                    full_radius,
-                    v0,
-                    accel,
-                    vmax,
-                    ccw: orbit.ccw,
-                    expand,
-                };
-                let (radius, phase, tangent_yaw) = orbit_kinematics(params, base_phase, elapsed);
-                let (sin, cos) = (libm::sinf(phase), libm::cosf(phase));
-                let pos = center + FxVec3::new(radius * cos, radius * sin, 0.0);
-                let height = figures.ground_under(pos) + orbit.lift;
-                let rotation = super::turn_about(FxVec3::Z, tangent_yaw);
-                points.set_transform(index, pos.truncate().extend(height), rotation);
+                return self.put_orbiting(index, orbit, points, figures, micros);
             }
+            Source::Flown(flown) => self.put_flown(index, flown, points, figures, micros),
             Source::Facing => {
                 let Some((_, rotation)) = self.caster_pose(figures) else {
                     return false;
@@ -1459,6 +1401,123 @@ impl Tie {
             }
         }
         true
+    }
+
+    /// Puts a point some way from the caster, or from where they aim.
+    fn put_ahead(
+        &self,
+        index: CpIndex,
+        ahead: &Ahead,
+        points: &mut ControlPoints,
+        figures: Figures<'_>,
+    ) -> bool {
+        let distance = self.amount(&ahead.distance).unwrap_or(0.0);
+        let aside = self.amount(&ahead.aside).unwrap_or(0.0);
+        let (place, basis) = if ahead.from_point {
+            let anchor = self.parties.point.or(self.parties.target_left).or_else(|| {
+                self.parties
+                    .target
+                    .and_then(|id| figures.around.frame.unit(id))
+                    .map(|unit| root_of(&unit, figures.around.terrain).position)
+            });
+            let Some(anchor) = anchor else {
+                return false;
+            };
+            let caster_pos = self
+                .parties
+                .left
+                .or_else(|| self.caster_pose(figures).map(|(pos, _)| pos));
+            let fallback = self.way(figures).unwrap_or(FxVec3::X);
+            resolve_from_point(
+                anchor,
+                caster_pos,
+                self.parties.landed,
+                fallback,
+                distance,
+                aside,
+            )
+        } else {
+            let Some((caster_pos, rotation)) = self.caster_pose(figures) else {
+                return false;
+            };
+            let basis = self
+                .parties
+                .way
+                .and_then(FxVec3::try_normalize)
+                .map_or(rotation, |dir| {
+                    super::turn_about(FxVec3::Z, libm::atan2f(dir.y, dir.x))
+                });
+            (
+                caster_pos + basis * FxVec3::new(distance, aside, 0.0),
+                basis,
+            )
+        };
+        let height = figures.ground_under(place) + ahead.lift;
+        points.set_transform(index, place.truncate().extend(height), basis);
+        true
+    }
+
+    /// Puts a point where it has come to by now on its way round the point aimed at or the bearer.
+    fn put_orbiting(
+        &self,
+        index: CpIndex,
+        orbit: &Orbit,
+        points: &mut ControlPoints,
+        figures: Figures<'_>,
+        micros: i64,
+    ) -> bool {
+        let center = if let Some(point) = self.parties.point {
+            point
+        } else if let Some(unit) = self
+            .parties
+            .bearer
+            .and_then(|id| figures.around.frame.unit(id))
+        {
+            root_of(&unit, figures.around.terrain).position
+        } else {
+            return false;
+        };
+        let full_radius = self.amount(&orbit.radius).unwrap_or(0.0);
+        let v0 = self.amount(&orbit.speed).unwrap_or(0.0);
+        let accel = orbit.accel.as_ref().and_then(|a| self.amount(a));
+        let vmax = orbit.max_speed.as_ref().and_then(|v| self.amount(v));
+        let expand = orbit.expand.as_ref().and_then(|e| self.amount(e));
+        let elapsed = ((micros - self.parties.started_at).max(0) as f32) / 1_000_000.0;
+        let base_phase = self.parties.orbit_phase.unwrap_or(0.0);
+        let params = OrbitParams {
+            full_radius,
+            v0,
+            accel,
+            vmax,
+            ccw: orbit.ccw,
+            expand,
+        };
+        let (radius, phase, tangent_yaw) = orbit_kinematics(params, base_phase, elapsed);
+        let (sin, cos) = (libm::sinf(phase), libm::cosf(phase));
+        let pos = center + FxVec3::new(radius * cos, radius * sin, 0.0);
+        let height = figures.ground_under(pos) + orbit.lift;
+        let rotation = super::turn_about(FxVec3::Z, tangent_yaw);
+        points.set_transform(index, pos.truncate().extend(height), rotation);
+        true
+    }
+
+    /// Puts a point where what the caster let go has flown to by now, over the ground there.
+    fn put_flown(
+        &self,
+        index: CpIndex,
+        flown: &Flown,
+        points: &mut ControlPoints,
+        figures: Figures<'_>,
+        micros: i64,
+    ) {
+        let since = (micros - self.parties.started_at).max(0) as f32 / 1_000_000.0;
+        let aimed = self.parties.way.and_then(FxVec3::try_normalize);
+        let way = aimed.unwrap_or(self.faced * FxVec3::X);
+        let speed = self.amount(&flown.speed).unwrap_or(0.0);
+        let place = self.stood + way * speed * since;
+        let height = figures.ground_under(place) + flown.lift;
+        let facing = super::turn_about(FxVec3::Z, libm::atan2f(way.y, way.x));
+        points.set_transform(index, place.truncate().extend(height), facing);
     }
 
     /// A unit out of sight leaves its point where it is, which is told by false.
@@ -1483,6 +1542,7 @@ impl Tie {
             Who::Target => self.parties.target,
             Who::Bearer => self.parties.bearer,
             Who::Summon => self.summon_of(figures),
+            Who::Aimed => self.parties.aimed,
         };
         let unit = id.and_then(|id| figures.around.frame.unit(id));
         let left = if !place.follows {
@@ -1517,8 +1577,7 @@ impl Tie {
                 points,
             );
         } else if let Some(point) = self.parties.point.filter(|_| id.is_none()) {
-            let rotation = self.caster_pose(figures).map(|(_, rotation)| rotation);
-            points.set_transform(index, point + lift, rotation.unwrap_or(Quat::IDENTITY));
+            points.set_transform(index, point + lift, self.faced);
         } else {
             return false;
         }
@@ -1862,6 +1921,17 @@ pub(super) fn is_copy(unit: &UnitView) -> bool {
     unit.hero.is_some() && unit.summoned_by.is_some() && !unit.is_illusion
 }
 
+/// Whether a unit is something built, that stands where it is for the whole match.
+const fn is_building(unit: &UnitView) -> bool {
+    use UnitKind::{
+        Ancient, Barracks, Filler, Fountain, LotusPool, Outpost, Shrine, Tower, Watcher,
+    };
+    matches!(
+        unit.kind,
+        Tower | Ancient | Barracks | Fountain | Filler | Outpost | Watcher | Shrine | LotusPool
+    )
+}
+
 /// Whether a place is nearer to where Dire starts than to where Radiant does.
 fn is_dire_ground(figures: Figures<'_>, place: Vec2) -> bool {
     let map = dotaoss_core::map_of(figures.around.frame.map_id());
@@ -1885,14 +1955,15 @@ pub(crate) fn levels_by_scepter(inflictor: Option<Inflictor>) -> u8 {
     levels.map_or(0, |levels| levels as u8)
 }
 
-/// Whether what a point is given changes while its system goes on.
-fn follows(source: &Source) -> bool {
+/// Whether what a point is given changes while its system goes on. What comes anew every so often
+/// keeps the numbers it came with.
+fn follows(source: &Source, comes_anew: bool) -> bool {
     match source {
         Source::Place(place) => place.follows,
-        Source::Orbit(_) => true,
-        Source::Numbers(Numbers { x, y, z }) => [x, y, z]
-            .into_iter()
-            .any(|amount| matches!(amount, Amount::Unhurt | Amount::Stacks)),
+        Source::Orbit(_) | Source::Flown(_) => true,
+        Source::Numbers(Numbers { x, y, z }) => {
+            !comes_anew && [x, y, z].into_iter().any(Amount::is_live)
+        }
         Source::Ahead(_) | Source::Facing | Source::Velocity(_) => false,
     }
 }
@@ -1935,42 +2006,112 @@ pub(super) fn set_numbers(
     }
 }
 
+/// How many halves of a second a modifier lasts yet, to the nearest one.
+fn halves_left(parties: &Parties) -> Option<u32> {
+    Some(libm::roundf(parties.remaining? * 2.0) as u32)
+}
+
+/// How much of its time a modifier has left, of one.
+fn share_left(parties: &Parties) -> Option<f32> {
+    let whole = parties.duration.filter(|seconds| *seconds > 0.0)?;
+    Some((parties.remaining? / whole).clamp(0.0, 1.0))
+}
+
+/// What a modifier tells of its count and of its time.
+fn told_of_modifier(amount: &Amount, parties: &Parties) -> Option<f32> {
+    match amount {
+        Amount::Stacks => Some(parties.stacks as f32),
+        Amount::StackTens => Some((parties.stacks / 10 % 10) as f32),
+        Amount::StackOnes => Some((parties.stacks % 10) as f32),
+        Amount::StacksOver(count) => Some(f32::from(u8::from(parties.stacks > u32::from(*count)))),
+        Amount::Countdown => Some((halves_left(parties)? / 2) as f32),
+        Amount::CountdownHalf => Some(if halves_left(parties)? % 2 == 0 {
+            1.0
+        } else {
+            8.0
+        }),
+        Amount::CountdownDigits => {
+            let whole = halves_left(parties)? / 2;
+            Some(whole.checked_ilog10().unwrap_or(0) as f32 + 2.0)
+        }
+        Amount::Progress(whole) => Some(whole * (1.0 - share_left(parties)?)),
+        Amount::Remaining(whole) => Some(whole * share_left(parties)?),
+        _ => None,
+    }
+}
+
+/// A value of an ability. How far it reaches is told by the ground that it covers, if any is.
+fn value_of(name: &str, of: Inflictor, parties: &Parties) -> Option<f32> {
+    let radius = parties.radius.filter(|_| book::is_area(of, name));
+    radius.or_else(|| book::width(of, name, parties.level, parties.growth))
+}
+
+fn product_of(Product { of, by }: &Product, from: Inflictor, parties: &Parties) -> Option<f32> {
+    let value = |name| book::value(from, name, parties.level, parties.growth);
+    Some(value(of)? * value(by)?)
+}
+
+/// When an effect that starts at a time is over, unless something of the match says so.
+fn end_of(entry: &Entry, parties: &Parties, cause: Option<&Cause>, start: i64) -> Option<i64> {
+    let seconds = |amount: &Amount| amount_of(amount, entry.of, parties);
+    let lasts = match &entry.cue.until {
+        Until::Effect | Until::Flight | Until::Unit => return None,
+        Until::Zone if matches!(cause, Some(Cause::Ground { .. })) => return None,
+        Until::Itself => None,
+        Until::After(amount) => seconds(amount).or(Some(0.0)),
+        Until::Zone => zone_seconds(entry.of, parties),
+        Until::Arrival(speed) => {
+            let most = entry
+                .of
+                .and_then(|of| book::value(of, "range", parties.level, parties.growth));
+            let way = parties.way.unwrap_or_default().length();
+            seconds(speed).map(|speed| way.min(most.unwrap_or(f32::MAX)) / speed.max(1.0))
+        }
+    };
+    Some(start + lasts.map_or(LONGEST_MICROS, in_micros))
+}
+
+/// How many of them go round, for a cue that has them in orbit.
+fn copies_in_orbit(entry: &Entry, parties: &Parties) -> Option<usize> {
+    let orbit = entry.cue.points.iter().find_map(|p| match &p.source {
+        Source::Orbit(orbit) => Some(orbit),
+        _ => None,
+    })?;
+    let raw = amount_of(&orbit.count, entry.of, parties).unwrap_or(1.0);
+    Some((libm::roundf(raw) as i32).clamp(1, 16) as usize)
+}
+
 pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
     match amount {
         Amount::Number(number) => Some(*number),
         Amount::Struck => Some(f32::from(parties.struck.count)),
         Amount::Unhurt => Some(f32::from(u8::from(parties.is_unhurt))),
-        Amount::Stacks => Some(parties.stacks as f32),
+        Amount::Stacks
+        | Amount::StackTens
+        | Amount::StackOnes
+        | Amount::StacksOver(_)
+        | Amount::Countdown
+        | Amount::CountdownHalf
+        | Amount::CountdownDigits
+        | Amount::Progress(_)
+        | Amount::Remaining(_) => told_of_modifier(amount, parties),
         Amount::Size => parties.size,
+        Amount::HalfSize => Some(parties.size? / 2.0),
         // An act has no modifier to ask, and is told for how long it will last.
         Amount::Duration => parties.duration.or_else(|| own_duration(of?, parties)),
         Amount::Quotient(Quotient { of: name, by }) => {
             let value = |name| book::value(of?, name, parties.level, parties.growth);
             Some(value(name)? / value(by).filter(|by| *by != 0.0)?)
         }
-        Amount::Value(name) => {
-            let of = of?;
-            let radius = parties.radius.filter(|_| book::is_area(of, name));
-            radius.or_else(|| book::width(of, name, parties.level, parties.growth))
-        }
-        Amount::Scaled(Scaled { name, factor }) => {
-            let of = of?;
-            let base = parties
-                .radius
-                .filter(|_| book::is_area(of, name))
-                .or_else(|| book::width(of, name, parties.level, parties.growth))?;
-            Some(base * factor)
-        }
+        Amount::Product(product) => product_of(product, of?, parties),
+        Amount::Value(name) => value_of(name, of?, parties),
+        Amount::Scaled(Scaled { name, factor }) => Some(value_of(name, of?, parties)? * factor),
         Amount::Sum(parts) => {
             let mut sum = 0.0_f32;
             for part in parts {
                 sum += match part {
                     Term::Number(value) => *value,
-                    Term::Value(name) => {
-                        let of = of?;
-                        let radius = parties.radius.filter(|_| book::is_area(of, name));
-                        radius.or_else(|| book::width(of, name, parties.level, parties.growth))?
-                    }
+                    Term::Value(name) => value_of(name, of?, parties)?,
                     Term::Quotient(Quotient { of: top, by }) => {
                         let of = of?;
                         let top = book::value(of, top, parties.level, parties.growth)?;
@@ -1980,14 +2121,8 @@ pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Partie
                         }
                         top / by
                     }
-                    Term::Scaled(Scaled { name, factor }) => {
-                        let of = of?;
-                        let base = parties
-                            .radius
-                            .filter(|_| book::is_area(of, name))
-                            .or_else(|| book::width(of, name, parties.level, parties.growth))?;
-                        base * factor
-                    }
+                    Term::Product(product) => product_of(product, of?, parties)?,
+                    Term::Scaled(Scaled { name, factor }) => value_of(name, of?, parties)? * factor,
                 };
             }
             Some(sum)
@@ -2176,7 +2311,7 @@ pub(super) struct Reading {
 mod tests {
     use super::*;
     use dotaoss_proto::AbilityId;
-    use gemdota_assets::{Ahead, Bearers, Orbit};
+    use gemdota_assets::Bearers;
 
     fn cue_with(on: Trigger, subject: &str, points: Vec<CuePoint>) -> Cue {
         Cue {
@@ -2236,6 +2371,45 @@ mod tests {
             (total - (1.3 + 465.0 / 300.0)).abs() < 1e-3,
             "total={total}"
         );
+    }
+
+    #[test]
+    fn what_a_modifier_tells_is_worked_out_from_its_count_and_its_time() {
+        let parties = |stacks, remaining: f32| Parties {
+            stacks,
+            remaining: Some(remaining),
+            duration: Some(5.0),
+            size: Some(214.0),
+            ..Parties::default()
+        };
+        let told = |amount: &Amount, parties: &Parties| amount_of(amount, None, parties);
+        let digits = [Amount::StackTens, Amount::StackOnes, Amount::StacksOver(12)];
+        let of_count = |stacks| {
+            let parties = parties(stacks, 0.0);
+            digits.each_ref().map(|digit| told(digit, &parties))
+        };
+        assert_eq!(of_count(7), [Some(0.0), Some(7.0), Some(0.0)]);
+        assert_eq!(of_count(12), [Some(1.0), Some(2.0), Some(0.0)]);
+        assert_eq!(of_count(120), [Some(2.0), Some(0.0), Some(1.0)]);
+        let clock = [
+            Amount::Countdown,
+            Amount::CountdownHalf,
+            Amount::CountdownDigits,
+        ];
+        let of_time = |left| {
+            let parties = parties(1, left);
+            clock.each_ref().map(|digit| told(digit, &parties))
+        };
+        // As public matches have a brew count: 5, 4 and a half, 4.
+        assert_eq!(of_time(5.0), [Some(5.0), Some(1.0), Some(2.0)]);
+        assert_eq!(of_time(4.53), [Some(4.0), Some(8.0), Some(2.0)]);
+        assert_eq!(of_time(3.97), [Some(4.0), Some(1.0), Some(2.0)]);
+        assert_eq!(of_time(12.0), [Some(12.0), Some(1.0), Some(3.0)]);
+        let half = parties(1, 1.25);
+        assert_eq!(told(&Amount::Remaining(100.0), &half), Some(25.0));
+        assert_eq!(told(&Amount::Progress(1.0), &half), Some(0.75));
+        assert_eq!(told(&Amount::HalfSize, &half), Some(107.0));
+        assert_eq!(told(&Amount::Countdown, &Parties::default()), None);
     }
 
     #[test]

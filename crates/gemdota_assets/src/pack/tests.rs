@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 37 — run gemdota_cooker cook"
+        "pack schema 12 ≠ client 38 — run gemdota_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,7 +63,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 37 — run gemdota_cooker cook"
+        "pack schema 99 ≠ client 38 — run gemdota_cooker cook"
     );
 
     // 2b. Previous schema 36 manifest fails immediately so stale packs never open silently.
@@ -81,7 +81,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 36 ≠ client 37 — run gemdota_cooker cook"
+        "pack schema 36 ≠ client 38 — run gemdota_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -99,7 +99,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 37) — run gemdota_cooker cook"
+        "pack format 14 ≠ client 13 (schema 38) — run gemdota_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -111,7 +111,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 37 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 38 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
@@ -119,7 +119,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "03246585f3b751c83792e54f8027adc4cc0e57b8523fb3b760030463bc6efb94",
+        shape_hex, "331f8b23ae83da9645f145853adfca0964a0e5028846edb736b19bed8ad51110",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }

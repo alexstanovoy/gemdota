@@ -3,7 +3,7 @@
 #   status:  bound | unbound_needed | unbound_open | deprecated | seasonal
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
 # tracked_systems: 2622
-# max_unbound_needed: 499
+# max_unbound_needed: 498
 # max_unbound_open: 186
 # max_deprecated: 128
 # max_seasonal: 26
@@ -654,7 +654,7 @@ particles/units/heroes/hero_alchemist/alchemist_lasthit_msg_gold.vpcf	unbound_ne
 particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_explosion.vpcf	bound	playable	effects: alchemist_unstable_concoction_throw hit; modifier_alchemist_unstable_concoction effect_end; primal_beast_uproar hit
 particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_projectile.vpcf	bound	playable	effects: alchemist_unstable_concoction_throw homing
 particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_projectile_linear.vpcf	unbound_needed	playable	alchemist_unstable_concoction_throw cast
-particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_timer.vpcf	unbound_needed	playable	modifier_alchemist_unstable_concoction beat
+particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_timer.vpcf	bound	playable	effects: modifier_alchemist_unstable_concoction effect
 particles/units/heroes/hero_alchemist/alchemist_unstableconc_bottles.vpcf	bound	playable	effects: modifier_alchemist_unstable_concoction effect
 particles/units/heroes/hero_ancient_apparition/ancient_apparition_chilling_touch_projectile.vpcf	bound	playable	effects: ancient_apparition_chilling_touch orb
 particles/units/heroes/hero_ancient_apparition/ancient_apparition_cold_feet.vpcf	bound	playable	effects: modifier_cold_feet effect
@@ -1247,7 +1247,7 @@ particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_impact.vpcf	bound	pla
 particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_projectile.vpcf	bound	playable	effects: hoodwink_sharpshooter_release flight
 particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_range_finder.vpcf	unbound_needed	playable	modifier_hoodwink_sharpshooter_windup cell 3
 particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_recoil.vpcf	bound	playable	effects: modifier_hoodwink_sharpshooter_recoil effect
-particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_timer.vpcf	bound	playable	effects: hoodwink_sharpshooter cast
+particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_timer.vpcf	bound	playable	effects: modifier_hoodwink_sharpshooter_windup effect
 particles/units/heroes/hero_hoodwink/hoodwink_tracker_tracks.vpcf	deprecated	playable	modifier_hoodwink_tomokan_tracker_tracks beat
 particles/units/heroes/hero_huskar/huskar_aoe_heal.vpcf	unbound_needed	playable	huskar_life_break hit
 particles/units/heroes/hero_huskar/huskar_berserker_blood_hero_effect.vpcf	unbound_needed	playable	modifier_huskar_berserkers_blood effect

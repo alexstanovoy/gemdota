@@ -4,8 +4,8 @@
 //! recordings and the client of build 7029 show, one row for each fact and system.
 use crate::{Error, Result};
 use gemdota_assets::{
-    Amount, Bearers, Cue, CuePoint, CueRow, Numbers, Place, Quotient, Scaled, Source, Spot, Term,
-    Trigger, Until, Who, parse_cue_row,
+    Amount, Bearers, Cue, CuePoint, CueRow, Flown, Numbers, Place, Product, Quotient, Scaled,
+    Source, Spot, Term, Trigger, Until, Who, parse_cue_row,
 };
 
 const TABLE: &str = include_str!("../data/effects.tsv");
@@ -108,6 +108,63 @@ fn check_end(
     }
 }
 
+/// The names of values that an amount needs, and what else it needs that there may not be.
+fn collect_names<'a>(
+    amount: &'a Amount,
+    is_worn: bool,
+    is_known: &impl Fn(&str) -> bool,
+    out: &mut Vec<&'a str>,
+) {
+    match amount {
+        Amount::Number(_)
+        | Amount::Struck
+        | Amount::Unhurt
+        | Amount::Stacks
+        | Amount::StackTens
+        | Amount::StackOnes
+        | Amount::StacksOver(_)
+        | Amount::Size
+        | Amount::HalfSize => {}
+        Amount::Duration
+        | Amount::Countdown
+        | Amount::CountdownHalf
+        | Amount::CountdownDigits
+        | Amount::Progress(_)
+        | Amount::Remaining(_)
+            if is_worn => {}
+        Amount::Countdown
+        | Amount::CountdownHalf
+        | Amount::CountdownDigits
+        | Amount::Progress(_)
+        | Amount::Remaining(_) => out.push("the time of a modifier"),
+        Amount::Duration => out.push(
+            ["duration", "AbilityDuration"]
+                .into_iter()
+                .find(|name| is_known(name))
+                .unwrap_or("duration"),
+        ),
+        Amount::Value(name) => out.push(name.as_str()),
+        Amount::Quotient(Quotient { of, by }) | Amount::Product(Product { of, by }) => {
+            out.push(of.as_str());
+            out.push(by.as_str());
+        }
+        Amount::Scaled(Scaled { name, .. }) => out.push(name.as_str()),
+        Amount::Sum(parts) => {
+            for part in parts {
+                match part {
+                    Term::Number(_) => {}
+                    Term::Value(name) => out.push(name.as_str()),
+                    Term::Quotient(Quotient { of, by }) | Term::Product(Product { of, by }) => {
+                        out.push(of.as_str());
+                        out.push(by.as_str());
+                    }
+                    Term::Scaled(Scaled { name, .. }) => out.push(name.as_str()),
+                }
+            }
+        }
+    }
+}
+
 /// A name that its ability has no value for would pass for zero, and a system that is told it lasts
 /// for no time at all is over as soon as it begins.
 fn check_values(
@@ -135,7 +192,7 @@ fn check_values(
         .into_iter()
         .flatten()
         .collect(),
-        Source::Velocity(speed) => vec![speed],
+        Source::Velocity(speed) | Source::Flown(Flown { speed, .. }) => vec![speed],
         Source::Place(_) | Source::Facing => Vec::new(),
     });
     let repeat = cue
@@ -149,43 +206,6 @@ fn check_values(
         .chain(&cue.delay)
         .chain(repeat)
         .chain(fan);
-    fn collect_names<'a>(
-        amount: &'a Amount,
-        is_worn: bool,
-        is_known: &impl Fn(&str) -> bool,
-        out: &mut Vec<&'a str>,
-    ) {
-        match amount {
-            Amount::Number(_) | Amount::Struck | Amount::Unhurt | Amount::Stacks | Amount::Size => {
-            }
-            Amount::Duration if is_worn => {}
-            Amount::Duration => out.push(
-                ["duration", "AbilityDuration"]
-                    .into_iter()
-                    .find(|name| is_known(name))
-                    .unwrap_or("duration"),
-            ),
-            Amount::Value(name) => out.push(name.as_str()),
-            Amount::Quotient(Quotient { of, by }) => {
-                out.push(of.as_str());
-                out.push(by.as_str());
-            }
-            Amount::Scaled(Scaled { name, .. }) => out.push(name.as_str()),
-            Amount::Sum(parts) => {
-                for part in parts {
-                    match part {
-                        Term::Number(_) => {}
-                        Term::Value(name) => out.push(name.as_str()),
-                        Term::Quotient(Quotient { of, by }) => {
-                            out.push(of.as_str());
-                            out.push(by.as_str());
-                        }
-                        Term::Scaled(Scaled { name, .. }) => out.push(name.as_str()),
-                    }
-                }
-            }
-        }
-    }
     let mut names = Vec::new();
     for amount in said {
         collect_names(amount, is_worn, &is_known, &mut names);
@@ -398,6 +418,8 @@ mod tests {
         assert_eq!(bearers("effect own"), Bearers::Caster);
         assert_eq!(bearers("effect others"), Bearers::Others);
         assert_eq!(bearers("effect foes level:2"), Bearers::Foes);
+        assert_eq!(bearers("effect buildings"), Bearers::Buildings);
+        assert_eq!(bearers("effect units"), Bearers::Units);
     }
 
     #[test]
@@ -429,6 +451,86 @@ mod tests {
             z: Amount::Size,
         };
         assert_eq!(cue.points[0].source, Source::Numbers(numbers));
+    }
+
+    #[test]
+    fn a_modifier_may_be_counted_digit_by_digit_and_timed() {
+        let numbers = |said: &str| {
+            let line = format!("effect\tmark\tmark\tparticles/mark.vpcf\teffect\t1={said}\tcode");
+            let cue = row(&line)?.cue;
+            let Source::Numbers(Numbers { x, y, z }) = &cue.points[0].source else {
+                return None;
+            };
+            Some([x.clone(), y.clone(), z.clone()])
+        };
+        assert_eq!(
+            numbers("$stacks_tens,$stacks_ones,$stacks>2"),
+            Some([Amount::StackTens, Amount::StackOnes, Amount::StacksOver(2)])
+        );
+        assert_eq!(
+            numbers("$countdown,$countdown_half,$countdown_digits"),
+            Some([
+                Amount::Countdown,
+                Amount::CountdownHalf,
+                Amount::CountdownDigits
+            ])
+        );
+        assert_eq!(
+            numbers("$progress,$remaining*100,$half_size"),
+            Some([
+                Amount::Progress(1.0),
+                Amount::Remaining(100.0),
+                Amount::HalfSize
+            ])
+        );
+        // What is no word of its own is a value of the ability, and it has none of such a name.
+        for word in ["stacks>many", "countdowns"] {
+            let [told, ..] = numbers(&format!("${word},0,0")).expect("three numbers");
+            assert!(!told.is_live(), "{word}");
+        }
+        assert_eq!(numbers("$stacks*2,0,0"), None);
+    }
+
+    #[test]
+    fn only_a_modifier_has_time_left() {
+        let check = |on: &str| {
+            let line = format!(
+                "{on}\tsven_warcry\tsven_warcry\tparticles/cry.vpcf\tout\t1=$countdown,0,0\tcode"
+            );
+            check_values(&row(&line).expect("a whole row"))
+        };
+        check("effect").expect("the match tells how long a modifier lasts yet");
+        let error = check("cast")
+            .expect_err("a cast has no such time")
+            .to_string();
+        assert!(error.contains("the time of a modifier"), "{error}");
+    }
+
+    #[test]
+    fn a_row_may_last_for_so_many_pulses_and_fly_where_it_is_aimed() {
+        let line = "cast\tstomp\tstomp\tparticles/stomp.vpcf\tafter:$ticks*$pause+-$pause+0.1\t\
+                    0=flown:$speed+20 1=aimed@attach_hitloc\t9";
+        let cue = row(line).expect("a whole row").cue;
+        let pause = || "pause".to_owned();
+        let terms = vec![
+            Term::Product(Product {
+                of: "ticks".to_owned(),
+                by: pause(),
+            }),
+            Term::Scaled(Scaled {
+                name: pause(),
+                factor: -1.0,
+            }),
+            Term::Number(0.1),
+        ];
+        assert_eq!(cue.until, Until::After(Amount::Sum(terms)));
+        let flown = Flown {
+            speed: Amount::Value("speed".to_owned()),
+            lift: 20.0,
+        };
+        assert_eq!(cue.points[0].source, Source::Flown(flown));
+        let hit = Spot::Attachment("attach_hitloc".to_owned());
+        assert_eq!(cue.points[1].source, at(Who::Aimed, hit, true, 0.0));
     }
 
     #[test]

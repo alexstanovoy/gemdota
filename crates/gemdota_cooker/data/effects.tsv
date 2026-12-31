@@ -20,7 +20,7 @@
 #           own, others, foes, friends: only on whose ability it is, on all but them, on foes, on their own side.
 #           originals, copies: only if a hero does it, or a double of one. leaps: only on what it leapt to from another one.
 #           aimed: only on whom it was aimed at, and not on whom it went on to from there.
-#           radiant_ground, dire_ground: only on that side of the map.
+#           radiant_ground, dire_ground: only on that side of the map. buildings, units: only on what is built, or on all else.
 #   points  caster, target, bearer or point (where it is aimed), then @attachment or @overhead, then +units above it.
 #           partner: whom the caster has bound to the bearer. One of the two has the system. previous: what it struck before
 #           the target, at first the caster. 2..17=struck: whom a blow struck besides the target, one a point.
@@ -29,12 +29,19 @@
 #           toward_caster:X[:Y] is anchored at the target (or cast point), pulled X units toward the caster and clamped at the caster.
 #           orbit:[ccw:]R[~E]:V0[..Vmax@A]:N[+L] spawns N orbiting copies around point or bearer at radius R (expanding linearly
 #           over E seconds when ~E is set), speed V0 (accelerating at A to Vmax when ..Vmax@A is set), lifted by L.
-#           along:$speed the way it is aimed, as fast as that. facing: the way the caster faces. Or three numbers.
+#           along:$speed the way it is aimed, as fast as that. flown:$speed where something is by now that flies there as fast
+#           as that. aimed: whom the caster aimed it at, for what others wear. facing: the way the caster faces. Or three numbers.
 #           A flight that is not told so begins on the ground, where the match has it; 0=point+N is N above that.
 #           $name is a value of the ability at its level, $a+$b their sum, $name/$other one by another, $duration how long the
 #           modifier lasts, or the ability where it is an act, $struck how many a blow struck besides the target. $unhurt is 1
-#           while the caster lacks no health, or else 0. $stacks how many of the modifier the bearer has, $size how large its
-#           model is from corner to corner. What follows | is set once the missile has caught something.
+#           while the caster lacks no health, or else 0. $size how large the model of the bearer is from corner to corner,
+#           and $half_size half of that. $a*$b one value times another.
+#           $stacks how many of the modifier the bearer has now, $stacks_tens and $stacks_ones its digits, and $stacks>N is 1
+#           while there are more than N of it. $countdown the whole seconds it has left, $countdown_half the digit for the half
+#           beside them and $countdown_digits how many digits they are. $progress how much of its time it has lasted, from 0
+#           to 1, and $remaining how much is left; $remaining*100 the same of 100. What follows | is set once the missile has
+#           caught something.
+# It looks like Veil of Discord from outside only: the game never runs status_effect_veil on whoever a mine burns.
 cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/abyssal_underlord_firestorm_wave.vpcf	out every:$wave_interval*$wave_count	0=point 1=caster 2=caster@attach_hitloc 4=$radius,$radius,$radius	24
 cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/underlord_firestorm_pre.vpcf	out	0=point 1=$radius,$burn_interval,$burn_interval	168
 cast	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pit_cast.vpcf	out	0=caster@attach_attack1	151
@@ -197,7 +204,6 @@ cast	hoodwink_acorn_shot	hoodwink_acorn_shot	particles/units/heroes/hero_hoodwin
 cast	hoodwink_bushwhack	hoodwink_bushwhack	particles/units/heroes/hero_hoodwink/hoodwink_bushwhack_projectile.vpcf	flight	0=still:caster 1=point 2=$projectile_speed,0,0 5=caster	156
 cast	hoodwink_hunters_boomerang	hoodwink_hunters_boomerang	particles/units/heroes/hero_hoodwink/hoodwink_boomerang.vpcf	flight	0=caster@attach_attack1 1=point 7=still:caster	17
 cast	hoodwink_sharpshooter	hoodwink_sharpshooter	particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter.vpcf	zone	0=caster 1=caster@attach_hitloc	142
-cast	hoodwink_sharpshooter	hoodwink_sharpshooter	particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_timer.vpcf	out	0=caster@overhead 1=0,$misfire_time,1 2=2,0,0	33
 cast	huskar_inner_fire	huskar_inner_fire	particles/units/heroes/hero_huskar/huskar_inner_fire.vpcf	out	0=still:caster 1=$radius,$knockback_duration,$knockback_duration	120
 cast	huskar_life_break	huskar_life_break	particles/units/heroes/hero_huskar/huskar_life_break_spellstart.vpcf	out	0=caster@attach_hitloc	113
 cast	invoker_alacrity	invoker_alacrity	particles/units/heroes/hero_invoker/invoker_alacrity_cast.vpcf	out	0=caster@attach_attack1 2=still:caster	605
@@ -626,6 +632,7 @@ effect	modifier_alchemist_chemical_rage	alchemist_chemical_rage	particles/units/
 effect	modifier_alchemist_chemical_rage	alchemist_chemical_rage	particles/units/heroes/hero_alchemist/alchemist_chemichalrage_effect.vpcf	after:$duration	0=bearer 1=bearer@attach_ogerhead	165
 effect	modifier_alchemist_corrosive_weaponry_debuff	alchemist_corrosive_weaponry	particles/status_fx/status_effect_alchemist_corrosive_weaponry.vpcf	effect	0=bearer	code
 effect	modifier_alchemist_corrosive_weaponry_debuff	alchemist_corrosive_weaponry	particles/units/heroes/hero_alchemist/alchemist_corrosive_weaponry.vpcf	effect	0=bearer	code
+effect	modifier_alchemist_unstable_concoction	alchemist_unstable_concoction	particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_timer.vpcf	out delay:0.5 every:0.5	0=bearer@overhead 1=0,$countdown,$countdown_half 2=$countdown_digits,0,0	code
 effect	modifier_alchemist_unstable_concoction	alchemist_unstable_concoction	particles/units/heroes/hero_alchemist/alchemist_unstableconc_bottles.vpcf	effect	0=bearer 1=bearer@alchem_wr 2=bearer@alchem_wl	167
 effect	modifier_ancientapparition_coldfeet_freeze	ancient_apparition_cold_feet	particles/status_fx/status_effect_frost.vpcf	effect	0=bearer	code
 effect	modifier_ancientapparition_coldfeet_freeze	ancient_apparition_cold_feet	particles/units/heroes/hero_ancient_apparition/ancient_apparition_cold_feet_frozen.vpcf	effect	0=bearer@overhead	code
@@ -659,7 +666,7 @@ effect	modifier_batrider_flaming_lasso	batrider_flaming_lasso	particles/units/he
 effect	modifier_batrider_smoldering_resin_debuff	batrider_smoldering_resin	particles/units/heroes/hero_batrider/batrider_slow_burn.vpcf	effect	0=bearer	code
 effect	modifier_batrider_sticky_napalm	batrider_sticky_napalm	particles/status_fx/status_effect_stickynapalm.vpcf	effect	0=bearer 1=1,0,-1	code
 effect	modifier_batrider_sticky_napalm	batrider_sticky_napalm	particles/units/heroes/hero_batrider/batrider_stickynapalm_debuff.vpcf	effect	0=bearer	code
-effect	modifier_batrider_sticky_napalm	batrider_sticky_napalm	particles/units/heroes/hero_batrider/batrider_stickynapalm_stack.vpcf	effect	0=bearer@overhead 1=0,0,0	code
+effect	modifier_batrider_sticky_napalm	batrider_sticky_napalm	particles/units/heroes/hero_batrider/batrider_stickynapalm_stack.vpcf	effect	0=bearer@overhead 1=$stacks_tens,$stacks_ones,0	code
 effect	modifier_beastmaster_axe_stack_counter	beastmaster_wild_axes	particles/units/heroes/hero_beastmaster/beastmaster_wildaxe_debuff.vpcf	effect	0=bearer	378
 effect	modifier_bex_cosmic_horrors_rooted	bex_cosmic_horrors	particles/units/heroes/hero_bex/bex_cosmic_horrors_root.vpcf	effect	0=bearer	code
 effect	modifier_bex_eldritch_grasp_latch	bex_eldritch_grasp	particles/units/heroes/hero_bex/bex_eldritch_grasp.vpcf	effect	1=bearer@attach_hitloc 2=$latch_range,$latch_range,0 5=0,0,0 6=1,0,0	606
@@ -683,7 +690,7 @@ effect	modifier_bloodseeker_bloodrage	bloodseeker_bloodrage	particles/status_fx/
 effect	modifier_bloodseeker_bloodrage	bloodseeker_bloodrage	particles/units/heroes/hero_bloodseeker/bloodseeker_bloodrage.vpcf	effect	0=bearer@overhead	code
 effect	modifier_bloodseeker_rupture	bloodseeker_rupture	particles/status_fx/status_effect_rupture.vpcf	effect	0=bearer	code
 effect	modifier_bloodseeker_rupture	bloodseeker_rupture	particles/units/heroes/hero_bloodseeker/bloodseeker_rupture.vpcf	effect	0=bearer@attach_hitloc 2=0,0,0	code
-effect	modifier_bloodseeker_rupture	bloodseeker_rupture	particles/units/heroes/hero_bloodseeker/rupture_duration_overhead.vpcf	effect	0=bearer@overhead	code
+effect	modifier_bloodseeker_rupture	bloodseeker_rupture	particles/units/heroes/hero_bloodseeker/rupture_duration_overhead.vpcf	effect	0=bearer@overhead 1=$remaining*100,0,0	code
 effect	modifier_bloodseeker_thirst_speed	bloodseeker_thirst	particles/units/heroes/hero_bloodseeker/bloodseeker_thirst_owner.vpcf	effect	0=bearer	code
 effect	modifier_bloodseeker_thirst_vision	bloodseeker_thirst	particles/status_fx/status_effect_thirst_vision.vpcf	effect	0=bearer	code
 effect	modifier_bloodseeker_thirst_vision	bloodseeker_thirst	particles/units/heroes/hero_bloodseeker/bloodseeker_overhead_vision.vpcf	effect	0=bearer@overhead 1=bearer	code
@@ -708,7 +715,7 @@ effect	modifier_bristleback_quill_spray	bristleback_quill_spray	particles/units/
 effect	modifier_bristleback_quill_spray	bristleback_quill_spray	particles/units/heroes/hero_bristleback/bristleback_quill_spray_hit_creep.vpcf	effect	0=bearer 1=bearer 2=caster	174
 effect	modifier_bristleback_viscous_nasal_goo	bristleback_viscous_nasal_goo	particles/status_fx/status_effect_goo.vpcf	effect	0=bearer	code
 effect	modifier_bristleback_viscous_nasal_goo	bristleback_viscous_nasal_goo	particles/units/heroes/hero_bristleback/bristleback_viscous_nasal_goo_debuff.vpcf	effect	0=bearer 1=bearer@attach_hitloc	180
-effect	modifier_bristleback_viscous_nasal_goo	bristleback_viscous_nasal_goo	particles/units/heroes/hero_bristleback/bristleback_viscous_nasal_stack.vpcf	effect	0=bearer@overhead	code
+effect	modifier_bristleback_viscous_nasal_goo	bristleback_viscous_nasal_goo	particles/units/heroes/hero_bristleback/bristleback_viscous_nasal_stack.vpcf	effect	0=bearer@overhead 1=$stacks_tens,$stacks_ones,0	code
 effect	modifier_broodmother_incapacitating_bite_orb	broodmother_incapacitating_bite	particles/units/heroes/hero_broodmother/broodmother_incapacitatingbite_debuff.vpcf	effect	0=bearer	code
 effect	modifier_broodmother_insatiable_hunger	broodmother_insatiable_hunger	particles/units/heroes/hero_broodmother/broodmother_hunger_buff.vpcf	effect own	0=bearer@attach_thorax	145
 effect	modifier_broodmother_insatiable_hunger	broodmother_insatiable_hunger	particles/units/heroes/hero_broodmother/broodmother_hunger_spiderlings_buff.vpcf	effect others	0=bearer	148
@@ -767,9 +774,9 @@ effect	modifier_dawnbreaker_solar_guardian_air_time	dawnbreaker_solar_guardian	p
 effect	modifier_dawnbreaker_solar_guardian_disable	dawnbreaker_solar_guardian	particles/status_fx/status_effect_glow_white_over_time.vpcf	effect	0=bearer 2=0,0,0.02	code
 effect	modifier_dawnbreaker_solar_guardian_disable	dawnbreaker_solar_guardian	particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian.vpcf	effect	0=bearer 3=bearer@attach_weapon_core_fx 5=bearer@attach_hitloc	code
 effect	modifier_dazzle_innate_weave_armor_counter	dazzle_innate_weave	particles/status_fx/status_effect_armor_dazzle.vpcf	effect	0=bearer	code
-effect	modifier_dazzle_innate_weave_armor_counter	dazzle_innate_weave	particles/units/heroes/hero_dazzle/dazzle_armor_enemy.vpcf	effect foes	0=bearer@overhead 1=bearer 2=0,0,0	code
+effect	modifier_dazzle_innate_weave_armor_counter	dazzle_innate_weave	particles/units/heroes/hero_dazzle/dazzle_armor_enemy.vpcf	effect foes	0=bearer@overhead 1=bearer 2=0,$stacks,0	code
 effect	modifier_dazzle_nothl_projection_soul_debuff	dazzle_nothl_projection	particles/units/heroes/hero_dazzle/dazzle_nothl_voyage_tether.vpcf	effect	0=bearer@attach_hitloc 1=caster@attach_hitloc 2=700,700,700	433
-effect	modifier_dazzle_nothl_projection_soul_debuff	dazzle_nothl_projection	particles/units/heroes/hero_dazzle/nothl_projection_overhead_timer.vpcf	effect	0=bearer@overhead	code
+effect	modifier_dazzle_nothl_projection_soul_debuff	dazzle_nothl_projection	particles/units/heroes/hero_dazzle/nothl_projection_overhead_timer.vpcf	effect	0=bearer@overhead 1=$remaining*100,0,0	code
 effect	modifier_dazzle_poison_touch	dazzle_poison_touch	particles/status_fx/status_effect_poison_dazzle.vpcf	effect	0=bearer	code
 effect	modifier_dazzle_poison_touch	dazzle_poison_touch	particles/units/heroes/hero_dazzle/dazzle_poison_debuff.vpcf	effect	0=bearer	code
 effect	modifier_dazzle_shallow_grave	dazzle_shallow_grave	particles/units/heroes/hero_dazzle/dazzle_shallow_grave.vpcf	effect	0=bearer 7=$duration,0,0 8=0,0,$fx_halo_height	437
@@ -791,7 +798,7 @@ effect	modifier_doom_bringer_lvl_pain_debuff	doom_bringer_lvl_pain	particles/uni
 effect	modifier_dragon_knight_corrosive_breath_dot	dragon_knight_elder_dragon_form	particles/units/heroes/hero_dragon_knight/dragon_knight_corrosion_debuff.vpcf	effect	0=bearer	code
 effect	modifier_dragon_knight_frost_breath_slow	dragon_knight_elder_dragon_form	particles/generic_gameplay/generic_slowed_cold.vpcf	effect	0=bearer	code
 effect	modifier_dragon_knight_frost_breath_slow	dragon_knight_elder_dragon_form	particles/status_fx/status_effect_frost.vpcf	effect	0=bearer	code
-effect	modifier_drow_ranger_frost_arrows_hypothermia	drow_ranger_frost_arrows	particles/units/heroes/hero_drow/drow_hypothermia_counter_stack.vpcf	effect	0=bearer@overhead 1=0,0,0	code
+effect	modifier_drow_ranger_frost_arrows_hypothermia	drow_ranger_frost_arrows	particles/units/heroes/hero_drow/drow_hypothermia_counter_stack.vpcf	effect	0=bearer@overhead 1=$stacks_tens,$stacks_ones,0	code
 effect	modifier_drow_ranger_frost_arrows_shard_slow	drow_ranger_frost_arrows	particles/status_fx/status_effect_drow_frost_arrow.vpcf	effect	0=bearer	code
 effect	modifier_drow_ranger_frost_arrows_shard_slow	drow_ranger_frost_arrows	particles/units/heroes/hero_drow/drow_frost_arrow_debuff.vpcf	effect	0=bearer	code
 effect	modifier_drow_ranger_frost_arrows_slow	drow_ranger_frost_arrows	particles/status_fx/status_effect_drow_frost_arrow.vpcf	effect	0=bearer	code
@@ -891,6 +898,7 @@ effect	modifier_hoodwink_scurry_active	hoodwink_scurry	particles/units/heroes/he
 effect	modifier_hoodwink_sharpshooter_debuff	hoodwink_sharpshooter	particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_debuff.vpcf	effect	0=bearer 1=bearer@attach_hitloc 2=caster	125
 effect	modifier_hoodwink_sharpshooter_recoil	hoodwink_sharpshooter	particles/status_fx/status_effect_forcestaff.vpcf	effect	0=bearer	code
 effect	modifier_hoodwink_sharpshooter_recoil	hoodwink_sharpshooter	particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_recoil.vpcf	effect	0=bearer	code
+effect	modifier_hoodwink_sharpshooter_windup	hoodwink_sharpshooter	particles/units/heroes/hero_hoodwink/hoodwink_sharpshooter_timer.vpcf	out every:0.5	0=bearer@overhead 1=0,$countdown,$countdown_half 2=$countdown_digits,0,0	33
 effect	modifier_huskar_burning_spear_debuff	huskar_burning_spear	particles/status_fx/status_effect_life_stealer_open_wounds.vpcf	effect	0=bearer	code
 effect	modifier_huskar_burning_spear_debuff	huskar_burning_spear	particles/units/heroes/hero_huskar/huskar_burning_spear_debuff.vpcf	effect	0=bearer	code
 effect	modifier_huskar_inner_fire_disarm	huskar_inner_fire	particles/generic_gameplay/generic_silenced.vpcf	effect	0=bearer@overhead	code
@@ -1083,7 +1091,7 @@ effect	modifier_life_stealer_open_wounds	life_stealer_open_wounds	particles/stat
 effect	modifier_life_stealer_open_wounds	life_stealer_open_wounds	particles/units/heroes/hero_life_stealer/life_stealer_open_wounds.vpcf	effect	0=bearer	code
 effect	modifier_life_stealer_rage	life_stealer_rage	particles/status_fx/status_effect_life_stealer_rage.vpcf	effect	0=bearer	code
 effect	modifier_life_stealer_rage	life_stealer_rage	particles/units/heroes/hero_life_stealer/life_stealer_rage.vpcf	effect	0=bearer@attach_attack1 1=bearer@attach_attack2 2=bearer@attach_hitloc 3=bearer	code
-effect	modifier_lina_fiery_soul	lina_fiery_soul	particles/units/heroes/hero_lina/lina_fiery_soul.vpcf	effect	0=bearer 1=0,0,0	11
+effect	modifier_lina_fiery_soul	lina_fiery_soul	particles/units/heroes/hero_lina/lina_fiery_soul.vpcf	effect	0=bearer 1=$stacks,0,0	11
 effect	modifier_lina_flame_cloak	lina_flame_cloak	particles/status_fx/status_effect_lina_flame_cloak.vpcf	effect	0=bearer	code
 effect	modifier_lina_flame_cloak	lina_flame_cloak	particles/units/heroes/hero_lina/lina_flame_cloak.vpcf	effect	0=bearer@attach_hitloc 1=bearer 2=105.2,0,0	10
 effect	modifier_lina_slow_burn	lina_slow_burn	particles/status_fx/status_effect_burn.vpcf	effect	0=bearer	code
@@ -1159,7 +1167,7 @@ effect	modifier_monkey_king_boundless_strike_stun	monkey_king_boundless_strike	p
 effect	modifier_monkey_king_quadruple_tap_bonuses	monkey_king_jingu_mastery	particles/units/heroes/hero_monkey_king/monkey_king_quad_tap_overhead.vpcf	effect	0=bearer@overhead	code
 effect	modifier_monkey_king_quadruple_tap_bonuses	monkey_king_jingu_mastery	particles/units/heroes/hero_monkey_king/monkey_king_quad_tap_start.vpcf	out	0=bearer 1=bearer@attach_hitloc	473
 effect	modifier_monkey_king_quadruple_tap_bonuses	monkey_king_jingu_mastery	particles/units/heroes/hero_monkey_king/monkey_king_tap_buff.vpcf	effect	0=bearer 1=bearer@attach_hitloc 2=bearer@attach_weapon_top 3=bearer@attach_weapon_bot	472
-effect	modifier_monkey_king_quadruple_tap_counter	monkey_king_jingu_mastery	particles/units/heroes/hero_monkey_king/monkey_king_quad_tap_stack.vpcf	effect	0=bearer@overhead 1=0,0,0	code
+effect	modifier_monkey_king_quadruple_tap_counter	monkey_king_jingu_mastery	particles/units/heroes/hero_monkey_king/monkey_king_quad_tap_stack.vpcf	effect	0=bearer@overhead 1=$stacks_tens,$stacks_ones,0	code
 effect	modifier_monkey_king_spring_slow	monkey_king_primal_spring	particles/status_fx/status_effect_monkey_king_spring_slow.vpcf	effect	0=bearer	code
 effect	modifier_monkey_king_spring_slow	monkey_king_primal_spring	particles/units/heroes/hero_monkey_king/monkey_king_spring_slow.vpcf	effect	0=bearer	code
 effect	modifier_monkey_king_unperched_stunned	monkey_king_tree_dance	particles/generic_gameplay/generic_stunned.vpcf	effect	0=bearer@overhead	code
@@ -1187,7 +1195,7 @@ effect	modifier_necrolyte_ghost_shroud_aura_effect	necrolyte_ghost_shroud	partic
 effect	modifier_necrolyte_reapers_scythe	necrolyte_reapers_scythe	particles/generic_gameplay/generic_stunned.vpcf	effect	0=bearer@overhead	code
 effect	modifier_necrolyte_sadist_counter	necrolyte_sadist	particles/units/heroes/hero_necrolyte/necrolyte_sadist.vpcf	effect	0=bearer@attach_hitloc 1=bearer@attach_hitloc	168
 effect	modifier_nevermore_frenzy	nevermore_frenzy	particles/items2_fx/mask_of_madness.vpcf	effect	0=bearer	code
-effect	modifier_nevermore_necromastery	nevermore_necromastery	particles/units/heroes/hero_nevermore/nevermore_souls.vpcf	effect	0=bearer 1=bearer 4=0,0,0	14
+effect	modifier_nevermore_necromastery	nevermore_necromastery	particles/units/heroes/hero_nevermore/nevermore_souls.vpcf	effect	0=bearer 1=bearer 4=$stacks,$stacks,0	14
 effect	modifier_nevermore_requiem_fear	nevermore_requiem	particles/status_fx/status_effect_lone_druid_savage_roar.vpcf	effect	0=bearer	code
 effect	modifier_nevermore_requiem_fear	nevermore_requiem	particles/units/heroes/hero_lone_druid/lone_druid_savage_roar_debuff.vpcf	effect	0=bearer	code
 effect	modifier_nevermore_shadowraze_debuff	-	particles/units/heroes/hero_nevermore/nevermore_shadowraze_debuff.vpcf	effect	0=bearer	84
@@ -1254,7 +1262,7 @@ effect	modifier_phoenix_dying_light_debuff	phoenix_dying_light	particles/units/h
 effect	modifier_phoenix_fire_spirit_burn	phoenix_launch_fire_spirit	particles/status_fx/status_effect_phoenix_burning.vpcf	effect	0=bearer	code
 effect	modifier_phoenix_fire_spirit_burn	phoenix_launch_fire_spirit	particles/units/heroes/hero_phoenix/phoenix_fire_spirit_burn.vpcf	after:$duration	0=bearer 1=bearer@attach_hitloc 2=bearer@attach_attack1	168
 effect	modifier_phoenix_fire_spirit_burn	phoenix_launch_fire_spirit	particles/units/heroes/hero_phoenix/phoenix_fire_spirit_burn_creep.vpcf	after:$duration	0=bearer 1=bearer 2=bearer	168
-effect	modifier_phoenix_fire_spirit_count	phoenix_fire_spirits	particles/units/heroes/hero_phoenix/phoenix_fire_spirits.vpcf	effect	0=bearer 1=$duration,0,0 6=$duration,0,0 9=1,0,0 10=1,0,0 11=1,0,0 12=1,0,0 13=0,0,0	168
+effect	modifier_phoenix_fire_spirit_count	phoenix_fire_spirits	particles/units/heroes/hero_phoenix/phoenix_fire_spirits.vpcf	effect	0=bearer 1=$spirit_count,0,0 6=$spirit_count,0,0 9=$stacks>0,0,0 10=$stacks>1,0,0 11=$stacks>2,0,0 12=$stacks>3,0,0 13=$stacks>4,0,0	168
 effect	modifier_phoenix_icarus_dive	phoenix_icarus_dive	particles/units/heroes/hero_phoenix/phoenix_icarus_dive.vpcf	effect	0=bearer 1=bearer@attach_hitloc 4=bearer@attach_tailbase 5=bearer@attach_wingtipR 6=bearer@attach_wingtipL	168
 effect	modifier_phoenix_icarus_dive_burn	phoenix_icarus_dive	particles/status_fx/status_effect_burn.vpcf	effect	0=bearer	code
 effect	modifier_phoenix_icarus_dive_burn	phoenix_icarus_dive	particles/units/heroes/hero_phoenix/phoenix_icarus_dive_burn_debuff.vpcf	effect	0=bearer	code
@@ -1289,9 +1297,9 @@ effect	modifier_rattletrap_jetpack	rattletrap_jetpack	particles/status_fx/status
 effect	modifier_rattletrap_jetpack	rattletrap_jetpack	particles/units/heroes/hero_rattletrap/rattletrap_jetpack.vpcf	effect	0=bearer 1=bearer@attach_batAss_2 2=bearer@attach_batAss_4	6
 effect	modifier_rattletrap_overclocking	rattletrap_overclocking	particles/items2_fx/mask_of_madness.vpcf	effect	0=bearer	code
 effect	modifier_razor_eye_of_the_storm	razor_eye_of_the_storm	particles/units/heroes/hero_razor/razor_rain_storm.vpcf	effect	0=bearer	code
-effect	modifier_razor_static_link_buff	razor_static_link	particles/units/heroes/hero_razor/razor_static_link_buff.vpcf	effect	0=bearer 1=0,0,0	31
+effect	modifier_razor_static_link_buff	razor_static_link	particles/units/heroes/hero_razor/razor_static_link_buff.vpcf	effect	0=bearer 1=$stacks,0,0	31
 effect	modifier_razor_static_link_debuff	razor_static_link	particles/units/heroes/hero_razor/razor_static_link.vpcf	after:$drain_length	0=caster@attach_static 1=bearer@attach_hitloc	31
-effect	modifier_razor_static_link_debuff	razor_static_link	particles/units/heroes/hero_razor/razor_static_link_debuff.vpcf	effect	0=bearer 1=0,0,0	31
+effect	modifier_razor_static_link_debuff	razor_static_link	particles/units/heroes/hero_razor/razor_static_link_debuff.vpcf	effect	0=bearer 1=$stacks,0,0	31
 effect	modifier_riki_blinkstrike_slow	riki_blink_strike	particles/status_fx/status_effect_brewmaster_thunder_clap.vpcf	effect	0=bearer	code
 effect	modifier_riki_blinkstrike_slow	riki_blink_strike	particles/units/heroes/hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf	effect	0=bearer	code
 effect	modifier_riki_smoke_screen	riki_smoke_screen	particles/generic_gameplay/generic_silenced.vpcf	effect	0=bearer@overhead	code
@@ -1338,7 +1346,7 @@ effect	modifier_sandking_sand_storm	sandking_sand_storm	particles/units/heroes/h
 effect	modifier_satyr_trickster_purge	satyr_trickster_purge	particles/items_fx/diffusal_slow.vpcf	effect	0=bearer	code
 effect	modifier_shadow_demon_disseminate	shadow_demon_disseminate	particles/units/heroes/hero_shadow_demon/shadow_demon_soul_catcher_debuff.vpcf	effect	0=bearer	code
 effect	modifier_shadow_demon_purge_slow	shadow_demon_demonic_purge	particles/units/heroes/hero_shadow_demon/shadow_demon_demonic_purge.vpcf	effect	0=bearer@attach_hitloc 1=bearer@attach_hitloc 2=bearer@attach_attack1 3=0,0,0 4=bearer	code
-effect	modifier_shadow_demon_shadow_poison	shadow_demon_shadow_poison	particles/units/heroes/hero_shadow_demon/shadow_demon_shadow_poison_stackui.vpcf	effect	0=bearer@overhead 1=0,0,0	code
+effect	modifier_shadow_demon_shadow_poison	shadow_demon_shadow_poison	particles/units/heroes/hero_shadow_demon/shadow_demon_shadow_poison_stackui.vpcf	effect	0=bearer@overhead 1=$stacks_tens,$stacks_ones,0	code
 effect	modifier_shadow_shaman_fowl_play_damage_reduction	shadow_shaman_fowl_play	particles/items4_fx/combo_breaker_buff.vpcf	effect	0=bearer 1=bearer@attach_hitloc	code
 effect	modifier_shadow_shaman_fowl_play_damage_reduction	shadow_shaman_fowl_play	particles/status_fx/status_effect_combo_breaker.vpcf	effect	0=bearer	code
 effect	modifier_shadow_shaman_shackles	shadow_shaman_shackles	particles/generic_gameplay/generic_stunned.vpcf	effect	0=bearer@overhead	code
@@ -1442,7 +1450,6 @@ effect	modifier_sven_warcry	sven_warcry	particles/units/heroes/hero_sven/sven_wa
 effect	modifier_sven_warcry_barrier	sven_warcry	particles/units/heroes/hero_sven/sven_warcry_barrier.vpcf	effect	0=bearer@overhead 1=bearer	code
 effect	modifier_tango_heal	item_tango	particles/items_fx/healing_tango.vpcf	effect	0=bearer	code
 effect	modifier_techies_land_mine	techies_land_mines	particles/generic_hero_status/status_invisibility_start.vpcf	effect	0=bearer	code
-# It looks like Veil of Discord from outside only: the game never runs status_effect_veil on whoever a mine burns.
 effect	modifier_techies_land_mine_burn	techies_land_mines	particles/items2_fx/veil_of_discord_debuff.vpcf	effect	0=bearer	code
 effect	modifier_techies_reactive_tazer	techies_reactive_tazer	particles/status_fx/status_effect_techies_tazer.vpcf	after:$duration	0=still:bearer 1=$explosion_radius,$explosion_radius,$explosion_radius	383
 effect	modifier_techies_reactive_tazer	techies_reactive_tazer	particles/units/heroes/hero_techies/techies_tazer.vpcf	after:$duration	0=bearer 15?=255,175,0 16=0,0,0	384

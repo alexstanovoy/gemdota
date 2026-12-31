@@ -65,6 +65,8 @@ tags! {
         Struck = 6,
         // A live unit summoned by the caster for this ability.
         Summon = 7,
+        // Whom the caster aimed it at, for what others wear of it.
+        Aimed = 8,
     }
 }
 
@@ -90,6 +92,9 @@ tags! {
         Leaps = 9,
         // Only whom it was aimed at, and not whom it went on to from there.
         Aimed = 10,
+        // Only what is built, or only what is not.
+        Buildings = 11,
+        Units = 12,
     }
 }
 
@@ -115,6 +120,26 @@ pub enum Amount {
     Scaled(Scaled),
     /// Sum of two or more non-recursive terms (e.g. landing delay plus roll duration).
     Sum(Vec<Term>),
+    /// The tens and the ones of [`Self::Stacks`], for systems that write a number digit by digit.
+    StackTens,
+    StackOnes,
+    /// One while the bearer has more of the modifier than this, and otherwise zero.
+    StacksOver(u8),
+    /// The whole seconds until the modifier is over, of the time left to the nearest half of one.
+    Countdown,
+    /// The digit for the half that is left beside them, as the sheets of numbers have it: the
+    /// eighth of them has a half on it, and the first none.
+    CountdownHalf,
+    /// How many digits the two are together.
+    CountdownDigits,
+    /// How much of its time the modifier has lasted, from zero to this.
+    Progress(f32),
+    /// How much of its time is left, from this to zero.
+    Remaining(f32),
+    /// Half of [`Self::Size`], which is how far the game has a model reach.
+    HalfSize,
+    /// One value times another, as how long so many pulses take.
+    Product(Product),
 }
 wire_enum!(Amount {
     0 => Number(value),
@@ -127,7 +152,46 @@ wire_enum!(Amount {
     7 => Size,
     8 => Scaled(scaled),
     9 => Sum(parts),
+    10 => StackTens,
+    11 => StackOnes,
+    12 => StacksOver(count),
+    13 => Countdown,
+    14 => CountdownHalf,
+    15 => CountdownDigits,
+    16 => Progress(whole),
+    17 => Remaining(whole),
+    18 => HalfSize,
+    19 => Product(product),
 });
+
+impl Amount {
+    /// Whether it changes while what it is told of goes on.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        self.is_of_time()
+            || matches!(
+                self,
+                Self::Unhurt
+                    | Self::Stacks
+                    | Self::StackTens
+                    | Self::StackOnes
+                    | Self::StacksOver(_)
+            )
+    }
+
+    /// Whether it is told of the time of a modifier, which nothing else has.
+    #[must_use]
+    pub fn is_of_time(&self) -> bool {
+        matches!(
+            self,
+            Self::Countdown
+                | Self::CountdownHalf
+                | Self::CountdownDigits
+                | Self::Progress(_)
+                | Self::Remaining(_)
+        )
+    }
+}
 
 /// One non-recursive addend inside [`Amount::Sum`].
 #[derive(Clone, Debug, PartialEq)]
@@ -136,12 +200,14 @@ pub enum Term {
     Value(String),
     Quotient(Quotient),
     Scaled(Scaled),
+    Product(Product),
 }
 wire_enum!(Term {
     0 => Number(value),
     1 => Value(name),
     2 => Quotient(quotient),
     3 => Scaled(scaled),
+    4 => Product(product),
 });
 
 /// A value of the ability scaled by a constant factor.
@@ -159,6 +225,14 @@ pub struct Quotient {
     pub by: String,
 }
 wire!(Quotient { of, by });
+
+/// Two values of the ability by their names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Product {
+    pub of: String,
+    pub by: String,
+}
+wire!(Product { of, by });
 
 /// Where on a unit something is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,6 +324,14 @@ pub struct Numbers {
 }
 wire!(Numbers { x, y, z });
 
+/// How fast something flies and how far above the ground.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Flown {
+    pub speed: Amount,
+    pub lift: f32,
+}
+wire!(Flown { speed, lift });
+
 /// What a control point is given.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Source {
@@ -263,6 +345,9 @@ pub enum Source {
     Velocity(Amount),
     /// A point orbiting around the aimed ground point or the bearer unit.
     Orbit(Orbit),
+    /// Where something is that the caster has let go and that flies that fast to where it is aimed,
+    /// for a system that does not move by itself.
+    Flown(Flown),
 }
 wire_enum!(Source {
     0 => Place(place),
@@ -271,6 +356,7 @@ wire_enum!(Source {
     3 => Numbers(numbers),
     4 => Velocity(speed),
     5 => Orbit(orbit),
+    6 => Flown(flown),
 });
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,6 +510,7 @@ impl CuePoint {
                     && orbit.expand.as_ref().is_none_or(Amount::is_finite)
                     && orbit.count.is_finite()
             }
+            Source::Flown(flown) => flown.lift.is_finite() && flown.speed.is_finite(),
             Source::Facing => true,
             Source::Numbers(Numbers { x, y, z }) => x.is_finite() && y.is_finite() && z.is_finite(),
             Source::Velocity(speed) => speed.is_finite(),
@@ -449,7 +536,7 @@ impl Term {
         match self {
             Self::Number(v) => v.is_finite(),
             Self::Scaled(s) => s.factor.is_finite(),
-            Self::Value(_) | Self::Quotient(_) => true,
+            Self::Value(_) | Self::Quotient(_) | Self::Product(_) => true,
         }
     }
 }
@@ -511,18 +598,7 @@ pub fn parse_cue_row(fields: &[&str]) -> Option<CueRow> {
                 };
                 repeat = Some(Repeat { every, count });
             }
-            ("along", spec) => {
-                let (of, step) = spec.split_once(':')?;
-                let step: f32 = step.parse().ok()?;
-                if of.is_empty() || !step.is_finite() || step <= 0.0 {
-                    return None;
-                }
-                spread = Some(Spread {
-                    of: of.to_owned(),
-                    step,
-                    shard: false,
-                });
-            }
+            ("along", spec) => spread = Some(parse_spread(spec)?),
             ("foes_in", radius) => {
                 fan_out = Some(FanOut {
                     radius: parse_amount(radius)?,
@@ -537,17 +613,7 @@ pub fn parse_cue_row(fields: &[&str]) -> Option<CueRow> {
             }
             ("shard", "") => spread_shard = true,
             ("cut", "") => is_cut = true,
-            ("own", "") => bearers = Bearers::Caster,
-            ("others", "") => bearers = Bearers::Others,
-            ("foes", "") => bearers = Bearers::Foes,
-            ("friends", "") => bearers = Bearers::Friends,
-            ("originals", "") => bearers = Bearers::Originals,
-            ("copies", "") => bearers = Bearers::Copies,
-            ("leaps", "") => bearers = Bearers::Leaps,
-            ("aimed", "") => bearers = Bearers::Aimed,
-            ("radiant_ground", "") => bearers = Bearers::OnRadiantGround,
-            ("dire_ground", "") => bearers = Bearers::OnDireGround,
-            _ => return None,
+            _ => bearers = parse_bearers(word)?,
         }
     }
     if spread_shard {
@@ -572,6 +638,37 @@ pub fn parse_cue_row(fields: &[&str]) -> Option<CueRow> {
             spread,
             fan_out,
         },
+    })
+}
+
+fn parse_spread(spec: &str) -> Option<Spread> {
+    let (of, step) = spec.split_once(':')?;
+    let step: f32 = step.parse().ok()?;
+    if of.is_empty() || !step.is_finite() || step <= 0.0 {
+        return None;
+    }
+    Some(Spread {
+        of: of.to_owned(),
+        step,
+        shard: false,
+    })
+}
+
+fn parse_bearers(word: &str) -> Option<Bearers> {
+    Some(match word {
+        "own" => Bearers::Caster,
+        "others" => Bearers::Others,
+        "foes" => Bearers::Foes,
+        "friends" => Bearers::Friends,
+        "originals" => Bearers::Originals,
+        "copies" => Bearers::Copies,
+        "leaps" => Bearers::Leaps,
+        "aimed" => Bearers::Aimed,
+        "buildings" => Bearers::Buildings,
+        "units" => Bearers::Units,
+        "radiant_ground" => Bearers::OnRadiantGround,
+        "dire_ground" => Bearers::OnDireGround,
+        _ => return None,
     })
 }
 
@@ -624,6 +721,7 @@ fn parse_amount(text: &str) -> Option<Amount> {
                 Amount::Value(n) => Some(Term::Value(n)),
                 Amount::Quotient(q) => Some(Term::Quotient(q)),
                 Amount::Scaled(s) => Some(Term::Scaled(s)),
+                Amount::Product(product) => Some(Term::Product(product)),
                 _ => None,
             })
             .collect();
@@ -635,7 +733,38 @@ fn parse_amount(text: &str) -> Option<Amount> {
     parse_single_amount(text)
 }
 
+/// What a modifier tells of itself while it lasts.
+fn parse_live(name: &str) -> Option<Amount> {
+    if let Some(count) = name.strip_prefix("stacks>") {
+        return Some(Amount::StacksOver(count.parse().ok()?));
+    }
+    let (name, whole) = name.split_once('*').unwrap_or((name, "1"));
+    let whole = whole.parse().ok();
+    let whole = whole.filter(|whole: &f32| whole.abs() <= LARGEST)?;
+    let share = match name {
+        "progress" => Amount::Progress(whole),
+        "remaining" => Amount::Remaining(whole),
+        _ if whole != 1.0 => return None,
+        "stacks" => Amount::Stacks,
+        "stacks_tens" => Amount::StackTens,
+        "stacks_ones" => Amount::StackOnes,
+        "countdown" => Amount::Countdown,
+        "countdown_half" => Amount::CountdownHalf,
+        "countdown_digits" => Amount::CountdownDigits,
+        _ => return None,
+    };
+    Some(share)
+}
+
 fn parse_single_amount(text: &str) -> Option<Amount> {
+    if let Some(live) = text.strip_prefix('$').and_then(parse_live) {
+        return Some(live);
+    }
+    if let Some((of, by)) = text.split_once('*') {
+        let name = |text: &str| text.strip_prefix('$').map(str::to_owned);
+        let (of, by) = (name(of)?, name(by)?);
+        return Some(Amount::Product(Product { of, by }));
+    }
     if let Some((of, by)) = text.split_once('/') {
         let (sign, of) = match of.strip_prefix('-') {
             Some(rest) => (-1.0_f32, rest),
@@ -673,8 +802,8 @@ fn parse_single_amount(text: &str) -> Option<Amount> {
         Some("duration") => Amount::Duration,
         Some("struck") => Amount::Struck,
         Some("unhurt") => Amount::Unhurt,
-        Some("stacks") => Amount::Stacks,
         Some("size") => Amount::Size,
+        Some("half_size") => Amount::HalfSize,
         Some(name) => Amount::Value(name.to_owned()),
         None => {
             let number: f32 = text.parse().ok()?;
@@ -721,6 +850,62 @@ fn negate_amount(value: Amount) -> Option<Amount> {
     })
 }
 
+fn parse_ahead(from: &str, spec: &str, lift: f32) -> Option<Ahead> {
+    let (distance, aside) = match from {
+        "across" => ("0", spec),
+        _ => spec.split_once(':').unwrap_or((spec, "0")),
+    };
+    let distance = parse_amount(distance)?;
+    let (from_point, distance) = match from {
+        "ahead" => (false, distance),
+        "ahead_point" | "across" => (true, distance),
+        "toward_caster" => (true, negate_amount(distance)?),
+        _ => return None,
+    };
+    Some(Ahead {
+        from_point,
+        distance,
+        aside: parse_amount(aside)?,
+        lift,
+    })
+}
+
+fn parse_orbit(spec: &str, lift: f32) -> Option<Orbit> {
+    let (ccw, spec) = match spec.strip_prefix("ccw:") {
+        Some(rest) => (true, rest),
+        None => (false, spec),
+    };
+    let parts: Vec<&str> = spec.split(':').collect();
+    let &[radius_spec, speed_spec, count] = parts.as_slice() else {
+        return None;
+    };
+    let (radius, expand) = match radius_spec.split_once('~') {
+        Some((r, e)) => (parse_amount(r)?, Some(parse_amount(e)?)),
+        None => (parse_amount(radius_spec)?, None),
+    };
+    let (speed, max_speed, accel) = match speed_spec.split_once("..") {
+        Some((v0, rest)) => {
+            let (vmax, a) = rest.split_once('@')?;
+            (
+                parse_amount(v0)?,
+                Some(parse_amount(vmax)?),
+                Some(parse_amount(a)?),
+            )
+        }
+        None => (parse_amount(speed_spec)?, None, None),
+    };
+    Some(Orbit {
+        radius,
+        speed,
+        accel,
+        max_speed,
+        ccw,
+        expand,
+        count: parse_amount(count)?,
+        lift,
+    })
+}
+
 fn parse_source(text: &str) -> Option<Source> {
     if text == "facing" {
         return Some(Source::Facing);
@@ -737,75 +922,16 @@ fn parse_source(text: &str) -> Option<Source> {
         Some((place, lift)) => (place, lift.parse().ok()?),
         None => (text, 0.0),
     };
-    if let Some(distance) = place.strip_prefix("ahead:") {
-        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
-        return Some(Source::Ahead(Ahead {
-            from_point: false,
-            distance: parse_amount(distance)?,
-            aside: parse_amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(distance) = place.strip_prefix("ahead_point:") {
-        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
-        return Some(Source::Ahead(Ahead {
-            from_point: true,
-            distance: parse_amount(distance)?,
-            aside: parse_amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(aside) = place.strip_prefix("across:") {
-        return Some(Source::Ahead(Ahead {
-            from_point: true,
-            distance: Amount::Number(0.0),
-            aside: parse_amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(distance) = place.strip_prefix("toward_caster:") {
-        let (distance, aside) = distance.split_once(':').unwrap_or((distance, "0"));
-        return Some(Source::Ahead(Ahead {
-            from_point: true,
-            distance: negate_amount(parse_amount(distance)?)?,
-            aside: parse_amount(aside)?,
-            lift,
-        }));
-    }
-    if let Some(spec) = place.strip_prefix("orbit:") {
-        let (ccw, spec) = match spec.strip_prefix("ccw:") {
-            Some(rest) => (true, rest),
-            None => (false, spec),
-        };
-        let parts: Vec<&str> = spec.split(':').collect();
-        let &[radius_spec, speed_spec, count] = parts.as_slice() else {
-            return None;
-        };
-        let (radius, expand) = match radius_spec.split_once('~') {
-            Some((r, e)) => (parse_amount(r)?, Some(parse_amount(e)?)),
-            None => (parse_amount(radius_spec)?, None),
-        };
-        let (speed, max_speed, accel) = match speed_spec.split_once("..") {
-            Some((v0, rest)) => {
-                let (vmax, a) = rest.split_once('@')?;
-                (
-                    parse_amount(v0)?,
-                    Some(parse_amount(vmax)?),
-                    Some(parse_amount(a)?),
-                )
-            }
-            None => (parse_amount(speed_spec)?, None, None),
-        };
-        return Some(Source::Orbit(Orbit {
-            radius,
-            speed,
-            accel,
-            max_speed,
-            ccw,
-            expand,
-            count: parse_amount(count)?,
-            lift,
-        }));
+    match place.split_once(':') {
+        Some(("flown", speed)) => {
+            let speed = parse_amount(speed)?;
+            return Some(Source::Flown(Flown { speed, lift }));
+        }
+        Some(("orbit", spec)) => return Some(Source::Orbit(parse_orbit(spec, lift)?)),
+        Some((from, spec)) if from != "still" => {
+            return Some(Source::Ahead(parse_ahead(from, spec, lift)?));
+        }
+        _ => {}
     }
     let (follows, place) = match place.strip_prefix("still:") {
         Some(place) => (false, place),
@@ -821,6 +947,7 @@ fn parse_source(text: &str) -> Option<Source> {
         "previous" => Who::Previous,
         "struck" => Who::Struck,
         "summon" => Who::Summon,
+        "aimed" => Who::Aimed,
         _ => return None,
     };
     let spot = match spot {
