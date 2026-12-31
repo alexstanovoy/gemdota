@@ -8,6 +8,8 @@ dawnbreaker_converge	dawnbreaker_converge_trail	it is of a leap, and the modifie
 grimstroke_ink_creature	grimstroke_phantom_marker	it is over whom the creature runs to, and the modifier begins when it gets there
 magnataur_skewer	magnataur_skewer	it is of a run, and the modifiers are on who is in the way
 modifier_dark_willow_shadow_realm_buff	dark_willow_shadow_attack	it is of the blow that ends the modifier
+npc_dota_hero_venomancer	venomancer_bloodpool	it is of a body, and the modifier is on whom the ability hit
+npc_dota_hero_viper	viper_bloodpool	it is of a body, and the modifier is on whom the ability hit
 ogre_seal_flop	ogre_seal_totem	it is of the leap, and the modifier slows those it lands on
 pangolier_gyroshell	pangolier_gyroshell_jump_trail	each blow throws its victim up for as long, and the modifier is on who rolls
 pangolier_swashbuckle	pangolier_swashbuckler	it is of each cut, and the modifier slows who is cut

@@ -729,7 +729,7 @@ mod tests {
     fn every_measured_time_is_of_a_row_that_needs_it() {
         let rows = rows().expect("the table");
         let measured = parse_measured(MEASURED).expect("measured.tsv");
-        assert_eq!(measured.len(), 10);
+        assert_eq!(measured.len(), 12);
         for (subject, system) in measured {
             let needs = rows.iter().any(|row| {
                 row.cue.subject == subject

@@ -924,16 +924,17 @@ struct OverByItself {
 
 fn over_by_themselves() -> Vec<OverByItself> {
     // Of the longest that a level has.
-    let number = |said: &str| match said.strip_prefix('$') {
+    let value = |said: &str| match said.strip_prefix('$') {
         None => said.parse().unwrap_or(1.0),
         Some(name) if name.contains("duration") || name.contains("time") => LONGEST_VALUE,
         Some(name) if name.contains("delay") || name.contains("interval") => 1.0,
         Some(name) if name.contains("speed") => 1000.0,
         Some(_) => 300.0,
     };
+    let number = |said: &str| said.split('/').map(value).reduce(|of, by| of / by);
     let point = |said: &'static str| {
         let (index, source) = said.split_once('=')?;
-        let numbers: Vec<_> = source.split(',').map(number).collect();
+        let numbers: Vec<_> = source.split(',').filter_map(number).collect();
         let place = match numbers[..] {
             [x, y, z] => Vec3::new(x, y, z),
             _ if source.contains("caster") || source.contains("bearer") => Vec3::ZERO,
