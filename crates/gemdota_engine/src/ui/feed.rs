@@ -100,7 +100,7 @@ impl MatchHud {
         let said = snap.chat.iter().filter(|line| line.heard.tick.is_some());
         let said = said.filter_map(|line| Some((line.at, line.message()?.clone())));
         let mut lines: Vec<_> = said.collect();
-        for record in snap.news {
+        for record in snap.deeds {
             let line = self.deed_line(frame, &record.news)?;
             lines.extend(line.map(|line| (record.at, line)));
         }
@@ -248,8 +248,6 @@ impl MatchHud {
             }),
             News::Denied { by, fallen } => Some(self.denial(frame, by.as_ref(), fallen)?),
             News::OutpostCaptured(team) => Some(self.outpost(viewer, is_player, *team)?),
-            // The chat tells it.
-            News::Paused(_) => None,
             news => self.deed(news)?,
         };
         let Some(said) = said else {

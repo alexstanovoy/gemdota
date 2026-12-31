@@ -382,6 +382,8 @@ pub struct MatchSnapshot<'a> {
     pub kills: &'a VecDeque<KillRecord>,
     /// What else the feed tells of, oldest first.
     pub news: &'a VecDeque<NewsRecord>,
+    /// What the chat tells of the players besides what they say.
+    pub deeds: &'a VecDeque<NewsRecord>,
     pub playback: Option<PlaybackStatus>,
     pub pause: Option<dotaoss_proto::PauseView>,
 }
@@ -964,6 +966,7 @@ impl<S: SessionPort> ClientApp<S> {
             chat: &self.chat,
             kills: &self.kills,
             news: self.news.told(),
+            deeds: self.news.deeds(),
             playback,
             pause: self.session.pause(),
         }

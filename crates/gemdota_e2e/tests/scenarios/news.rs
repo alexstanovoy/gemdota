@@ -18,6 +18,7 @@ use gemdota_engine::api::{
 use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
 use gemdota_scratch::Scratch;
 use gemdota_testkit::{Client, Expected, Server, expect};
+use std::collections::VecDeque;
 
 /// Ticks in which an order is carried out where the hero stands.
 const DONE: u32 = 45;
@@ -611,6 +612,35 @@ fn of_all_that_a_match_counts_among_the_wards_only_those_that_see_are_told_of() 
     expect(
         kills,
         Expected::contract("a mine and a serpent are no news", [0, 1, 1, 2]),
+    );
+}
+
+#[test]
+fn whoever_paused_stays_in_the_chat_however_much_the_feed_tells_after_it() {
+    let mut told = Told::new();
+    let axe = told.hero(0);
+    let bought = EventKind::BoughtBack {
+        slot: SlotId::of::<1>(),
+    };
+    let rune = || EventKind::RuneActivated {
+        unit: axe,
+        kind: RuneKind::Water,
+        bottled: false,
+        gold: None,
+    };
+    told.tick(vec![bought], |_| {});
+    for _ in 0..40 {
+        told.tick(vec![rune()], |_| {});
+    }
+    let seen = told.app.snapshot(at(told.now));
+    let is_bought = |news: &News| matches!(news, News::BoughtBack(_));
+    let count = |told: &VecDeque<NewsRecord>| {
+        let told = told.iter().filter(|record| is_bought(&record.news));
+        told.count()
+    };
+    expect(
+        (count(seen.news), count(seen.deeds)),
+        Expected::contract("it has left the feed, and not the chat", (0, 1)),
     );
 }
 

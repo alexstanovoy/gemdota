@@ -1,7 +1,8 @@
 //! What the feed tells of besides kills, from the facts of each tick and from what changed since the
 //! one before it.
 use super::{
-    KILL_FEED_HISTORY, KillParty, KillPartyKind, LobbyView, resolve_hero_party, seat_name,
+    CHAT_HISTORY, KILL_FEED_HISTORY, KillParty, KillPartyKind, LobbyView, resolve_hero_party,
+    seat_name,
 };
 use crate::api::{Instant, TickContext};
 use alloc::{
@@ -110,6 +111,8 @@ impl Players<'_> {
 #[derive(Debug, Default)]
 pub(super) struct NewsDesk {
     told: VecDeque<NewsRecord>,
+    /// Those that the chat tells, which keeps more of them than the feed.
+    deeds: VecDeque<NewsRecord>,
     /// How long each Glyph lasted still, how many Scans were looking and whose courier was dead on
     /// the tick before. None ahead of the first tick, which may show what began long before it.
     glyphs: Option<BTreeMap<Team, u32>>,
@@ -123,6 +126,10 @@ pub(super) struct NewsDesk {
 impl NewsDesk {
     pub fn told(&self) -> &VecDeque<NewsRecord> {
         &self.told
+    }
+
+    pub fn deeds(&self) -> &VecDeque<NewsRecord> {
+        &self.deeds
     }
 
     pub fn clear(&mut self) {
@@ -166,10 +173,14 @@ impl NewsDesk {
     }
 
     fn tell(&mut self, at: Instant, news: News) {
-        if self.told.len() == KILL_FEED_HISTORY {
-            self.told.pop_front();
+        let is_paused = matches!(news, News::Paused(_));
+        let record = NewsRecord { at, news };
+        if is_paused || matches!(record.news, News::BoughtBack(_)) {
+            keep(&mut self.deeds, CHAT_HISTORY, record.clone());
         }
-        self.told.push_back(NewsRecord { at, news });
+        if !is_paused {
+            keep(&mut self.told, KILL_FEED_HISTORY, record);
+        }
     }
 
     /// What no fact tells and only shows in the state of the match.
@@ -276,6 +287,14 @@ fn is_banner(item: ItemId) -> bool {
     BANNER_WARDS
         .iter()
         .any(|banner| banner.source_item() == item)
+}
+
+/// Adds a record, and forgets the oldest where there are so many.
+fn keep(records: &mut VecDeque<NewsRecord>, most: usize, record: NewsRecord) {
+    if records.len() == most {
+        records.pop_front();
+    }
+    records.push_back(record);
 }
 
 fn denial(
