@@ -850,7 +850,7 @@ fn every_status_effect_of_a_match_paints_its_bearer() {
         .iter()
         .filter(|path| paint_after(path, 2).is_none())
         .collect();
-    assert_eq!((effects.len(), unpainted), (128, Vec::<&&str>::new()));
+    assert_eq!((effects.len(), unpainted), (129, Vec::<&&str>::new()));
 }
 
 /// Systems still there a minute after they are told to end, and what of them is.

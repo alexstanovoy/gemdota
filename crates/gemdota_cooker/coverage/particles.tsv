@@ -3,7 +3,7 @@
 #   status:  bound | unbound_needed | unbound_open | deprecated | seasonal
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
 # tracked_systems: 2622
-# max_unbound_needed: 469
+# max_unbound_needed: 418
 # max_unbound_open: 183
 # max_deprecated: 128
 # max_seasonal: 26
@@ -51,7 +51,7 @@ particles/generic_gameplay/generic_minibash.vpcf	bound	playable	effects: modifie
 particles/generic_gameplay/generic_muted.vpcf	bound	playable	effects: modifier_doom_bringer_doom effect
 particles/generic_gameplay/generic_purge.vpcf	bound	playable	effects: item_nullifier cast; satyr_trickster_purge cast
 particles/generic_gameplay/generic_silenced.vpcf	bound	playable	effects: modifier_death_prophet_silence effect; modifier_disruptor_static_storm effect; modifier_drowranger_wave_of_silence effect; modifier_earth_spirit_geomagnetic_grip_debuff effect (+8 more)
-particles/generic_gameplay/generic_silenced_lanecreeps.vpcf	unbound_needed	playable	modifier_disruptor_static_storm effect; modifier_riki_smoke_screen effect; modifier_silencer_global_silence effect
+particles/generic_gameplay/generic_silenced_lanecreeps.vpcf	bound	playable	effects: modifier_disruptor_static_storm effect
 particles/generic_gameplay/generic_sleep.vpcf	bound	playable	effects: modifier_elder_titan_echo_stomp effect
 particles/generic_gameplay/generic_slowed_cold.vpcf	bound	playable	effects: modifier_crystal_maiden_crystal_nova effect; modifier_dragon_knight_frost_breath_slow effect; modifier_ghost_frost_attack_slow effect; modifier_ice_vortex effect (+9 more)
 particles/generic_gameplay/generic_stunned.vpcf	bound	playable	effects: modifier_bex_howling_mass_ejection_knockback effect; modifier_dawnbreaker_fire_wreath_smash_stun effect; modifier_earthshaker_fissure_stun effect; modifier_faceless_void_timelock_freeze effect (+24 more)
@@ -189,7 +189,7 @@ particles/items3_fx/mage_slayer_debuff.vpcf	bound	playable	effects: modifier_ite
 particles/items3_fx/mango_active.vpcf	bound	playable	effects: item_enchanted_mango cast; item_famango cast
 particles/items3_fx/misrule_focus_hands.vpcf	unbound_needed	playable	modifier_item_conjurers_catalyst cell 88
 particles/items3_fx/nemesis_curse_debuff.vpcf	deprecated	playable	modifier_item_nemesis_curse_debuff effect
-particles/items3_fx/octarine_core_lifesteal.vpcf	unbound_needed	playable	huskar_inner_fire cast; modifier_grimstroke_spirit_walk_buff beat; modifier_grimstroke_spirit_walk_buff effect_end; modifier_item_martyrs_plate_effect effect
+particles/items3_fx/octarine_core_lifesteal.vpcf	bound	playable	effects: grimstroke_spirit_walk heal
 particles/items3_fx/star_emblem_friend.vpcf	bound	playable	effects: modifier_item_solar_crest_armor_addition effect
 particles/items3_fx/status_effect_mage_slayer_debuff.vpcf	bound	playable	effects: modifier_item_mage_slayer_debuff effect
 particles/items3_fx/warmage.vpcf	bound	playable	effects: item_guardian_greaves cast
@@ -629,14 +629,14 @@ particles/ui_mouseactions/waypoint_flag.vpcf	bound	playable	client_constant
 particles/units/heroes/hero_abaddon/abaddon_aphotic_shield.vpcf	bound	playable	effects: modifier_abaddon_aphotic_shield effect
 particles/units/heroes/hero_abaddon/abaddon_aphotic_shield_hit.vpcf	unbound_open	playable	abyssal_underlord_abyssal_horde ?
 particles/units/heroes/hero_abaddon/abaddon_borrowed_time.vpcf	bound	playable	effects: modifier_abaddon_borrowed_time effect
-particles/units/heroes/hero_abaddon/abaddon_borrowed_time_heal.vpcf	unbound_needed	playable	npc_dota_unit_underlord_portal cell 131
+particles/units/heroes/hero_abaddon/abaddon_borrowed_time_heal.vpcf	bound	playable	effects: abaddon_borrowed_time heal
 particles/units/heroes/hero_abaddon/abaddon_burning_shield.vpcf	deprecated	playable	abyssal_underlord_abyssal_horde ?
 particles/units/heroes/hero_abaddon/abaddon_curse_frostmourne_debuff.vpcf	bound	playable	effects: modifier_abaddon_frostmourne_debuff_bonus effect
 particles/units/heroes/hero_abaddon/abaddon_death_cdr.vpcf	unbound_open	playable	modifier_abaddon_the_quickening cell 128
 particles/units/heroes/hero_abaddon/abaddon_death_coil.vpcf	bound	playable	effects: abaddon_death_coil homing
 particles/units/heroes/hero_abaddon/abaddon_frost_buff.vpcf	bound	playable	effects: modifier_abaddon_frostmourne_buff effect
 particles/units/heroes/hero_abaddon/abaddon_frost_slow.vpcf	bound	playable	effects: modifier_abaddon_mist_coil_effect effect
-particles/units/heroes/hero_abaddon/abaddon_spawn.vpcf	unbound_needed	playable	npc_dota_hero_abaddon cell 475
+particles/units/heroes/hero_abaddon/abaddon_spawn.vpcf	bound	playable	effects: npc_dota_hero_abaddon spawn
 particles/units/heroes/hero_abaddon/abaddon_weapon_create.vpcf	unbound_needed	playable	npc_dota_hero_abaddon cell 457
 particles/units/heroes/hero_abaddon/abaddon_weapon_destroy.vpcf	unbound_needed	missing_ops:InitFromCpSnapshot	npc_dota_hero_abaddon cell 457
 particles/units/heroes/hero_abaddon/abaddon_withering_mist_debuff.vpcf	bound	playable	effects: modifier_abaddon_withering_mist_debuff effect
@@ -680,7 +680,7 @@ particles/units/heroes/hero_antimage/antimage_manavoid.vpcf	bound	playable	effec
 particles/units/heroes/hero_antimage/antimage_manavoid_buff.vpcf	unbound_open	playable	modifier_antimage_thirst_effect effect
 particles/units/heroes/hero_antimage/antimage_spellshield.vpcf	deprecated	playable	antimage_mana_overload cast
 particles/units/heroes/hero_antimage/antimage_spellshield_reflect.vpcf	seasonal	playable	event_mode
-particles/units/heroes/hero_arc_warden/arc_warden_death.vpcf	unbound_needed	playable	npc_dota_hero_arc_warden cell 473
+particles/units/heroes/hero_arc_warden/arc_warden_death.vpcf	bound	playable	effects: npc_dota_hero_arc_warden death
 particles/units/heroes/hero_arc_warden/arc_warden_flux_cast.vpcf	bound	playable	effects: arc_warden_flux cast
 particles/units/heroes/hero_arc_warden/arc_warden_flux_tempest_tgt.vpcf	bound	playable	effects: modifier_arc_warden_flux effect
 particles/units/heroes/hero_arc_warden/arc_warden_flux_tgt.vpcf	bound	playable	effects: modifier_arc_warden_flux effect
@@ -702,7 +702,7 @@ particles/units/heroes/hero_axe/axe_battle_hunger_cast.vpcf	bound	playable	effec
 particles/units/heroes/hero_axe/axe_beserkers_call.vpcf	bound	playable	effects: modifier_axe_berserkers_call effect; modifier_huskar_life_break_taunt effect
 particles/units/heroes/hero_axe/axe_beserkers_call_hero_effect.vpcf	bound	playable	effects: modifier_axe_berserkers_call_armor effect
 particles/units/heroes/hero_axe/axe_beserkers_call_owner.vpcf	bound	playable	effects: axe_berserkers_call cast
-particles/units/heroes/hero_axe/axe_counterhelix.vpcf	unbound_needed	playable	modifier_axe_battle_hunger cell 88
+particles/units/heroes/hero_axe/axe_counterhelix.vpcf	bound	playable	effects: axe_counter_helix proc
 particles/units/heroes/hero_axe/axe_counterhelix_ad.vpcf	unbound_needed	playable	modifier_axe_battle_hunger cell 88
 particles/units/heroes/hero_axe/axe_culling_blade.vpcf	bound	playable	effects: axe_culling_blade cast
 particles/units/heroes/hero_axe/axe_culling_blade_boost.vpcf	bound	playable	effects: axe_culling_blade cast
@@ -721,7 +721,7 @@ particles/units/heroes/hero_batrider/batrider_firefly_debuff.vpcf	bound	missing_
 particles/units/heroes/hero_batrider/batrider_firefly_ember.vpcf	bound	playable	effects: modifier_batrider_firefly effect
 particles/units/heroes/hero_batrider/batrider_flamebreak.vpcf	bound	playable	effects: batrider_flamebreak cast
 particles/units/heroes/hero_batrider/batrider_flamebreak_debuff.vpcf	bound	playable	effects: modifier_flamebreak_damage effect; modifier_shredder_flamethrower_damage effect
-particles/units/heroes/hero_batrider/batrider_flamebreak_dummy.vpcf	unbound_needed	playable	draws nothing: batrider_flamebreak flight; brewmaster_cinder_brew flight
+particles/units/heroes/hero_batrider/batrider_flamebreak_dummy.vpcf	bound	playable	effects: batrider_flamebreak flight
 particles/units/heroes/hero_batrider/batrider_flaming_lasso.vpcf	bound	playable	effects: modifier_batrider_flaming_lasso effect
 particles/units/heroes/hero_batrider/batrider_napalm_damage_debuff.vpcf	bound	missing_ops:SequenceLifetime	effects: batrider_firefly hit; batrider_sticky_napalm hit
 particles/units/heroes/hero_batrider/batrider_slow_burn.vpcf	bound	playable	effects: modifier_batrider_smoldering_resin_debuff effect
@@ -742,7 +742,7 @@ particles/units/heroes/hero_beastmaster/beastmaster_wildaxe_debuff.vpcf	bound	pl
 particles/units/heroes/hero_beastmaster/beastmaster_wildaxes_hit.vpcf	bound	playable	effects: beastmaster_wild_axes hit
 particles/units/heroes/hero_bex/bex_attack_enemy.vpcf	unbound_needed	missing_ops:C_OP_RenderCables	modifier_bex_shriek beat
 particles/units/heroes/hero_bex/bex_attack_return_follow.vpcf	unbound_needed	missing_ops:C_OP_RenderCables	modifier_bex_shriek beat
-particles/units/heroes/hero_bex/bex_cosmic_horrors_death.vpcf	unbound_needed	playable	modifier_bex_cosmic_horror_behavior effect_end
+particles/units/heroes/hero_bex/bex_cosmic_horrors_death.vpcf	bound	playable	effects: npc_dota_bex_cosmic_horror death
 particles/units/heroes/hero_bex/bex_cosmic_horrors_impact.vpcf	unbound_needed	playable	arc_warden_spark_wraith_dc hit
 particles/units/heroes/hero_bex/bex_cosmic_horrors_projectile.vpcf	bound	missing_ops:C_OP_RenderCables,C_OP_SetControlPointsToParticle,DistanceToPath@strength	effects: bex_cosmic_horrors cast
 particles/units/heroes/hero_bex/bex_cosmic_horrors_reticle.vpcf	unbound_open	playable	bex targeting reticle preview (libclient.so)
@@ -794,12 +794,12 @@ particles/units/heroes/hero_bloodseeker/bloodseeker_thirst_stacks.vpcf	unbound_n
 particles/units/heroes/hero_bloodseeker/bloodseeker_vision.vpcf	bound	playable	effects: modifier_bloodseeker_thirst_vision effect
 particles/units/heroes/hero_bloodseeker/rupture_duration_overhead.vpcf	bound	missing_ops:SetVec	effects: modifier_bloodseeker_rupture effect
 particles/units/heroes/hero_bounty_hunter/bounty_hunter_cutpurse.vpcf	unbound_needed	playable	modifier_bounty_hunter_track effect
-particles/units/heroes/hero_bounty_hunter/bounty_hunter_hand_l.vpcf	unbound_needed	playable	modifier_bounty_hunter_jinada beat; modifier_bounty_hunter_jinada effect
-particles/units/heroes/hero_bounty_hunter/bounty_hunter_hand_r.vpcf	unbound_needed	playable	modifier_bounty_hunter_jinada beat; modifier_bounty_hunter_jinada effect
+particles/units/heroes/hero_bounty_hunter/bounty_hunter_hand_l.vpcf	bound	playable	effects: bounty_hunter_jinada ready
+particles/units/heroes/hero_bounty_hunter/bounty_hunter_hand_r.vpcf	bound	playable	effects: bounty_hunter_jinada ready
 particles/units/heroes/hero_bounty_hunter/bounty_hunter_jinada.vpcf	unbound_open	playable	modifier_item_orb_of_pestilence_slow beat
 particles/units/heroes/hero_bounty_hunter/bounty_hunter_jinda_slow.vpcf	bound	playable	effects: modifier_bounty_hunter_wind_walk_slow effect
 particles/units/heroes/hero_bounty_hunter/bounty_hunter_lookout.vpcf	deprecated	playable	modifier_bounty_hunter_lookout effect
-particles/units/heroes/hero_bounty_hunter/bounty_hunter_shuriken_dummy.vpcf	unbound_needed	playable	draws nothing: bounty_hunter_shuriken_toss homing
+particles/units/heroes/hero_bounty_hunter/bounty_hunter_shuriken_dummy.vpcf	bound	playable	effects: bounty_hunter_shuriken_toss homing
 particles/units/heroes/hero_bounty_hunter/bounty_hunter_suriken_toss.vpcf	bound	playable	effects: bounty_hunter_shuriken_toss homing
 particles/units/heroes/hero_bounty_hunter/bounty_hunter_track_cast.vpcf	bound	playable	effects: bounty_hunter_track cast
 particles/units/heroes/hero_bounty_hunter/bounty_hunter_track_haste.vpcf	unbound_needed	playable	modifier_bounty_hunter_track_effect effect
@@ -831,7 +831,7 @@ particles/units/heroes/hero_brewmaster/brewmaster_fire_immolation_child.vpcf	bou
 particles/units/heroes/hero_brewmaster/brewmaster_hurl_boulder.vpcf	bound	playable	effects: brewmaster_earth_hurl_boulder homing
 particles/units/heroes/hero_brewmaster/brewmaster_liquid_courage_projectile.vpcf	bound	missing_ops:C_OP_SetAttributeToScalarExpression,C_OP_SetChildControlPoints	effects: brewmaster_liquid_courage homing
 particles/units/heroes/hero_brewmaster/brewmaster_primal_split.vpcf	bound	playable	effects: brewmaster_primal_split cast
-particles/units/heroes/hero_brewmaster/brewmaster_spawn.vpcf	unbound_needed	playable	npc_dota_hero_brewmaster cell 12
+particles/units/heroes/hero_brewmaster/brewmaster_spawn.vpcf	bound	playable	effects: npc_dota_hero_brewmaster spawn
 particles/units/heroes/hero_brewmaster/brewmaster_storm_ambient.vpcf	unbound_open	playable	Brewmaster Storm Spirit body ambient (libclient.so)
 particles/units/heroes/hero_brewmaster/brewmaster_storm_ambient_noportrait.vpcf	unbound_open	playable	Brewmaster Storm Spirit world-only ambient (libclient.so)
 particles/units/heroes/hero_brewmaster/brewmaster_storm_death.vpcf	bound	missing_ops:InitFromCpSnapshot	effects: brewmaster_primal_split cast
@@ -840,8 +840,8 @@ particles/units/heroes/hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf	bound
 particles/units/heroes/hero_brewmaster/brewmaster_void_astral_pull_statuseffect.vpcf	unbound_open	playable	modifier_brewmaster_void_astral_pull_movement effect
 particles/units/heroes/hero_brewmaster/brewmaster_void_debuff.vpcf	deprecated	playable	modifier_brewmaster_void_astral_pulse effect
 particles/units/heroes/hero_brewmaster/brewmaster_void_pulse.vpcf	deprecated	playable	brewmaster_void_astral_pulse cast
-particles/units/heroes/hero_brewmaster/brewmaster_windwalk.vpcf	unbound_needed	playable	brewmaster_storm_wind_walk cast
-particles/units/heroes/hero_bristleback/bristleback_back_dmg.vpcf	unbound_needed	playable	modifier_bristleback_bristleback beat
+particles/units/heroes/hero_brewmaster/brewmaster_windwalk.vpcf	bound	playable	effects: brewmaster_storm_wind_walk cast
+particles/units/heroes/hero_bristleback/bristleback_back_dmg.vpcf	bound	playable	effects: bristleback_bristleback struck
 particles/units/heroes/hero_bristleback/bristleback_back_lrg_dmg.vpcf	unbound_needed	playable	modifier_bristleback_bristleback beat
 particles/units/heroes/hero_bristleback/bristleback_gooey_explosion.vpcf	unbound_needed	playable	modifier_bristleback_bristleback beat
 particles/units/heroes/hero_bristleback/bristleback_grit.vpcf	deprecated	playable	modifier_bristleback_brawlers_grit_buff effect
@@ -851,7 +851,7 @@ particles/units/heroes/hero_bristleback/bristleback_quill_spray_conical.vpcf	unb
 particles/units/heroes/hero_bristleback/bristleback_quill_spray_hit.vpcf	bound	playable	effects: modifier_bristleback_quill_spray effect
 particles/units/heroes/hero_bristleback/bristleback_quill_spray_hit_creep.vpcf	bound	playable	effects: modifier_bristleback_quill_spray effect
 particles/units/heroes/hero_bristleback/bristleback_quill_spray_impact.vpcf	bound	playable	effects: bristleback_quill_spray hit
-particles/units/heroes/hero_bristleback/bristleback_side_dmg.vpcf	unbound_needed	playable	modifier_bristleback_bristleback beat
+particles/units/heroes/hero_bristleback/bristleback_side_dmg.vpcf	bound	playable	effects: bristleback_bristleback struck
 particles/units/heroes/hero_bristleback/bristleback_viscous_nasal_goo.vpcf	bound	playable	effects: bristleback_viscous_nasal_goo homing
 particles/units/heroes/hero_bristleback/bristleback_viscous_nasal_goo_debuff.vpcf	bound	playable	effects: modifier_bristleback_viscous_nasal_goo effect
 particles/units/heroes/hero_bristleback/bristleback_viscous_nasal_stack.vpcf	bound	playable	effects: modifier_bristleback_viscous_nasal_goo effect
@@ -876,8 +876,8 @@ particles/units/heroes/hero_centaur/centaur_double_edge.vpcf	bound	playable	effe
 particles/units/heroes/hero_centaur/centaur_double_edge_body.vpcf	bound	playable	effects: centaur_double_edge cast
 particles/units/heroes/hero_centaur/centaur_double_edge_phase.vpcf	bound	playable	effects: centaur_double_edge windup
 particles/units/heroes/hero_centaur/centaur_return_buff.vpcf	unbound_needed	playable	modifier_centaur_return_bonus_damage effect
-particles/units/heroes/hero_centaur/centaur_scepter_mount_despawn.vpcf	unbound_needed	playable	modifier_centaur_cart effect_end
-particles/units/heroes/hero_centaur/centaur_scepter_mount_spawn.vpcf	unbound_needed	playable	modifier_centaur_cart effect
+particles/units/heroes/hero_centaur/centaur_scepter_mount_despawn.vpcf	bound	playable	effects: modifier_centaur_cart effect_end
+particles/units/heroes/hero_centaur/centaur_scepter_mount_spawn.vpcf	bound	playable	effects: modifier_centaur_cart effect
 particles/units/heroes/hero_centaur/centaur_shard_buff_strength.vpcf	bound	playable	effects: modifier_centaur_doubleedge_buff effect
 particles/units/heroes/hero_centaur/centaur_stampede.vpcf	bound	playable	effects: modifier_centaur_stampede effect
 particles/units/heroes/hero_centaur/centaur_stampede_cast.vpcf	bound	playable	effects: centaur_stampede cast
@@ -891,7 +891,7 @@ particles/units/heroes/hero_chaos_knight/chaos_knight_calamity_overhead.vpcf	unb
 particles/units/heroes/hero_chaos_knight/chaos_knight_chaos_bolt.vpcf	bound	playable	effects: chaos_knight_chaos_bolt homing
 particles/units/heroes/hero_chaos_knight/chaos_knight_chaos_bolt_damageonly.vpcf	unbound_needed	playable	elder_titan_ancestral_spirit hit
 particles/units/heroes/hero_chaos_knight/chaos_knight_chaos_bolt_stunonly.vpcf	unbound_needed	playable	elder_titan_ancestral_spirit hit
-particles/units/heroes/hero_chaos_knight/chaos_knight_crit_tgt.vpcf	unbound_needed	playable	modifier_grimstroke_spirit_walk_buff effect_end
+particles/units/heroes/hero_chaos_knight/chaos_knight_crit_tgt.vpcf	bound	playable	effects: chaos_knight_chaos_strike crit
 particles/units/heroes/hero_chaos_knight/chaos_knight_havoc_creeps.vpcf	deprecated	playable	shadow_demon_shadow_servant ?
 particles/units/heroes/hero_chaos_knight/chaos_knight_phantasm.vpcf	bound	playable	effects: modifier_chaos_knight_phantasm effect
 particles/units/heroes/hero_chaos_knight/chaos_knight_reality_rift.vpcf	bound	missing_ops:C_OP_SequenceFromModel	effects: chaos_knight_reality_rift cast
@@ -906,7 +906,7 @@ particles/units/heroes/hero_chen/chen_hand_of_god_aura.vpcf	bound	playable	effec
 particles/units/heroes/hero_chen/chen_hand_of_god_aura_body.vpcf	unbound_needed	playable	modifier_chen_hand_of_god_invuln effect
 particles/units/heroes/hero_chen/chen_holy_persuasion.vpcf	bound	playable	effects: chen_holy_persuasion cast
 particles/units/heroes/hero_chen/chen_martyrdom_proj_enemy.vpcf	bound	playable	effects: chen_martyrdom homing
-particles/units/heroes/hero_chen/chen_martyrdom_proj_friendly.vpcf	unbound_needed	playable	chen_martyrdom cast
+particles/units/heroes/hero_chen/chen_martyrdom_proj_friendly.vpcf	bound	playable	effects: chen_martyrdom homing
 particles/units/heroes/hero_chen/chen_penitence.vpcf	bound	playable	effects: chen_penitence hit
 particles/units/heroes/hero_chen/chen_penitence_debuff.vpcf	bound	playable	effects: modifier_chen_penitence effect
 particles/units/heroes/hero_chen/chen_penitence_proj.vpcf	bound	playable	effects: chen_penitence homing
@@ -940,7 +940,7 @@ particles/units/heroes/hero_crystalmaiden/maiden_freezing_field_snow_shard.vpcf	
 particles/units/heroes/hero_crystalmaiden/maiden_frostbite.vpcf	bound	playable	effects: crystal_maiden_frostbite cast
 particles/units/heroes/hero_crystalmaiden/maiden_frostbite_buff.vpcf	bound	playable	effects: modifier_crystal_maiden_frostbite effect
 particles/units/heroes/hero_crystalmaiden/maiden_shard_frostbite.vpcf	unbound_needed	playable	modifier_crystal_maiden_frostbite effect
-particles/units/heroes/hero_dark_seer/dark_seer_aggrandize.vpcf	unbound_needed	playable	dark_seer_aggrandize cell 360
+particles/units/heroes/hero_dark_seer/dark_seer_aggrandize.vpcf	bound	playable	effects: dark_seer_aggrandize heal
 particles/units/heroes/hero_dark_seer/dark_seer_attack_normal_punch.vpcf	bound	missing_ops:C_INIT_RemapCPOrientationToRotations,RemapTransformToVector	effects: dark_seer_normal_punch hit
 particles/units/heroes/hero_dark_seer/dark_seer_ion_shell.vpcf	bound	playable	effects: modifier_dark_seer_ion_shell effect
 particles/units/heroes/hero_dark_seer/dark_seer_ion_shell_damage.vpcf	bound	playable	effects: dark_seer_ion_shell hit
@@ -961,7 +961,7 @@ particles/units/heroes/hero_dark_willow/dark_willow_leyconduit_marker.vpcf	bound
 particles/units/heroes/hero_dark_willow/dark_willow_leyconduit_marker_helper.vpcf	bound	playable	effects: modifier_dark_willow_cursed_crown effect_end
 particles/units/heroes/hero_dark_willow/dark_willow_leyconduit_start.vpcf	bound	playable	effects: modifier_dark_willow_cursed_crown effect
 particles/units/heroes/hero_dark_willow/dark_willow_shadow_attack.vpcf	bound	playable	effects: modifier_dark_willow_shadow_realm_buff effect_end
-particles/units/heroes/hero_dark_willow/dark_willow_shadow_attack_dummy.vpcf	unbound_needed	playable	chaos_knight_reality_rift windup
+particles/units/heroes/hero_dark_willow/dark_willow_shadow_attack_dummy.vpcf	bound	playable	effects: modifier_dark_willow_shadow_realm_buff orb
 particles/units/heroes/hero_dark_willow/dark_willow_shadow_realm.vpcf	bound	playable	effects: modifier_dark_willow_shadow_realm_buff effect
 particles/units/heroes/hero_dark_willow/dark_willow_willowisp_ambient.vpcf	bound	playable	effects: dark_willow_terrorize windup; modifier_dark_willow_bedlam effect
 particles/units/heroes/hero_dark_willow/dark_willow_willowisp_base_attack.vpcf	bound	playable	effects: dark_willow_bedlam homing
@@ -987,19 +987,19 @@ particles/units/heroes/hero_dawnbreaker/dawnbreaker_fire_wreath_sweep_overhead_a
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_gleaming_hammer.vpcf	unbound_needed	missing_ops:Sprites	modifier_dawnbreaker_solar_guardian_thinker effect
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_luminosity.vpcf	bound	playable	effects: modifier_dawnbreaker_luminosity_attack_buff effect_end
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_luminosity_attack_buff.vpcf	bound	playable	effects: modifier_dawnbreaker_luminosity_attack_buff effect
-particles/units/heroes/hero_dawnbreaker/dawnbreaker_luminosity_target_impact.vpcf	unbound_needed	playable	modifier_dawnbreaker_luminosity_attack_buff effect_end
+particles/units/heroes/hero_dawnbreaker/dawnbreaker_luminosity_target_impact.vpcf	bound	playable	effects: modifier_dawnbreaker_luminosity_attack_buff blow
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian.vpcf	bound	missing_ops:Sprites	effects: modifier_dawnbreaker_solar_guardian_disable effect
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_airtime.vpcf	bound	playable	effects: modifier_dawnbreaker_solar_guardian_air_time effect
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_airtime_buff.vpcf	bound	playable	effects: modifier_dawnbreaker_solar_guardian_air_time effect
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_aoe.vpcf	bound	missing_ops:Sprites	effects: dawnbreaker_solar_guardian channel; modifier_dawnbreaker_solar_guardian_air_time effect
-particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_aoe_cancel.vpcf	unbound_needed	playable	dawnbreaker_solar_guardian cell 338
+particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_aoe_cancel.vpcf	bound	playable	effects: dawnbreaker_solar_guardian channel_end
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_damage.vpcf	bound	playable	effects: dawnbreaker_solar_guardian cast
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_damage_hit.vpcf	bound	missing_ops:Sprites	effects: dawnbreaker_solar_guardian hit
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_healing_buff.vpcf	bound	playable	effects: dawnbreaker_solar_guardian hit
 particles/units/heroes/hero_dawnbreaker/dawnbreaker_solar_guardian_landing.vpcf	bound	playable	effects: modifier_dawnbreaker_solar_guardian_air_time effect_end
 particles/units/heroes/hero_dawnbreaker/hero_dawnbreaker_combo_strike_range_finder_aoe.vpcf	unbound_open	playable	dawnbreaker_fire_wreath range-finder preview (libclient.so)
 particles/units/heroes/hero_dazzle/dazzle_armor_enemy.vpcf	bound	playable	effects: modifier_dazzle_innate_weave_armor_counter effect
-particles/units/heroes/hero_dazzle/dazzle_armor_friend.vpcf	unbound_needed	playable	modifier_dazzle_innate_weave_armor_counter effect; modifier_dazzle_weave_armor effect; modifier_marci_lunge_buff effect
+particles/units/heroes/hero_dazzle/dazzle_armor_friend.vpcf	bound	playable	effects: modifier_dazzle_innate_weave_armor_counter effect
 particles/units/heroes/hero_dazzle/dazzle_lucky_charm.vpcf	deprecated	playable	dazzle_good_juju cast
 particles/units/heroes/hero_dazzle/dazzle_nothl_voyage_soul_ride.vpcf	bound	playable	effects: dazzle_nothl_projection homing
 particles/units/heroes/hero_dazzle/dazzle_nothl_voyage_tether.vpcf	bound	playable	effects: modifier_dazzle_nothl_projection_soul_debuff effect
@@ -1016,7 +1016,7 @@ particles/units/heroes/hero_dazzle/nothl_projection_overhead_timer.vpcf	bound	mi
 particles/units/heroes/hero_death_prophet/death_prophet_carrion_swarm.vpcf	bound	playable	effects: death_prophet_carrion_swarm flight
 particles/units/heroes/hero_death_prophet/death_prophet_carrion_swarm_impact.vpcf	bound	playable	effects: death_prophet_carrion_swarm hit
 particles/units/heroes/hero_death_prophet/death_prophet_dead_hero_spirit_glow.vpcf	unbound_needed	missing_ops:RadiusFromCpObject@strength	modifier_death_prophet_exorcism beat
-particles/units/heroes/hero_death_prophet/death_prophet_death.vpcf	unbound_needed	playable	npc_dota_hero_death_prophet cell 552
+particles/units/heroes/hero_death_prophet/death_prophet_death.vpcf	bound	playable	effects: npc_dota_hero_death_prophet death
 particles/units/heroes/hero_death_prophet/death_prophet_exorcism_attack.vpcf	bound	playable	effects: death_prophet_exorcism hit; death_prophet_witchcraft hit
 particles/units/heroes/hero_death_prophet/death_prophet_exorcism_attack_building.vpcf	bound	playable	effects: death_prophet_exorcism hit; death_prophet_witchcraft hit
 particles/units/heroes/hero_death_prophet/death_prophet_silence.vpcf	bound	playable	effects: death_prophet_silence cast
@@ -1024,7 +1024,7 @@ particles/units/heroes/hero_death_prophet/death_prophet_silence_cast.vpcf	bound	
 particles/units/heroes/hero_death_prophet/death_prophet_silence_custom.vpcf	unbound_needed	playable	modifier_deathprophet_silence_debuff effect
 particles/units/heroes/hero_death_prophet/death_prophet_silence_impact.vpcf	bound	playable	effects: modifier_death_prophet_silence effect
 particles/units/heroes/hero_death_prophet/death_prophet_silence_projectile_parent.vpcf	bound	playable	effects: death_prophet_silence cast
-particles/units/heroes/hero_death_prophet/death_prophet_spawn.vpcf	unbound_needed	playable	npc_dota_hero_death_prophet cell 12
+particles/units/heroes/hero_death_prophet/death_prophet_spawn.vpcf	bound	playable	effects: npc_dota_hero_death_prophet spawn
 particles/units/heroes/hero_death_prophet/death_prophet_spiritsiphon.vpcf	bound	playable	effects: modifier_death_prophet_spirit_siphon effect
 particles/units/heroes/hero_disruptor/disruptor_glimpse_targetend.vpcf	bound	playable	effects: disruptor_glimpse cast
 particles/units/heroes/hero_disruptor/disruptor_glimpse_targetstart.vpcf	bound	playable	effects: disruptor_glimpse cast
@@ -1057,7 +1057,7 @@ particles/units/heroes/hero_dragon_knight/dragon_knight_dragon_tail_dragonform.v
 particles/units/heroes/hero_dragon_knight/dragon_knight_dragon_tail_dragonform_proj.vpcf	bound	playable	effects: dragon_knight_dragon_tail homing
 particles/units/heroes/hero_dragon_knight/dragon_knight_dragon_tail_knightform.vpcf	bound	playable	effects: dragon_knight_dragon_tail cast
 particles/units/heroes/hero_dragon_knight/dragon_knight_elder_dragon_attack_black.vpcf	seasonal	playable	event_mode
-particles/units/heroes/hero_dragon_knight/dragon_knight_elder_dragon_corrosive.vpcf	unbound_needed	playable	modifier_dragon_knight_dragon_form effect
+particles/units/heroes/hero_dragon_knight/dragon_knight_elder_dragon_corrosive.vpcf	bound	playable	effects: modifier_dragon_knight_dragon_form orb
 particles/units/heroes/hero_dragon_knight/dragon_knight_elder_dragon_fire.vpcf	seasonal	playable	event_mode
 particles/units/heroes/hero_dragon_knight/dragon_knight_elder_dragon_frost.vpcf	seasonal	playable	event_mode
 particles/units/heroes/hero_dragon_knight/dragon_knight_shard_fireball.vpcf	bound	playable	effects: dragon_knight_fireball cast
@@ -1096,7 +1096,7 @@ particles/units/heroes/hero_earth_spirit/espirit_magnetic_ring.vpcf	bound	playab
 particles/units/heroes/hero_earth_spirit/espirit_magnetize_target.vpcf	bound	playable	effects: modifier_earth_spirit_magnetize effect
 particles/units/heroes/hero_earth_spirit/espirit_rollingboulder.vpcf	bound	missing_ops:RemapSpeedToCp@fade	effects: earth_spirit_rolling_boulder cast
 particles/units/heroes/hero_earth_spirit/espirit_rollingboulder_stone.vpcf	unbound_needed	playable	earth_spirit_rolling_boulder hit
-particles/units/heroes/hero_earth_spirit/espirit_spawn.vpcf	unbound_needed	playable	npc_dota_hero_earth_spirit cell 12
+particles/units/heroes/hero_earth_spirit/espirit_spawn.vpcf	bound	playable	effects: npc_dota_hero_earth_spirit spawn
 particles/units/heroes/hero_earth_spirit/espirit_stone_explosion.vpcf	bound	playable	effects: earth_spirit_magnetize cast
 particles/units/heroes/hero_earth_spirit/espirit_stone_explosion_bolt.vpcf	bound	playable	effects: modifier_earth_spirit_magnetize effect
 particles/units/heroes/hero_earth_spirit/espirit_stoneismagnetized_xpld.vpcf	unbound_needed	playable	modifier_earth_spirit_magnetize beat
@@ -1110,7 +1110,7 @@ particles/units/heroes/hero_earthshaker/earthshaker_echoslam_bounce_tgt.vpcf	bou
 particles/units/heroes/hero_earthshaker/earthshaker_echoslam_start.vpcf	bound	playable	effects: earthshaker_echo_slam cast
 particles/units/heroes/hero_earthshaker/earthshaker_echoslam_tgt.vpcf	bound	playable	effects: earthshaker_echo_slam cast
 particles/units/heroes/hero_earthshaker/earthshaker_fissure.vpcf	bound	playable	effects: earthshaker_fissure cast
-particles/units/heroes/hero_earthshaker/earthshaker_heatingup_null.vpcf	unbound_needed	playable	modifier_earthshaker_echoslam_heating_up effect
+particles/units/heroes/hero_earthshaker/earthshaker_heatingup_null.vpcf	bound	playable	effects: earthshaker_echo_slam cast
 particles/units/heroes/hero_earthshaker/earthshaker_slugger.vpcf	bound	playable	effects: earthshaker_enchant_totem flight; earthshaker_fissure flight
 particles/units/heroes/hero_earthshaker/earthshaker_target_death.vpcf	deprecated	playable	modifier_earthshaker_arcana_kill_effect effect
 particles/units/heroes/hero_earthshaker/earthshaker_totem_blur_impact.vpcf	bound	playable	effects: earthshaker_enchant_totem hit
@@ -1152,18 +1152,18 @@ particles/units/heroes/hero_ember_spirit/ember_spirit_sleight_of_fist_caster.vpc
 particles/units/heroes/hero_ember_spirit/ember_spirit_sleight_of_fist_targetted_marker.vpcf	unbound_needed	playable	modifier_ember_spirit_sleight_of_fist_marker effect
 particles/units/heroes/hero_ember_spirit/ember_spirit_sleightoffist_tgt.vpcf	bound	playable	effects: ember_spirit_sleight_of_fist hit
 particles/units/heroes/hero_ember_spirit/ember_spirit_sleightoffist_trail.vpcf	bound	playable	effects: modifier_ember_spirit_sleight_of_fist_caster effect_end
-particles/units/heroes/hero_ember_spirit/ember_spirit_smolder.vpcf	unbound_needed	playable	modifier_ember_spirit_immolation_aura cell 88
+particles/units/heroes/hero_ember_spirit/ember_spirit_smolder.vpcf	bound	playable	effects: npc_dota_hero_ember_spirit unit
 particles/units/heroes/hero_ember_spirit/emberspirit_flame_shield_aoe_impact.vpcf	bound	playable	effects: ember_spirit_flame_guard hit
 particles/units/heroes/hero_enchantress/ench_sproink.vpcf	bound	playable	effects: modifier_enchantress_bunny_hop effect
 particles/units/heroes/hero_enchantress/enchantress_enchant.vpcf	bound	playable	effects: enchantress_enchant cast
 particles/units/heroes/hero_enchantress/enchantress_enchant_slow.vpcf	bound	playable	effects: modifier_enchantress_enchant effect; modifier_enchantress_enchant_slow effect
 particles/units/heroes/hero_enchantress/enchantress_impetus.vpcf	bound	playable	effects: enchantress_impetus orb
 particles/units/heroes/hero_enchantress/enchantress_natures_attendants_count14.vpcf	bound	playable	effects: modifier_enchantress_natures_attendants effect
-particles/units/heroes/hero_enchantress/enchantress_natures_attendants_heal.vpcf	unbound_needed	playable	modifier_enchantress_natures_attendants beat
+particles/units/heroes/hero_enchantress/enchantress_natures_attendants_heal.vpcf	bound	playable	effects: enchantress_natures_attendants heal
 particles/units/heroes/hero_enchantress/enchantress_neutrals_buff.vpcf	bound	playable	effects: modifier_enchantress_rabblerouser effect
 particles/units/heroes/hero_enchantress/enchantress_shard_buff_body.vpcf	bound	playable	effects: modifier_enchantress_little_friends effect
 particles/units/heroes/hero_enchantress/enchantress_shard_overhead.vpcf	bound	playable	effects: modifier_enchantress_little_friends_aura effect
-particles/units/heroes/hero_enchantress/enchantress_untouchable_creep.vpcf	unbound_needed	playable	modifier_enchantress_untouchable_slow effect
+particles/units/heroes/hero_enchantress/enchantress_untouchable_creep.vpcf	bound	playable	effects: modifier_enchantress_untouchable_slow effect
 particles/units/heroes/hero_enigma/enigma_black_hole_scepter.vpcf	bound	playable	effects: enigma_black_hole cast
 particles/units/heroes/hero_enigma/enigma_black_hole_scepter_pull_debuff.vpcf	bound	missing_ops:C_OP_AttractToControlPoint,C_OP_WindForce	effects: abyssal_underlord_portal_warp channel
 particles/units/heroes/hero_enigma/enigma_blackhole.vpcf	bound	playable	effects: enigma_black_hole cast
@@ -1201,7 +1201,7 @@ particles/units/heroes/hero_grimstroke/grimstroke_cast_soulchain.vpcf	bound	play
 particles/units/heroes/hero_grimstroke/grimstroke_dark_artistry_debuff.vpcf	bound	playable	effects: modifier_grimstroke_dark_artistry_slow effect
 particles/units/heroes/hero_grimstroke/grimstroke_darkartistry_dmg.vpcf	bound	playable	effects: grimstroke_dark_artistry hit
 particles/units/heroes/hero_grimstroke/grimstroke_darkartistry_proj_vector.vpcf	bound	playable	effects: grimstroke_dark_artistry cast
-particles/units/heroes/hero_grimstroke/grimstroke_death.vpcf	unbound_needed	playable	npc_dota_hero_grimstroke cell 473
+particles/units/heroes/hero_grimstroke/grimstroke_death.vpcf	bound	playable	effects: npc_dota_hero_grimstroke death
 particles/units/heroes/hero_grimstroke/grimstroke_ink_footsteps.vpcf	bound	missing_ops:Continuous@strength	effects: modifier_grimstroke_ink_trail_debuff effect
 particles/units/heroes/hero_grimstroke/grimstroke_ink_over_debuff.vpcf	unbound_open	playable	modifier_grimstroke_shard_buff effect
 particles/units/heroes/hero_grimstroke/grimstroke_ink_swell_aoe.vpcf	bound	playable	effects: modifier_grimstroke_spirit_walk_buff effect_end
@@ -1219,7 +1219,7 @@ particles/units/heroes/hero_grimstroke/grimstroke_soulchain_proc_tgt.vpcf	unboun
 particles/units/heroes/hero_grimstroke/stroke_curved_preview.vpcf	unbound_open	playable	grimstroke_dark_artistry curved range preview (libclient.so)
 particles/units/heroes/hero_gyrocopter/gyro_calldown_extra_first.vpcf	bound	playable	effects: gyrocopter_call_down cast
 particles/units/heroes/hero_gyrocopter/gyro_calldown_marker.vpcf	bound	missing_ops:Ropes	effects: gyrocopter_call_down cast
-particles/units/heroes/hero_gyrocopter/gyro_death.vpcf	unbound_needed	playable	npc_dota_hero_gyrocopter cell 552; npc_dota_hero_gyrocopter cell 569
+particles/units/heroes/hero_gyrocopter/gyro_death.vpcf	bound	playable	effects: npc_dota_hero_gyrocopter death
 particles/units/heroes/hero_gyrocopter/gyro_flak_cannon_overhead.vpcf	bound	playable	effects: modifier_gyrocopter_flak_cannon effect
 particles/units/heroes/hero_gyrocopter/gyro_guided_missile.vpcf	bound	playable	effects: npc_dota_gyrocopter_homing_missile unit
 particles/units/heroes/hero_gyrocopter/gyro_guided_missile_death.vpcf	unbound_needed	playable	modifier_gyrocopter_homing_missile effect_end
@@ -1309,18 +1309,18 @@ particles/units/heroes/hero_jakiro/jakiro_ice_path_b.vpcf	unbound_open	playable	
 particles/units/heroes/hero_jakiro/jakiro_icepath_debuff.vpcf	bound	playable	effects: modifier_jakiro_ice_path_stun effect
 particles/units/heroes/hero_jakiro/jakiro_liquid_fire_debuff.vpcf	bound	playable	effects: modifier_brewmaster_cinder_brew_ignite effect; modifier_jakiro_dual_breath_burn effect; modifier_jakiro_liquid_fire_burn effect; modifier_jakiro_macropyre_burn effect (+2 more)
 particles/units/heroes/hero_jakiro/jakiro_liquid_fire_explosion.vpcf	bound	playable	effects: jakiro_liquid_fire blow; modifier_brewmaster_cinder_brew_ignite effect
-particles/units/heroes/hero_jakiro/jakiro_liquid_fire_ready.vpcf	unbound_needed	playable	modifier_jakiro_liquidfire beat
+particles/units/heroes/hero_jakiro/jakiro_liquid_fire_ready.vpcf	bound	playable	effects: jakiro_liquid_fire ready
 particles/units/heroes/hero_jakiro/jakiro_liquid_ice.vpcf	bound	playable	effects: modifier_jakiro_liquid_ice_debuff effect
 particles/units/heroes/hero_jakiro/jakiro_liquid_ice_projectile.vpcf	bound	playable	effects: jakiro_liquid_ice orb
-particles/units/heroes/hero_jakiro/jakiro_liquid_ice_ready.vpcf	unbound_needed	playable	modifier_jakiro_liquidice beat
+particles/units/heroes/hero_jakiro/jakiro_liquid_ice_ready.vpcf	bound	playable	effects: jakiro_liquid_ice ready
 particles/units/heroes/hero_jakiro/jakiro_macropyre.vpcf	bound	playable	effects: jakiro_macropyre cast
 particles/units/heroes/hero_juggernaut/jugg_agility_boost.vpcf	bound	playable	effects: modifier_juggernaut_bladeform_linger effect
 particles/units/heroes/hero_juggernaut/juggernaut_blade_fury.vpcf	bound	playable	effects: modifier_juggernaut_blade_fury effect
-particles/units/heroes/hero_juggernaut/juggernaut_blade_fury_attacks.vpcf	unbound_needed	missing_ops:SetFloat	nevermore_requiem cell 375
+particles/units/heroes/hero_juggernaut/juggernaut_blade_fury_attacks.vpcf	bound	missing_ops:SetFloat	effects: modifier_juggernaut_blade_fury blow
 particles/units/heroes/hero_juggernaut/juggernaut_blade_fury_null.vpcf	unbound_needed	playable	modifier_juggernaut_blade_fury effect
 particles/units/heroes/hero_juggernaut/juggernaut_blade_fury_sparks.vpcf	unbound_needed	playable	modifier_juggernaut_blade_fury effect
 particles/units/heroes/hero_juggernaut/juggernaut_blade_fury_tgt.vpcf	bound	playable	effects: juggernaut_blade_fury hit
-particles/units/heroes/hero_juggernaut/juggernaut_crit_tgt.vpcf	unbound_needed	playable	modifier_ice_vortex cell 90
+particles/units/heroes/hero_juggernaut/juggernaut_crit_tgt.vpcf	bound	playable	effects: juggernaut_blade_dance crit
 particles/units/heroes/hero_juggernaut/juggernaut_healing_ward.vpcf	bound	playable	effects: npc_dota_juggernaut_healing_ward unit
 particles/units/heroes/hero_juggernaut/juggernaut_healing_ward_hero_heal.vpcf	bound	playable	effects: modifier_juggernaut_healing_ward_heal effect; modifier_miniboss_alleviation_active effect
 particles/units/heroes/hero_juggernaut/juggernaut_omni_dash.vpcf	bound	playable	effects: juggernaut_omni_slash cast
@@ -1376,8 +1376,8 @@ particles/units/heroes/hero_kez/kez_hungering_blades_channel.vpcf	bound	missing_
 particles/units/heroes/hero_kez/kez_katana_bleed.vpcf	bound	missing_ops:Continuous@strength,StopAfterDuration@strength	effects: modifier_kez_kazurai_katana_bleed effect
 particles/units/heroes/hero_kez/kez_katana_echo_strike.vpcf	bound	missing_ops:CurlNoise,SetFloat	effects: kez_echo_slash cast
 particles/units/heroes/hero_kez/kez_katana_echo_strike_cast.vpcf	bound	playable	effects: kez_echo_slash cast
-particles/units/heroes/hero_kez/kez_katana_impale.vpcf	unbound_needed	playable	kez_switch_weapons cell 339
-particles/units/heroes/hero_kez/kez_katana_impale_end.vpcf	unbound_needed	playable	kez_switch_weapons cell 339
+particles/units/heroes/hero_kez/kez_katana_impale.vpcf	bound	playable	effects: kez_kazurai_katana cast
+particles/units/heroes/hero_kez/kez_katana_impale_end.vpcf	bound	playable	effects: kez_kazurai_katana cast
 particles/units/heroes/hero_kez/kez_kunai.vpcf	bound	missing_ops:C_OP_SetControlPointToVectorExpression,CurlNoise	effects: kez_grappling_claw cast
 particles/units/heroes/hero_kez/kez_parry.vpcf	bound	playable	effects: modifier_kez_shodo_sai_parry effect
 particles/units/heroes/hero_kez/kez_sai_afterimage_buff.vpcf	bound	missing_ops:C_INIT_InitialSequenceFromModel,InitFloat,RampScalarLinearSimple	effects: modifier_kez_falcon_rush effect
@@ -1397,7 +1397,7 @@ particles/units/heroes/hero_kez/kez_vulnerable_marker.vpcf	bound	missing_ops:Rop
 particles/units/heroes/hero_kez/kez_vulnerable_marker_alt.vpcf	unbound_needed	missing_ops:Ropes	modifier_kez_shodo_sai_mark cell 90
 particles/units/heroes/hero_kez/status_effect_kez_afterimage_buff.vpcf	bound	playable	effects: modifier_kez_falcon_rush effect
 particles/units/heroes/hero_kez/status_effect_kez_sai_ultimate_debuff.vpcf	bound	playable	effects: modifier_kez_ravens_veil_blind effect
-particles/units/heroes/hero_kez/status_effect_kez_shield.vpcf	unbound_needed	playable	modifier_kez_raptor_dance_immune effect
+particles/units/heroes/hero_kez/status_effect_kez_shield.vpcf	bound	playable	effects: modifier_kez_raptor_dance effect
 particles/units/heroes/hero_kunkka/kunkka_admirals_rum.vpcf	bound	playable	effects: modifier_kunkka_ghost_ship_damage_absorb effect
 particles/units/heroes/hero_kunkka/kunkka_cannonball.vpcf	unbound_needed	playable	modifier_kunkka_ghost_ship_fire_cannons beat
 particles/units/heroes/hero_kunkka/kunkka_ghost_ship.vpcf	bound	missing_ops:C_OP_RemapNamedModelSequenceEndCap	effects: kunkka_ghostship flight
@@ -1424,7 +1424,7 @@ particles/units/heroes/hero_largo/largo_catchy_lick_rubick.vpcf	unbound_needed	m
 particles/units/heroes/hero_largo/largo_catchy_lick_self.vpcf	unbound_needed	missing_ops:SetFloat	largo_catchy_lick cast
 particles/units/heroes/hero_largo/largo_croak_genius_buff.vpcf	bound	playable	effects: modifier_largo_croak_of_genius_buff effect
 particles/units/heroes/hero_largo/largo_croak_genius_creep_debuff.vpcf	bound	playable	effects: modifier_largo_croak_of_genius_debuff effect
-particles/units/heroes/hero_largo/largo_croak_genius_debuff.vpcf	unbound_needed	playable	modifier_largo_croak_of_genius_debuff effect
+particles/units/heroes/hero_largo/largo_croak_genius_debuff.vpcf	bound	playable	effects: modifier_largo_croak_of_genius_debuff effect
 particles/units/heroes/hero_largo/largo_croak_genius_dot.vpcf	bound	missing_ops:C_INIT_VelocityFromNormal	effects: largo_croak_of_genius hit
 particles/units/heroes/hero_largo/largo_croak_genius_projectile.vpcf	bound	playable	effects: modifier_largo_croak_of_genius_buff effect
 particles/units/heroes/hero_largo/largo_croak_genius_rubick_buff.vpcf	unbound_needed	playable	modifier_largo_croak_of_genius_buff effect
@@ -1445,7 +1445,7 @@ particles/units/heroes/hero_legion_commander/legion_commander_odds_hero_arrow_gr
 particles/units/heroes/hero_legion_commander/legion_commander_press.vpcf	bound	playable	effects: modifier_legion_commander_press_the_attack effect
 particles/units/heroes/hero_legion_commander/legion_commander_press_hero.vpcf	bound	playable	effects: legion_commander_press_the_attack cast
 particles/units/heroes/hero_legion_commander/legion_commander_press_owner.vpcf	bound	playable	effects: modifier_legion_commander_press_the_attack effect
-particles/units/heroes/hero_legion_commander/legion_commander_press_the_attack_aoe.vpcf	unbound_needed	playable	legion_commander_press_the_attack cast
+particles/units/heroes/hero_legion_commander/legion_commander_press_the_attack_aoe.vpcf	bound	playable	effects: legion_commander_press_the_attack cast
 particles/units/heroes/hero_legion_commander/legion_duel.vpcf	bound	playable	effects: legion_commander_duel cast
 particles/units/heroes/hero_legion_commander/legion_duel_ring.vpcf	bound	playable	effects: modifier_legion_commander_duel effect
 particles/units/heroes/hero_legion_commander/legion_duel_scepterring.vpcf	unbound_needed	playable	modifier_legion_commander_duel_aura effect
@@ -1475,14 +1475,14 @@ particles/units/heroes/hero_lich/lich_sinister_gaze_cryophobia.vpcf	unbound_need
 particles/units/heroes/hero_lich/lich_sinister_gaze_cryophobia_damage.vpcf	unbound_needed	playable	modifier_earthshaker_echoslam_delay effect_end
 particles/units/heroes/hero_lich/lich_slowed_cold.vpcf	bound	playable	effects: modifier_lich_chainfrost_slow effect; modifier_lich_frostnova_slow effect
 particles/units/heroes/hero_life_stealer/life_stealer_fury.vpcf	unbound_open	playable	modifier_life_stealer_unfettered effect
-particles/units/heroes/hero_life_stealer/life_stealer_health_steal.vpcf	unbound_needed	playable	modifier_luna_moon_glaive cell 128
+particles/units/heroes/hero_life_stealer/life_stealer_health_steal.vpcf	bound	playable	effects: life_stealer_feast kill
 particles/units/heroes/hero_life_stealer/life_stealer_infest_cast.vpcf	bound	playable	effects: life_stealer_infest cast
 particles/units/heroes/hero_life_stealer/life_stealer_infest_emerge_bloody.vpcf	bound	playable	effects: life_stealer_consume cast; modifier_life_stealer_infest effect_end
 particles/units/heroes/hero_life_stealer/life_stealer_infested_unit.vpcf	bound	playable	effects: modifier_life_stealer_infest_effect effect; modifier_snapfire_gobble_up_creep effect
 particles/units/heroes/hero_life_stealer/life_stealer_open_wounds.vpcf	bound	playable	effects: modifier_life_stealer_open_wounds effect
 particles/units/heroes/hero_life_stealer/life_stealer_open_wounds_impact.vpcf	bound	playable	effects: life_stealer_open_wounds cast
 particles/units/heroes/hero_life_stealer/life_stealer_rage.vpcf	bound	playable	effects: modifier_life_stealer_rage effect
-particles/units/heroes/hero_lina/lina_death.vpcf	unbound_needed	playable	npc_dota_hero_lina cell 552
+particles/units/heroes/hero_lina/lina_death.vpcf	bound	playable	effects: npc_dota_hero_lina death
 particles/units/heroes/hero_lina/lina_fiery_soul.vpcf	bound	playable	effects: modifier_lina_fiery_soul effect
 particles/units/heroes/hero_lina/lina_flame_cloak.vpcf	bound	playable	effects: modifier_lina_flame_cloak effect
 particles/units/heroes/hero_lina/lina_overheat_explosion.vpcf	unbound_open	playable	modifier_mirana_nightveil beat
@@ -1498,7 +1498,7 @@ particles/units/heroes/hero_lion/lion_fistofdeath_buff.vpcf	bound	playable	effec
 particles/units/heroes/hero_lion/lion_hellandback_buff.vpcf	bound	playable	effects: modifier_lion_to_hell_and_back_respawn_buff effect
 particles/units/heroes/hero_lion/lion_spell_finger_of_death.vpcf	bound	playable	effects: lion_finger_of_death cast
 particles/units/heroes/hero_lion/lion_spell_finger_of_death_charge.vpcf	bound	playable	effects: lion_finger_of_death windup
-particles/units/heroes/hero_lion/lion_spell_finger_of_death_overhead.vpcf	unbound_needed	playable	modifier_lion_finger_of_death effect_end
+particles/units/heroes/hero_lion/lion_spell_finger_of_death_overhead.vpcf	bound	playable	effects: modifier_lion_finger_of_death_kill_counter stack
 particles/units/heroes/hero_lion/lion_spell_finger_of_death_overhead_counter.vpcf	unbound_needed	playable	modifier_lion_finger_of_death effect_end
 particles/units/heroes/hero_lion/lion_spell_finger_of_death_proxy.vpcf	deprecated	playable	modifier_lion_arcana_kill_effect effect
 particles/units/heroes/hero_lion/lion_spell_impale.vpcf	bound	playable	effects: lion_impale flight
@@ -1510,8 +1510,8 @@ particles/units/heroes/hero_lion/lion_spell_voodoo.vpcf	bound	playable	effects: 
 particles/units/heroes/hero_lion/lion_spell_voodoo_ambient.vpcf	bound	playable	effects: modifier_lion_voodoo effect
 particles/units/heroes/hero_lone_druid/lone_druid_battle_cry_buff.vpcf	deprecated	playable	modifier_lone_druid_true_form_battle_cry effect
 particles/units/heroes/hero_lone_druid/lone_druid_battle_cry_overhead.vpcf	deprecated	playable	modifier_lone_druid_true_form_battle_cry effect
-particles/units/heroes/hero_lone_druid/lone_druid_bear_blink_end.vpcf	unbound_needed	playable	lone_druid_spirit_bear_return cell 338
-particles/units/heroes/hero_lone_druid/lone_druid_bear_blink_start.vpcf	unbound_needed	playable	lone_druid_spirit_bear_return cell 338
+particles/units/heroes/hero_lone_druid/lone_druid_bear_blink_end.vpcf	bound	playable	effects: lone_druid_spirit_bear_return cast
+particles/units/heroes/hero_lone_druid/lone_druid_bear_blink_start.vpcf	bound	playable	effects: lone_druid_spirit_bear_return cast
 particles/units/heroes/hero_lone_druid/lone_druid_bear_entangle.vpcf	bound	playable	effects: modifier_lone_druid_spirit_bear_entangle_effect effect
 particles/units/heroes/hero_lone_druid/lone_druid_bear_entangle_body.vpcf	bound	missing_ops:InheritFromParentParticles@fade	effects: modifier_lone_druid_spirit_bear_entangle_effect effect
 particles/units/heroes/hero_lone_druid/lone_druid_bear_spawn.vpcf	bound	playable	effects: lone_druid_spirit_bear cast
@@ -1528,7 +1528,7 @@ particles/units/heroes/hero_lone_druid/lone_druid_true_form.vpcf	bound	playable	
 particles/units/heroes/hero_lone_druid/lone_druid_true_form_end.vpcf	bound	playable	effects: modifier_lone_druid_true_form effect
 particles/units/heroes/hero_lone_druid/summon_druid_death.vpcf	unbound_open	playable	modifier_lone_druid_summon_druid_downed effect
 particles/units/heroes/hero_lone_druid/true_form_lone_druid.vpcf	unbound_open	playable	modifier_lone_druid_druid_form_transform effect
-particles/units/heroes/hero_luna/luna_ambient_lunar_blessing.vpcf	unbound_needed	playable	modifier_luna_lunar_blessing effect
+particles/units/heroes/hero_luna/luna_ambient_lunar_blessing.vpcf	bound	playable	effects: modifier_luna_lunar_blessing_aura effect
 particles/units/heroes/hero_luna/luna_ambient_moon_glaive.vpcf	unbound_needed	playable	modifier_luna_moon_glaive effect
 particles/units/heroes/hero_luna/luna_eclipse_cast.vpcf	bound	playable	effects: luna_eclipse ground; modifier_luna_eclipse effect
 particles/units/heroes/hero_luna/luna_eclipse_impact.vpcf	bound	playable	effects: luna_lucent_beam hit
@@ -1542,7 +1542,7 @@ particles/units/heroes/hero_luna/luna_moon_glaive_shield_target.vpcf	bound	playa
 particles/units/heroes/hero_lycan/lycan_howl_buff.vpcf	bound	playable	effects: modifier_lycan_howl effect
 particles/units/heroes/hero_lycan/lycan_howl_cast.vpcf	bound	playable	effects: lycan_howl cast
 particles/units/heroes/hero_lycan/lycan_howl_cast_wolves.vpcf	bound	playable	effects: lycan_howl cast
-particles/units/heroes/hero_lycan/lycan_howl_overhead_null.vpcf	unbound_needed	playable	modifier_lycan_howl effect
+particles/units/heroes/hero_lycan/lycan_howl_overhead_null.vpcf	bound	playable	effects: modifier_lycan_howl effect
 particles/units/heroes/hero_lycan/lycan_pack_hunter_overhead.vpcf	bound	missing_ops:SetSingleControlPointPosition	effects: modifier_lycan_pack_hunter_marked effect
 particles/units/heroes/hero_lycan/lycan_shapeshift_buff_speed.vpcf	bound	playable	effects: modifier_lycan_shapeshift_speed effect
 particles/units/heroes/hero_lycan/lycan_shapeshift_cast.vpcf	bound	playable	effects: lycan_shapeshift cast
@@ -1552,7 +1552,7 @@ particles/units/heroes/hero_lycan/lycan_shapeshift_revert.vpcf	bound	missing_ops
 particles/units/heroes/hero_lycan/lycan_spirit_wolves_death.vpcf	unbound_needed	playable	modifier_lycan_summon_wolves_spirited beat
 particles/units/heroes/hero_lycan/lycan_summon_wolves_cast.vpcf	bound	playable	effects: lycan_summon_wolves cast
 particles/units/heroes/hero_lycan/lycan_summon_wolves_spawn.vpcf	bound	playable	effects: lycan_summon_wolves cast
-particles/units/heroes/hero_lycan/lycan_wolfbite_ambient.vpcf	unbound_needed	playable	modifier_lycan_shapeshift effect
+particles/units/heroes/hero_lycan/lycan_wolfbite_ambient.vpcf	bound	playable	effects: modifier_lycan_shapeshift effect
 particles/units/heroes/hero_lycan/lycan_wolves_hightail.vpcf	bound	playable	effects: modifier_lycan_summon_wolves_hightail effect
 particles/units/heroes/hero_magnataur/magnataur_empower.vpcf	bound	playable	effects: modifier_magnataur_empower effect
 particles/units/heroes/hero_magnataur/magnataur_empower_cleave_effect.vpcf	bound	playable	effects: magnataur_empower blow
