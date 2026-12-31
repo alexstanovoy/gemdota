@@ -485,8 +485,9 @@ fn the_eyes_and_the_mouth_of_a_demon_glow_on_its_portrait() {
     // 407 on film of build 7029, and 37 without the glow.
     let brightest = all[APPEARANCES - 1];
     hold("the glow", (250..1300).contains(&brightest), &all);
-    hold("each time", all[0] > 111, &all);
-    hold("of the mouth", mouth[APPEARANCES / 2] > 100, &mouth);
+    hold("each time", all[0] >= 180, &all);
+    hold("most times", all[APPEARANCES / 2] >= 220, &all);
+    hold("of the mouth", mouth[0] > 100, &mouth);
 }
 
 /// Petals lie strewn over the edge of a path. The dirt over most of them has a later place in the
