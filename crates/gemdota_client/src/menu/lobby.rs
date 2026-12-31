@@ -6,7 +6,8 @@ use gemdota_feed::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
 use gemdota_ui::{
     PlayerText,
     menu::{
-        DemoMap, Lobby, LobbyChoice, LobbyForm, LobbyPassword, LobbyRow, LobbySummary, MenuAction,
+        DemoMap, LOCAL_SERVER, Lobby, LobbyChoice, LobbyForm, LobbyPassword, LobbyRow,
+        LobbySummary, MenuAction, SERVICE_SERVER,
     },
 };
 
@@ -14,6 +15,9 @@ use gemdota_ui::{
 pub(crate) const MAPS: [MapId; 2] = [dotaoss_core::DOTA_ID, dotaoss_core::DEMO_ID];
 /// The place of each of [`DemoMap::ALL`] among them.
 const DEMO_MAPS: [usize; DemoMap::ALL.len()] = [1, 0];
+/// The map on which every service plays, by its place in [`MAPS`]. It is there even for a client
+/// that has only the other one yet.
+pub(super) const SERVICE_MAP: usize = 0;
 
 pub(crate) const fn map_of(demo: DemoMap) -> MapId {
     MAPS[DEMO_MAPS[demo as usize]]
@@ -28,6 +32,10 @@ struct Form {
     is_password_hidden: bool,
     is_advanced: bool,
     is_edit: bool,
+    /// Whether a service has the lobby, and not this client.
+    is_online: bool,
+    /// Why the service did not take what was filled in, or what the player has to know of it.
+    problem: Option<&'static str>,
 }
 
 #[derive(Debug, Default)]
@@ -37,20 +45,27 @@ pub(super) struct Lobbies {
     hosted: Option<LobbySettings>,
     /// The maps that the pack has, as places in [`MAPS`].
     maps: Vec<usize>,
-    /// Those of others. There is no service that knows of any.
+    /// Those that a test shows without a service.
     listed: Vec<LobbyRow>,
 }
 
-fn choice(settings: &LobbySettings) -> LobbyChoice {
+fn choice(settings: &LobbySettings, is_online: bool) -> LobbyChoice {
     LobbyChoice {
+        server: if is_online {
+            SERVICE_SERVER
+        } else {
+            LOCAL_SERVER
+        },
         mode: LobbyMode::ALL
             .iter()
             .position(|mode| *mode == settings.mode)
             .unwrap_or(0),
-        map: MAPS
-            .iter()
-            .position(|map| *map == settings.map)
-            .unwrap_or(0),
+        map: if is_online {
+            SERVICE_MAP
+        } else {
+            let mut maps = MAPS.iter();
+            maps.position(|map| *map == settings.map).unwrap_or(0)
+        },
     }
 }
 
@@ -71,7 +86,44 @@ impl Lobbies {
         self.form.is_some()
     }
 
-    pub fn form(&self) -> Option<LobbyForm<'_>> {
+    pub fn is_form_online(&self) -> bool {
+        self.form.as_ref().is_some_and(|form| form.is_online)
+    }
+
+    /// What is filled in for a lobby of a service, and whether there is that lobby already.
+    pub fn online_form(&self) -> Option<(&LobbySettings, bool)> {
+        let form = self.form.as_ref().filter(|form| form.is_online)?;
+        Some((&form.settings, form.is_edit))
+    }
+
+    pub fn close_form(&mut self) {
+        self.form = None;
+    }
+
+    pub fn set_problem(&mut self, problem: Option<&'static str>) {
+        if let Some(form) = &mut self.form {
+            form.problem = problem;
+        }
+    }
+
+    /// The service is gone. A lobby that is to be made can wait for it, with what was filled in.
+    pub fn on_service_lost(&mut self, why: Option<&'static str>) {
+        self.form
+            .take_if(|form| form.is_online && (form.is_edit || why.is_none()));
+        if self.is_form_online() {
+            self.set_problem(why);
+        }
+    }
+
+    /// Opens the dialog for the settings of a lobby that a service has.
+    pub fn edit_online(&mut self, settings: LobbySettings, is_password_unknown: bool) {
+        self.open_form(Some(settings), true);
+        self.set_problem(is_password_unknown.then_some("DotaOSS_Lobbies_PasswordAgain"));
+    }
+
+    /// The dialog as it is filled in. The service can be offered for a new lobby, and may have what
+    /// was sent to it still before it.
+    pub fn form(&self, has_service: bool, is_sent: bool) -> Option<LobbyForm<'_>> {
         let form = self.form.as_ref()?;
         let password = &form.settings.password;
         Some(LobbyForm {
@@ -81,17 +133,24 @@ impl Lobbies {
             } else {
                 LobbyPassword::Shown(password)
             },
-            choice: choice(&form.settings),
+            choice: choice(&form.settings, form.is_online),
             has_bots: form.settings.has_bots,
             has_cheats: form.settings.has_cheats,
             is_advanced: form.is_advanced,
             is_edit: form.is_edit,
+            servers: if form.is_edit {
+                [!form.is_online, form.is_online]
+            } else {
+                [true, has_service || form.is_online]
+            },
+            is_sent,
+            problem: form.problem,
         })
     }
 
     fn summary(&self) -> Option<LobbySummary> {
         let settings = self.hosted.as_ref()?;
-        let LobbyChoice { mode, map } = choice(settings);
+        let LobbyChoice { mode, map, .. } = choice(settings, false);
         Some(LobbySummary {
             mode,
             map,
@@ -122,8 +181,14 @@ impl Lobbies {
     }
 
     fn has_field(&self, name: &str) -> bool {
-        name == "LobbySearchTextEntry"
-            || (self.has_form() && matches!(name, "GameNameTextEntry" | "PasswordTextEntry"))
+        // A service lets no lobby change its name.
+        let is_named = self.online_form().is_some_and(|(_, is_edit)| is_edit);
+        match name {
+            "LobbySearchTextEntry" => true,
+            "GameNameTextEntry" => self.has_form() && !is_named,
+            "PasswordTextEntry" => self.has_form(),
+            _ => false,
+        }
     }
 
     /// What is typed in the field of that name. The game searches in one that it named for passwords.
@@ -146,16 +211,20 @@ impl Lobbies {
             .flatten()
     }
 
-    fn open_form(&mut self, edited: Option<LobbySettings>) {
+    fn open_form(&mut self, edited: Option<LobbySettings>, is_online: bool) {
         let first = self.maps.first().map_or(MAPS[0], |&map| MAPS[map]);
         self.form = Some(Form {
             is_edit: edited.is_some(),
             settings: edited.unwrap_or_else(|| LobbySettings {
                 map: first,
+                // Bots of a service are players who may join, and not ones that only stand there.
+                has_bots: is_online,
                 ..LobbySettings::default()
             }),
             is_password_hidden: true,
             is_advanced: false,
+            is_online,
+            problem: None,
         });
     }
 
@@ -220,11 +289,12 @@ impl MenuStage {
 
     /// What a click on a control of the lobbies does.
     pub(super) fn on_lobby_action(&mut self, action: MenuAction) -> DashboardOutcome {
+        let has_service = self.has_service_lobbies();
         let lobbies = &mut self.lobbies;
         let mut outcome = DashboardOutcome::None;
         match (action, &mut lobbies.form) {
-            (MenuAction::CreateLobby, _) => lobbies.open_form(None),
-            (MenuAction::EditLobby, _) => lobbies.open_form(lobbies.hosted.clone()),
+            (MenuAction::CreateLobby, _) => lobbies.open_form(None, has_service),
+            (MenuAction::EditLobby, _) => lobbies.open_form(lobbies.hosted.clone(), false),
             (MenuAction::CloseLobbyForm, form) => *form = None,
             (MenuAction::HidePassword, Some(form)) => form.is_password_hidden ^= true,
             (MenuAction::ToggleAdvanced, Some(form)) => form.is_advanced ^= true,
@@ -248,9 +318,17 @@ impl MenuStage {
         let Some(form) = &mut self.lobbies.form else {
             return;
         };
-        if choice(&form.settings) != chosen {
+        if choice(&form.settings, form.is_online) != chosen {
             form.settings.mode = LobbyMode::ALL[chosen.mode];
-            form.settings.map = MAPS[chosen.map];
+            if !form.is_online {
+                form.settings.map = MAPS[chosen.map];
+            }
+            let is_online = chosen.server == SERVICE_SERVER;
+            if form.is_online != is_online {
+                form.is_online = is_online;
+                form.settings.has_bots = is_online;
+                form.problem = None;
+            }
             self.bump_dashboard_revision();
         }
     }
@@ -259,6 +337,9 @@ impl MenuStage {
     pub(super) fn typed_text(&mut self, field: &str) -> Option<(&mut String, usize)> {
         match field {
             "ServerAddress" => Some((self.direct_address.as_mut()?, MAX_ADDRESS)),
+            "PasswordTextEntry" if self.service_lobbies.has_prompt() => {
+                Some((self.service_lobbies.typed_password()?, MAX_LOBBY_TEXT))
+            }
             "LadderSearch" => Some((&mut self.ladder.search, MAX_LOBBY_TEXT)),
             _ if self.lobbies.has_field(field) => {
                 Some((self.lobbies.field(field)?, MAX_LOBBY_TEXT))
@@ -271,14 +352,18 @@ impl MenuStage {
     /// behind it.
     pub(super) fn on_lobby_key(&mut self, phase: Phase, code: &str, down: bool) -> bool {
         let (has_form, has_address) = (self.lobbies.has_form(), self.direct_address.is_some());
+        let has_prompt = self.service_lobbies.has_prompt();
         if down && code == "Escape" {
-            if has_form {
+            if has_prompt {
+                self.service_lobbies.close_prompt();
+                self.bump_dashboard_revision();
+            } else if has_form {
                 self.on_lobby_action(MenuAction::CloseLobbyForm);
             } else if has_address {
                 self.close_direct_connect(phase);
             }
         }
-        has_form || has_address
+        has_form || has_address || has_prompt
     }
 
     /// Whether a server is asked whose address was typed in the dialog that is still up.

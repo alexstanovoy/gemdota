@@ -5,6 +5,7 @@ pub mod avatar;
 mod ladder;
 pub(crate) mod lobby;
 pub mod profile;
+mod service_lobby;
 pub mod sessions;
 mod store;
 
@@ -426,6 +427,7 @@ pub struct MenuStage {
     status_message: Option<String>,
     status_is_error: bool,
     lobbies: lobby::Lobbies,
+    service_lobbies: service_lobby::ServiceLobbies,
     ladder: ladder::LadderState,
     hero_count: usize,
     demo_menu: DemoMenu,
@@ -508,6 +510,7 @@ impl MenuStage {
             status_message: None,
             status_is_error: false,
             lobbies: lobby::Lobbies::default(),
+            service_lobbies: service_lobby::ServiceLobbies::default(),
             ladder: ladder::LadderState::default(),
             hero_count: 0,
             demo_menu: DemoMenu::default(),
@@ -669,6 +672,7 @@ impl MenuStage {
         self.expire_pending_offer(at);
         let mut outcome = self.sync_primary_target(at, phase);
         self.flush_ladder_query(at);
+        self.step_service_lobbies(at);
         self.flush_avatar_requests(at);
         self.pump_avatar_decodes(at);
         self.desk.step(at_duration(at));
@@ -842,6 +846,7 @@ impl MenuStage {
                 self.ladder.internal_requests.iter().copied().collect();
             self.ladder
                 .on_service_change(self.view == DashboardView::Ladder);
+            self.lose_service_lobbies(None);
             self.desk.turn_to(at_duration(at), wanted, stored_session);
             let next = self.pump_coordinator(at);
             for req in stale_internal {
@@ -888,6 +893,7 @@ impl MenuStage {
                         if self.view == DashboardView::Ladder {
                             self.request_ladder(at);
                         }
+                        self.service_lobbies.refresh();
                     }
                     if let Some(target) = &target {
                         let login = target.login.as_deref().unwrap_or(me.login.as_str());
@@ -908,6 +914,7 @@ impl MenuStage {
                     self.dismissed_offer = None;
                     self.awaiting_match_start = false;
                     self.search_prior_wait = StdDuration::ZERO;
+                    self.service_lobbies.on_match_settled();
                     let next = self.apply_assignment(assignment, true);
                     if !matches!(next, DashboardOutcome::None) {
                         outcome = next;
@@ -970,6 +977,7 @@ impl MenuStage {
                     let _ = self.on_ladder_answered(at, request, &result);
                     let _ = self.on_player_answered(at, request, &result);
                     let _ = self.on_avatars_answered(at, request, &result);
+                    self.on_lobby_answered(at, request, &result);
                     self.on_own_avatar_answered(at, request, &result);
                     match &result {
                         Ok(_) if ended_session => {
@@ -986,6 +994,7 @@ impl MenuStage {
                                 }
                                 self.ladder
                                     .on_service_change(self.view == DashboardView::Ladder);
+                                self.lose_service_lobbies(None);
                             }
                             if let Some(target) = &target
                                 && let Some(login) = target.login.as_deref()
@@ -1005,6 +1014,7 @@ impl MenuStage {
                                 self.logged_in_me = None;
                                 self.ladder
                                     .on_service_change(self.view == DashboardView::Ladder);
+                                self.lose_service_lobbies(None);
                             }
                             if let Some(target) = &target
                                 && let Some(login) = target.login.as_deref()
@@ -1096,10 +1106,12 @@ impl MenuStage {
                     self.pending_offer = None;
                     self.offer_request = None;
                     self.awaiting_match_start = false;
+                    self.service_lobbies.on_match_settled();
                     self.set_notice_of(fault_notice_token(fault.kind));
                 }
                 Event::Ended(fault) => {
                     if is_primary {
+                        self.lose_service_lobbies(Some(ended_notice_token(fault.kind)));
                         self.logged_in_me = None;
                         self.pending_offer = None;
                         self.offer_request = None;
@@ -1151,9 +1163,12 @@ impl MenuStage {
                         if self.view == DashboardView::Ladder {
                             self.request_ladder(at);
                         }
+                        self.service_lobbies.on_match_settled();
                     }
                     self.bump_dashboard_revision();
                 }
+                Event::Lobby(view) if is_primary => self.on_service_lobby(at, view),
+                Event::LobbyLeft(lobby, why) if is_primary => self.on_lobby_left(lobby, why),
                 Event::Welcome { .. } | Event::Lobby(_) | Event::LobbyLeft(..) => {
                     self.bump_dashboard_revision();
                 }
@@ -1833,6 +1848,8 @@ impl MenuStage {
         self.direct_address = None;
         self.forms = profile::Forms::default();
         self.ladder.close_inspected();
+        self.service_lobbies.close_prompt();
+        self.service_lobbies.refresh();
         if view == DashboardView::Ladder {
             self.ladder.needs_refresh = true;
         } else if self.ladder.showing_notice {
@@ -2771,15 +2788,21 @@ impl MenuStage {
         )?;
 
         let player_name = PlayerText::new(&self.accounts.profile().nickname)?;
-        let room = if phase == Phase::Lobby && !lobby.seats.is_empty() {
+        let is_at_server = phase == Phase::Lobby && !lobby.seats.is_empty();
+        let room = if is_at_server {
             // Whoever is in a lobby has found the server.
             self.direct_address = None;
             let service = &self.accounts.service().address;
             let address = self.dialed.as_ref().unwrap_or(service);
             Some(self.lobbies.room(lobby, address, &player_name)?)
         } else {
-            None
+            let me = self.logged_in_me.as_ref();
+            let server = &self.accounts.service().name;
+            me.and_then(|me| self.service_lobbies.room(at, me.player, server))
         };
+        let has_service =
+            service_lobby::has_lobbies(self.logged_in_me.as_ref(), self.active_target.as_ref());
+        let service_rows = has_service.then(|| self.service_lobbies.rows(&dash.ui));
 
         let searching = self.searching.map(|search| {
             let elapsed_ns = at.since(search.since).map_or(0, |d| d.nanos());
@@ -2812,7 +2835,7 @@ impl MenuStage {
             DashboardView::Profile(tab) => tab,
             _ => ProfileTab::History,
         };
-        let page = if room.is_some() {
+        let page = if is_at_server {
             MenuPage::Lobbies
         } else {
             self.view.page()
@@ -2827,9 +2850,17 @@ impl MenuStage {
             status_message,
             status_is_error: self.status_is_error,
             active_match,
-            lobbies: self.lobbies.listed(),
+            lobbies: service_rows
+                .as_deref()
+                .unwrap_or_else(|| self.lobbies.listed()),
+            lobby_browser: self
+                .service_lobbies
+                .browser(has_service, self.lobbies.search()),
             lobby_search: self.lobbies.search(),
-            lobby_form: self.lobbies.form(),
+            lobby_password: self.service_lobbies.prompt(),
+            lobby_form: self
+                .lobbies
+                .form(has_service, self.service_lobbies.waits_for_terms()),
             lobby_maps: self.lobbies.maps(),
             direct_connect,
             room: room.as_ref(),
@@ -2858,7 +2889,7 @@ impl MenuStage {
             self.dashboard_revision,
             phase,
             searching,
-            cooldown_secs,
+            [cooldown_secs, self.service_lobbies.countdown(at)],
             lobby,
         );
         let showcase_tip =
@@ -3340,6 +3371,7 @@ impl MenuStage {
     fn type_text(
         &mut self,
         at: Instant,
+        phase: Phase,
         code: &str,
         modifiers: crate::Modifiers,
         down: bool,
@@ -3353,36 +3385,40 @@ impl MenuStage {
         if !down {
             return Some(DashboardOutcome::None);
         }
-        let mut ladder_changed = false;
-        let mut ladder_submit = false;
+        let mut is_changed = false;
+        let is_entered = matches!(code, "Enter" | "NumpadEnter");
         match code {
             "Escape" | "Enter" | "NumpadEnter" => {
-                if name == "LadderSearch" && code != "Escape" {
-                    ladder_submit = true;
-                }
                 if let Some((dash, _)) = &mut self.dashboard {
                     let cleared = dash.ui.set_focus(None);
                     debug_assert!(cleared.is_ok(), "clearing dashboard focus cannot fail");
                     dash.ui.flush();
                 }
             }
-            "Backspace" => {
-                ladder_changed = text.pop().is_some() && name == "LadderSearch";
-            }
+            "Backspace" => is_changed = text.pop().is_some(),
             _ => match crate::w3c_printable_char(code, modifiers) {
                 Some(letter) if text.chars().count() < capacity => {
                     text.push(letter);
-                    ladder_changed = name == "LadderSearch";
+                    is_changed = true;
                 }
                 _ => return Some(DashboardOutcome::None),
             },
         }
         let mut outcome = DashboardOutcome::None;
-        if ladder_submit {
-            self.request_ladder(at);
-            outcome = self.pump_coordinator(at);
-        } else if ladder_changed {
-            self.schedule_ladder_search(at);
+        match name.as_str() {
+            "LadderSearch" if is_entered => {
+                self.request_ladder(at);
+                outcome = self.pump_coordinator(at);
+            }
+            "LadderSearch" if is_changed => self.schedule_ladder_search(at),
+            "LobbySearchTextEntry" if is_entered || is_changed => {
+                self.on_lobby_search_typed(at, is_entered);
+                outcome = self.pump_coordinator(at);
+            }
+            "PasswordTextEntry" if is_entered && self.service_lobbies.has_prompt() => {
+                outcome = self.join_with_password(at, phase);
+            }
+            _ => {}
         }
         self.bump_dashboard_revision();
         Some(outcome)
@@ -3439,7 +3475,7 @@ impl MenuStage {
         if self.on_player_card_key(code, down) {
             return Some(DashboardOutcome::None);
         }
-        if let Some(outcome) = self.type_text(at, code, modifiers, down) {
+        if let Some(outcome) = self.type_text(at, phase, code, modifiers, down) {
             return Some(outcome);
         }
         if self.on_lobby_key(phase, code, down) || self.on_account_key(code, down) {
@@ -3495,14 +3531,17 @@ impl MenuStage {
             self.demo_menu.is_open = false;
             self.dashboard_revision = self.dashboard_revision.wrapping_add(1);
         }
-        let shown = dash.lobby_choice()?;
+        let shown = (dash.lobby_choice()?, dash.lobby_mode_filter()?);
         let result = dash
             .ui
             .pointer(UiTime::from_micros(at.nanos() / 1000), source, event)?;
         let action = result.activate.and_then(|t| dash.action(t));
-        let chosen = dash.lobby_choice()?;
-        if chosen != shown {
-            self.sync_lobby_choice(chosen);
+        let chosen = (dash.lobby_choice()?, dash.lobby_mode_filter()?);
+        if chosen.0 != shown.0 {
+            self.sync_lobby_choice(chosen.0);
+        }
+        if chosen.1 != shown.1 {
+            self.filter_lobbies(chosen.1);
         }
         let Some(action) = action else {
             return Ok(DashboardOutcome::None);
@@ -3526,11 +3565,19 @@ impl MenuStage {
                     | MenuAction::JoinLocalServer
                     | MenuAction::DirectJoin
                     | MenuAction::CreateLobby
+                    | MenuAction::JoinLobby
+                    | MenuAction::SubmitLobbyPassword
                     | MenuAction::WatchRecording(_)
                     | MenuAction::OpenReplay
             )
         {
             return Ok(DashboardOutcome::None);
+        }
+        if !is_cancel_search && self.service_lobbies.forbids(action) {
+            return Ok(DashboardOutcome::None);
+        }
+        if self.is_for_service_lobby(phase, action) {
+            return Ok(self.on_service_lobby_action(at, phase, action));
         }
         match action {
             MenuAction::OpenPage(page) => {
@@ -3701,7 +3748,16 @@ impl MenuStage {
                 }
                 return Ok(outcome);
             }
-            MenuAction::RefreshLobbies => {
+            // A lobby of a service was asked for, which `on_service_lobby_action` has done.
+            MenuAction::RefreshLobbies
+            | MenuAction::SelectLobby(_)
+            | MenuAction::JoinLobby
+            | MenuAction::SubmitLobbyPassword
+            | MenuAction::HideJoinPassword
+            | MenuAction::CloseLobbyPassword
+            | MenuAction::LobbyReady(_)
+            | MenuAction::RemoveMember(_)
+            | MenuAction::LeaveSeat => {
                 self.bump_dashboard_revision();
             }
             MenuAction::RefreshRecordings => {
@@ -4030,7 +4086,7 @@ fn dashboard_effective_revision(
     base: u64,
     phase: Phase,
     searching: Option<(QueueCard, i32)>,
-    cooldown_secs: Option<u32>,
+    countdowns: [Option<u32>; 2],
     lobby: LobbyView<'_>,
 ) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -4058,11 +4114,9 @@ fn dashboard_effective_revision(
     } else {
         mix(&[0]);
     }
-    if let Some(secs) = cooldown_secs {
-        mix(&[1]);
-        mix(&secs.to_le_bytes());
-    } else {
-        mix(&[0]);
+    for countdown in countdowns {
+        mix(&[u8::from(countdown.is_some())]);
+        mix(&countdown.unwrap_or_default().to_le_bytes());
     }
     mix(&[u8::from(lobby.same_heroes)]);
     mix(&[lobby.slot.map_or(u8::MAX, SlotId::index)]);
@@ -4088,15 +4142,14 @@ fn dashboard_effective_revision(
         mix(&(seat.name.len() as u32).to_le_bytes());
         mix(seat.name.as_bytes());
     }
-    let pick_tag: u8 = match lobby.pick {
+    mix(&[match lobby.pick {
         dotaoss_proto::PickPhase::Waiting => 0,
         dotaoss_proto::PickPhase::Selecting { .. } => 1,
         dotaoss_proto::PickPhase::CaptainsMode(_) => 2,
         dotaoss_proto::PickPhase::Tactical { .. } => 3,
         dotaoss_proto::PickPhase::Late { .. } => 4,
         dotaoss_proto::PickPhase::AbilityDraft(_) => 5,
-    };
-    mix(&[pick_tag]);
+    }]);
     hash.max(1)
 }
 

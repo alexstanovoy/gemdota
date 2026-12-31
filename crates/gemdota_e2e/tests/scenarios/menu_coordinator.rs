@@ -32,7 +32,7 @@ active\t1
 const LEGACY_SESSIONS: &str =
     "gemdota sessions 1\nradovid\tplay.example.org:7070\tmidnight_01\ttok_midnight\n";
 
-fn midnight_me() -> Me {
+pub(super) fn midnight_me() -> Me {
     Me {
         player: PlayerId(1),
         login: "midnight_01".into(),
@@ -66,12 +66,16 @@ static ACCOUNT_DESC: Descriptor = account_service_descriptor("radovid");
 
 const ALL_DESCRIPTORS: [&Descriptor; 2] = [&PLAIN_SERVER, &ACCOUNT_DESC];
 
-fn tick(clock: &mut Clock<Manual>, delta_nanos: u64) -> Instant {
+pub(super) fn tick(clock: &mut Clock<Manual>, delta_nanos: u64) -> Instant {
     clock.port_mut().nanos += delta_nanos;
     clock.now().expect("manual clock")
 }
 
-fn step_frame(client: &mut PresentationClient, clock: &mut Clock<Manual>, delta_nanos: u64) {
+pub(super) fn step_frame(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    delta_nanos: u64,
+) {
     let at = tick(clock, delta_nanos);
     client.advance_frame(at).expect("advance frame");
     drop(client.build_draw_frame(at).expect("build draw frame"));
@@ -142,7 +146,17 @@ pub(super) fn type_into(
     id: &str,
     text: &str,
 ) {
-    click_panel_path(client, clock, &[id], 2);
+    type_at(client, clock, &[id], text);
+}
+
+/// Types something else into a field.
+pub(super) fn type_at(
+    client: &mut PresentationClient,
+    clock: &mut Clock<Manual>,
+    path: &[&str],
+    text: &str,
+) {
+    click_panel_path(client, clock, path, 2);
     for _ in 0..24 {
         for down in [true, false] {
             let at = tick(clock, 1_000_000);
@@ -338,7 +352,7 @@ fn unavailable_service_reports_honest_notice_and_preserves_legacy_accounts() {
     );
 }
 
-fn dual_endpoint_assignment() -> Assignment {
+pub(super) fn dual_endpoint_assignment() -> Assignment {
     let address = GameAddress::told_endpoints(
         [
             (GameTransport::TlsTcp, "tls://game.example.org:20003"),
@@ -784,7 +798,7 @@ fn scripted_coordinator_records_account_commands_and_honors_service_rules() {
     );
 }
 
-fn league_client(
+pub(super) fn league_client(
     doc: u32,
     caps: MenuCapabilities,
 ) -> (PresentationClient, Clock<Manual>, ScriptHandle, LinkId) {
@@ -808,7 +822,7 @@ fn league_client(
     (client, clock, handle, link)
 }
 
-fn dial_links(cmds: &[HostCommand]) -> Vec<LinkId> {
+pub(super) fn dial_links(cmds: &[HostCommand]) -> Vec<LinkId> {
     cmds.iter()
         .filter_map(|cmd| match cmd {
             HostCommand::Dial { link, .. } => Some(*link),
@@ -817,7 +831,7 @@ fn dial_links(cmds: &[HostCommand]) -> Vec<LinkId> {
         .collect()
 }
 
-fn connect_addresses(cmds: &[HostCommand]) -> Vec<String> {
+pub(super) fn connect_addresses(cmds: &[HostCommand]) -> Vec<String> {
     cmds.iter()
         .filter_map(|cmd| match cmd {
             HostCommand::Connect { address, .. } => Some(address.clone()),
@@ -2840,7 +2854,7 @@ pub(super) fn panel_avatar_cell_rgb(
     Some([pic.pixels[base], pic.pixels[base + 1], pic.pixels[base + 2]])
 }
 
-fn pointer_event(
+pub(super) fn pointer_event(
     client: &mut PresentationClient,
     clock: &mut Clock<Manual>,
     gesture: Gesture,
@@ -3138,7 +3152,7 @@ fn deliver_ladder_and_check_avatars(
         .collect()
 }
 
-fn deliver_msg(
+pub(super) fn deliver_msg(
     client: &mut PresentationClient,
     clock: &mut Clock<Manual>,
     link: LinkId,
@@ -3383,7 +3397,7 @@ fn scripted_ladder_profile_card_and_remote_avatars_roundtrip() {
     );
 }
 
-fn panel_phys_rect(client: &PresentationClient, path: &[&str]) -> [u32; 4] {
+pub(super) fn panel_phys_rect(client: &PresentationClient, path: &[&str]) -> [u32; 4] {
     let ui = client.active_ui().expect("active ui");
     let mut node = ui.root();
     for segment in path {

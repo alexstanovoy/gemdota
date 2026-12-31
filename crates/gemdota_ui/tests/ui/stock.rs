@@ -792,7 +792,7 @@ fn a_kill_from_before_the_viewer_came_is_listed_in_silence() {
 #[test]
 fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     use gemdota_ui::{
-        PlayerText, Pointer, PointerEvent,
+        PlayerText, Pointer, PointerEvent, UiText,
         menu::{
             ActiveMatchDock, Attribute, Dashboard, DashboardState, Hero, LadderFilter, LadderRow,
             Lobby, LobbyRow, MenuAction, MenuPage, QueueCard, RecordingRow, Seat,
@@ -1167,12 +1167,13 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
 
     // Lobbies page: browser row & 10-seat stock room.
     let browser_row = LobbyRow {
+        id: 1,
         name: PlayerText::new("Weekend").unwrap(),
         players: 2,
         capacity: 10,
         mode: install().locale.token("DOTA_GoodGuys").unwrap(),
         map: install().locale.token("DotaOSS_Map_Dota").unwrap(),
-        region: install().locale.token("DOTA_BadGuys").unwrap(),
+        region: UiText::Token(install().locale.token("DOTA_BadGuys").unwrap()),
         locked: true,
     };
     let mut s_lobbies = base_state(MenuPage::Lobbies);
@@ -1208,8 +1209,7 @@ fn dashboard_mounts_five_custom_panorama_pages_with_zero_play_slideout() {
     let mut lobby = Lobby {
         title: PlayerText::new("Draft room").unwrap(),
         host: Some(PlayerText::new("Alex").unwrap()),
-        seats: Default::default(),
-        hosted: None,
+        ..Lobby::default()
     };
     lobby.seats[0] = Seat {
         player: lobby.host.clone(),

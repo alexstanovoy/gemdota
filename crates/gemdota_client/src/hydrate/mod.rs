@@ -41,7 +41,7 @@ use gemdota_ui::{
     Viewport,
     draw::{DrawList, Source as DrawSource},
     hud::Hud,
-    menu::{Dashboard, HeroRole, Settings},
+    menu::{Dashboard, HeroRole, MAX_LOBBY_ROWS, Settings},
 };
 use heatel::particle::{self as source, FloatInput};
 use std::{
@@ -1942,7 +1942,7 @@ pub fn build_dashboard_with_shared(
         |p| read_panorama_entry_checked(pack, assets, p, &saw_pending),
     )
     .with_cache(&shared.stock_cache);
-    let mut dashboard = match Dashboard::mount_with_heroes(stock, 16, &heroes) {
+    let mut dashboard = match Dashboard::mount_with_heroes(stock, MAX_LOBBY_ROWS, &heroes) {
         Ok(mut dash) => {
             for def in &dotaoss_core::HEROES {
                 let Some(ui_id) = gemdota_ui::hud::HeroId::new(u32::from(def.id.0) + 1) else {

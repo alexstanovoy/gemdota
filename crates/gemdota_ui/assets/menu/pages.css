@@ -51,6 +51,16 @@
 .Negative {
     color: #d17567;
 }
+/* The word at the end of the row of a player. */
+.LobbyMark {
+    margin-right: 58px;
+    horizontal-align: right;
+    vertical-align: center;
+    font-size: 13px;
+    color: #74b14a;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+}
 .Number {
     font-family: RadianceM;
     font-size: 18px;
@@ -65,7 +75,10 @@
     height: fit-children;
     flow-children: right;
 }
-.Row > Label {
+.Row > Label,
+.EntryRow > RadioButton,
+.EntryRow > Label,
+.EntryText {
     vertical-align: center;
 }
 .Column {
@@ -73,7 +86,8 @@
     height: fit-children;
     flow-children: down;
 }
-.Grow {
+.Grow,
+.Field.Grow {
     width: fill-parent-flow(1);
 }
 .Spaced {
@@ -131,9 +145,6 @@
     height: 36px;
     vertical-align: center;
 }
-.Field.Grow {
-    width: fill-parent-flow(1);
-}
 
 .SquareAvatar {
     width: 72px;
@@ -176,19 +187,12 @@
     background-color: #1d2225;
     border-bottom: 1px solid #0d1013;
 }
-.EntryRow > RadioButton,
-.EntryRow > Label {
-    vertical-align: center;
-}
 .EntryRow > RadioButton {
     width: 40px;
 }
 .EntryRow .SquareAvatar {
     width: 56px;
     height: 56px;
-}
-.EntryText {
-    vertical-align: center;
 }
 .EntryName {
     font-size: 22px;
@@ -371,8 +375,9 @@
     vertical-align: bottom;
     background-color: gradient( linear, 0% 0%, 0% 100%, from( #14161a ), to( #23262b ) );
 }
+/* One that does nothing says what there is to wait for, which has to be read. */
 #LobbyPlayButton Label {
-    color: #ffffff11;
+    color: #999999;
 }
 #LobbyPlayButton.LobbyLeaderStart {
     background-color: gradient( linear, 0% 0%, 0% 100%, from( #2d4881cc ), to( #486ca9cc ) );
@@ -382,12 +387,24 @@
     background-color: gradient( linear, 0% 0%, 0% 100%, from( #2d4881cc ), to( #84acff ) );
     box-shadow: fill #486ca966 0px 0px 18px 0px;
 }
-#LobbyPlayButton.LobbyLeaderStart Label {
-    color: white;
-}
-/* The game gives a name a span of its own, which is white. */
+/* The game gives the name of a player a span of its own, which is white. */
+#LobbyPlayButton.LobbyLeaderStart Label,
 .LobbyRow #LobbyPlayerName Label {
     color: white;
+}
+/* It ends before that word. */
+.LobbyRow.HasMark #LobbyPlayerName {
+    max-width: 160px;
+}
+/* Whoever may remove a player sees the cross that the game shows in the own row. */
+.LobbyRow #LobbyPlayerRemove {
+    pre-transform-scale2d: 1.0;
+    opacity: 1.0;
+}
+/* Those without a seat stand two in a line, a little closer than on the seats. */
+#UnassignedPlayersList .LobbyRow {
+    width: 50%;
+    height: 40px;
 }
 
 /* The stock dialog that asks for the password of a lobby asks for the address of a server here. It gets higher

@@ -1,5 +1,6 @@
 //! The lobbies of the menu: the stock list of the arcade with the filters of the stock browser of
-//! lobbies, the stock room, and the stock dialog that asks for the settings of a lobby.
+//! lobbies, the stock room, and the stock dialogs that ask for the settings of a lobby and for its
+//! password.
 use super::{
     Controls,
     dashboard::{MenuAction, attr, remove_by_class, text_panel},
@@ -15,6 +16,19 @@ use heatel::panorama::{Panel as Xml, StyleInclude};
 pub const LOBBY_MODES: [&str; 2] = ["DotaOSS_Mode_AllPick", "DotaOSS_Mode_SoloMid"];
 /// Where it can be played.
 pub const LOBBY_MAPS: [&str; 2] = ["DotaOSS_Map_Dota", "DotaOSS_Map_Demo"];
+/// Who has it: this client, or the service on which the player is logged in.
+const LOBBY_SERVERS: [&str; 2] = [
+    "dota_lobby_settings_local_host",
+    "DotaOSS_Lobbies_OnService",
+];
+/// The place of this client among them.
+pub const LOCAL_SERVER: usize = 0;
+/// The place of the service among them.
+pub const SERVICE_SERVER: usize = 1;
+/// How many lobbies the list has room for.
+pub const MAX_LOBBY_ROWS: u16 = 100;
+/// How many can be in a lobby without a seat.
+const MAX_UNSEATED: usize = 32;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Seat {
@@ -22,6 +36,10 @@ pub struct Seat {
     pub avatar: Option<Image>,
     pub local: bool,
     pub selectable: bool,
+    /// A word about the player at the end of the row, such as that they are ready.
+    pub mark: Option<&'static str>,
+    /// What the cross at the end of the row does, if there is one.
+    pub remove: Option<MenuAction>,
 }
 
 /// What the members of a lobby are told of its settings. Modes and maps count as in [`LOBBY_MODES`]
@@ -35,7 +53,30 @@ pub struct LobbySummary {
     pub has_cheats: bool,
 }
 
+/// The button under the room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LobbyButton {
+    /// Its words, which can tell of `seconds`.
+    pub label: &'static str,
+    pub seconds: Option<u32>,
+    /// What it does. One that does nothing says what there is to wait for.
+    pub action: Option<MenuAction>,
+}
+
+/// What a room has beside its seats when a service has the lobby.
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceRoom {
+    pub server: PlayerText,
+    pub settings: LobbySummary,
+    pub is_owner: bool,
+    /// Whether the settings can be changed now.
+    pub can_edit: bool,
+    /// Who is in the lobby without a seat.
+    pub unseated: Vec<Seat>,
+    pub button: LobbyButton,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Lobby {
     pub title: PlayerText,
     /// Not known of a server that is joined by its address.
@@ -43,17 +84,32 @@ pub struct Lobby {
     pub seats: [Seat; 10],
     /// Known only of a lobby that this client hosts, which it can change and start.
     pub hosted: Option<LobbySummary>,
+    pub service: Option<ServiceRoom>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LobbyRow {
+    /// What a click on it is told with.
+    pub id: u64,
     pub name: PlayerText,
     pub players: u16,
     pub capacity: u16,
     pub mode: LocKey,
     pub map: LocKey,
-    pub region: LocKey,
+    /// Where its server is, or its host if [`LobbyBrowser::has_hosts`].
+    pub region: UiText,
     pub locked: bool,
+}
+
+/// What there is to the list of the lobbies beside its rows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LobbyBrowser {
+    /// Whether the rows tell who hosts a lobby in the place of its region.
+    pub has_hosts: bool,
+    pub chosen: Option<u64>,
+    pub can_join: bool,
+    /// Why there are no rows.
+    pub notice: Option<&'static str>,
 }
 
 /// The password of a lobby as the player sees it, who can have it hidden.
@@ -75,6 +131,21 @@ pub struct LobbyForm<'a> {
     pub is_advanced: bool,
     /// Whether there is such a lobby already, whose settings change.
     pub is_edit: bool,
+    /// Which of the two places of a server it can have.
+    pub servers: [bool; 2],
+    /// Whether the service was asked for it and has not answered yet.
+    pub is_sent: bool,
+    /// What the player has to know of it, such as why the service refused it.
+    pub problem: Option<&'static str>,
+}
+
+/// The dialog that asks for the password of a lobby.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LobbyPasswordPrompt<'a> {
+    pub password: LobbyPassword<'a>,
+    /// Whether the lobby can be joined with it now.
+    pub is_ready: bool,
+    pub problem: Option<&'static str>,
 }
 
 /// The dialog that asks for the address of a server.
@@ -95,6 +166,8 @@ pub struct DirectConnect<'a> {
 pub struct LobbyChoice {
     pub mode: usize,
     pub map: usize,
+    /// [`LOCAL_SERVER`] or [`SERVICE_SERVER`].
+    pub server: usize,
 }
 
 fn option(name: &str, token: &str) -> Xml {
@@ -170,9 +243,21 @@ fn register_browser(
         only_label(element(tree, "HeaderGame")?)?,
         "#dota_lobby_browser_header_game_mode",
     );
+    // It tells of the host instead once a service lists its lobbies.
+    let region = only_label(element(tree, "HeaderRegion")?)?;
+    region.id = Some("RegionTitle".into());
+    region.attributes.clear();
+    let notice = text_panel(
+        "Label",
+        Some("LobbyListNotice"),
+        &["Hint", "Spaced", "Gutter"],
+        None,
+    );
     let rows =
         (0..browser_capacity).map(|i| widget("DOTACustomLobbyListRow", format!("LobbyRow{i}")));
-    element(tree, "LobbyListPanel")?.children.extend(rows);
+    let list_rows = &mut element(tree, "LobbyListPanel")?.children;
+    list_rows.push(notice);
+    list_rows.extend(rows);
     doc.register(list)?;
 
     let mut row = stock.layout("DOTACustomLobbyListRow")?;
@@ -221,16 +306,29 @@ pub(super) fn register(
             set_text(label, "#DOTA_Custom_Lobby_Settings_Map");
         }
     }
+    // Who has no seat stands in the same row as who has one.
+    let unseated = (0..MAX_UNSEATED).map(|n| widget("DOTALobbyPlayerRow", format!("Unseated{n}")));
+    element(tree, "UnassignedPlayersList")?.children = unseated.collect();
     doc.register(room)?;
+    doc.register(player_row(stock)?)
+}
+
+/// The stock row of a player. Its cross stands beside the button of the seat and not in it, because
+/// whoever cannot take the seat may still remove the one who has it.
+fn player_row(stock: &mut Stock<'_>) -> Result<heatel::panorama::Layout, Error> {
     let mut row = stock.layout("DOTALobbyPlayerRow")?;
-    // A player always has a seat, so nobody gets up from one.
     let tree = root(&mut row)?;
+    let mut cross = by_class(tree, "LobbyPlayerLeaveButton")?.clone();
+    cross.id = Some("LobbyPlayerRemove".into());
     remove_by_class(tree, &["LobbyPlayerLeaveButton"]);
     let seat = &mut element(tree, "LobbySlotBackground")?.children;
     let join = seat.last_mut().ok_or(Error::NoRoot)?;
     join.id = Some("LobbyPlayerJoin".into());
+    let mut mark = text_panel("Label", Some("LobbyPlayerMark"), &["LobbyMark"], None);
+    mark.attributes.push(attr("hittest", "false"));
+    tree.children.extend([mark, cross]);
     row.styles.push(include("gemdota/pages.vcss"));
-    doc.register(row)
+    Ok(row)
 }
 
 /// Every panel under this one that has none under it, as labels do.
@@ -277,7 +375,7 @@ pub(super) fn dialog(
     modes.children = options("LobbyMode", &LOBBY_MODES);
     let servers = element(tree, "ServerLocationDropdown")?;
     servers.id = Some("LobbyServerDropdown".into());
-    servers.children = options("LobbyServer", &["dota_lobby_settings_local_host"]);
+    servers.children = options("LobbyServer", &LOBBY_SERVERS);
     // Such a lobby is always unlisted. Its place in the dialog has the map.
     let map = element(tree, "VisibilityDropdown")?;
     map.id = Some("MapDropdown".into());
@@ -288,7 +386,12 @@ pub(super) fn dialog(
     let bots = advanced.children.pop().ok_or(Error::NoRoot)?;
     advanced.children = vec![bots];
     remove(tree, &["PlayerDraftEnabled", "ServerLocationRequired"]);
-    remove_by_class(tree, &["InfoIcon", "CreateSpinner"]);
+    remove_by_class(tree, &["InfoIcon"]);
+    // The stock mark of what is missing also tells why a service refuses a lobby.
+    let mut problem = element(tree, "GameNameRequired")?.clone();
+    problem.id = Some("LobbyProblem".into());
+    problem.attributes.clear();
+    by_class(tree, "ButtonFooter")?.children.push(problem);
     for label in leaves(tree) {
         if label.attr("text") == Some("#DOTA_Lobby_Settings_Visibility") {
             set_text(label, "#DOTA_Custom_Lobby_Settings_Map");
@@ -304,6 +407,15 @@ pub(super) fn dialog(
     Ok((host, layout))
 }
 
+/// The host of a stock dialog that asks for one line, with what this dialog has in it.
+fn one_line_host(name: &str, dialog_name: &str, contents: Vec<Xml>) -> Xml {
+    let mut host = popup_host(name, "PopupLobbyPassword", dialog_name);
+    for dialog in &mut host.children {
+        dialog.children.clone_from(&contents);
+    }
+    host
+}
+
 fn popup_host(name: &str, dialog: &str, dialog_name: &str) -> Xml {
     Xml {
         kind: "PopupManager".into(),
@@ -313,13 +425,36 @@ fn popup_host(name: &str, dialog: &str, dialog_name: &str) -> Xml {
     }
 }
 
-/// The stock dialog that asks for the password of a lobby, which asks for the address of a server.
-pub(super) fn direct_connect(
+/// The stock dialog that asks for the password of a lobby, and another one like it that asks for the
+/// address of a server. Both have their contents in the same frame.
+pub(super) fn one_line_dialogs(
     stock: &mut Stock<'_>,
-) -> Result<(Xml, heatel::panorama::Layout), Error> {
-    let mut layout = stock.layout("PopupLobbyPassword")?;
-    layout.styles.push(include("gemdota/pages.vcss"));
-    let tree = root(&mut layout)?;
+) -> Result<([Xml; 2], heatel::panorama::Layout), Error> {
+    let mut frame = stock.layout("PopupLobbyPassword")?;
+    frame.styles.push(include("gemdota/pages.vcss"));
+    let mut asks_password = root(&mut frame)?.clone();
+    let mut asks_address = asks_password.clone();
+    root(&mut frame)?.children.clear();
+    // Why it was refused stands in the line of the last control, as there is no room under it.
+    let status = ["Hint", "Negative", "Grow"];
+    let status = text_panel("Label", Some("LobbyPasswordStatus"), &status, None);
+    let lines = &mut by_class(&mut asks_password, "TopBottomFlow")?.children;
+    let toggle = lines.pop().ok_or(Error::NoRoot)?;
+    lines.push(Xml {
+        kind: "Panel".into(),
+        classes: vec!["Row".into()],
+        children: vec![status, toggle],
+        ..Xml::default()
+    });
+    ask_for_address(&mut asks_address)?;
+    let hosts = [
+        one_line_host("LobbyPasswordHost", "LobbyPassword", asks_password.children),
+        one_line_host("DirectConnectHost", "DirectConnect", asks_address.children),
+    ];
+    Ok((hosts, frame))
+}
+
+fn ask_for_address(tree: &mut Xml) -> Result<(), Error> {
     remove(tree, &["HidePasswordToggle"]);
     set_text(by_class(tree, "DialogTitle")?, "#DotaOSS_Lobbies_Direct");
     let entry = element(tree, "PasswordTextEntry")?;
@@ -339,8 +474,7 @@ pub(super) fn direct_connect(
     // The footer has room for the two buttons of the game. The third is another way to say where to go.
     let ways = &mut by_class(tree, "TopBottomFlow")?.children;
     ways.extend([status, join_local]);
-    let host = popup_host("DirectConnectHost", "PopupLobbyPassword", "DirectConnect");
-    Ok((host, layout))
+    Ok(())
 }
 
 /// The panels of the lobbies that change with what goes on.
@@ -348,12 +482,15 @@ pub(super) struct LobbyPanels {
     browser: PanelId,
     entries: Vec<PanelId>,
     room: PanelId,
+    unseated: Vec<PanelId>,
     play_button: PanelId,
     play_text: PanelId,
     dialog_host: PanelId,
     dialog: PanelId,
     direct_host: PanelId,
     direct: PanelId,
+    prompt_host: PanelId,
+    prompt: PanelId,
 }
 
 impl LobbyPanels {
@@ -364,23 +501,42 @@ impl LobbyPanels {
     ) -> Result<Self, Error> {
         let browser = ui.named("LobbyBrowser")?;
         let entries = (0..browser_capacity).map(|n| ui.resolve(browser, &format!("LobbyRow{n}")));
+        let entries = entries.collect::<Result<_, _>>()?;
+        let room = ui.named("Lobby")?;
+        let unseated = (0..MAX_UNSEATED).map(|n| ui.resolve(room, &format!("Unseated{n}")));
         let panels = Self {
             browser,
-            entries: entries.collect::<Result<_, _>>()?,
-            room: ui.named("Lobby")?,
+            entries,
+            room,
+            unseated: unseated.collect::<Result<_, _>>()?,
             play_button: ui.named("LobbyPlayButton")?,
             play_text: ui.named("LobbyPlayText")?,
             dialog_host: ui.named("LobbySettingsHost")?,
             dialog: ui.named("LobbySettings")?,
             direct_host: ui.named("DirectConnectHost")?,
             direct: ui.named("DirectConnect")?,
+            prompt_host: ui.named("LobbyPasswordHost")?,
+            prompt: ui.named("LobbyPassword")?,
         };
-        let Self {
+        panels.bind_buttons(ui, controls)?;
+        ui.string(
+            browser,
+            "connect_button_text",
+            UiText::Token(ui.token("DOTA_Join_Lobby")?),
+        )?;
+        Ok(panels)
+    }
+
+    /// What the buttons do that always do the same.
+    fn bind_buttons(&self, ui: &mut Ui, controls: &mut Controls<MenuAction>) -> Result<(), Error> {
+        let &Self {
+            browser,
             room,
             dialog,
             direct,
+            prompt,
             ..
-        } = panels;
+        } = self;
         for (parent, name, action) in [
             (
                 browser,
@@ -408,37 +564,30 @@ impl LobbyPanels {
             (direct, "JoinServer", MenuAction::DirectJoin),
             (direct, "JoinLocalServer", MenuAction::JoinLocalServer),
             (direct, "CloseDirectConnect", MenuAction::CloseDirectConnect),
+            (browser, "ConnectButton", MenuAction::JoinLobby),
+            (browser, "CreateLobbyButton", MenuAction::CreateLobby),
+            (prompt, "OKButton", MenuAction::SubmitLobbyPassword),
+            (prompt, "HidePasswordToggle", MenuAction::HideJoinPassword),
+            (prompt, "CancelButton", MenuAction::CloseLobbyPassword),
         ] {
             let panel = ui.resolve(parent, name)?;
             controls.bind(ui, panel, action, 0)?;
         }
-        // Nothing is ever chosen in the list, as no service fills it yet.
-        let join = ui.resolve(browser, "ConnectButton")?;
-        ui.string(
-            browser,
-            "connect_button_text",
-            UiText::Token(ui.token("DOTA_Join_Lobby")?),
-        )?;
-        ui.set_enabled(join, false)?;
-        let create = ui.named("CreateLobbyButton")?;
-        controls.bind(ui, create, MenuAction::CreateLobby, 0)?;
-        controls.bind(ui, panels.play_button, MenuAction::StartLobby, 0)?;
-        Ok(panels)
+        Ok(())
     }
 
-    /// Whether the settings dialog is up, and what is chosen in its lists.
+    /// What is chosen in the lists of the settings dialog.
     pub(super) fn choice(&self, ui: &Ui) -> Result<LobbyChoice, Error> {
-        let chosen = |list: &str| -> Result<usize, Error> {
-            let list = ui.resolve(self.dialog, list)?;
-            let chosen = ui.dropdown_selected(list)?;
-            let mut options = ui.dropdown_options(list)?.iter();
-            let place = options.position(|&option| Some(option) == chosen);
-            Ok(place.unwrap_or(0))
-        };
         Ok(LobbyChoice {
-            mode: chosen("LobbyModeDropdown")?,
-            map: chosen("MapDropdown")?,
+            mode: chosen(ui, self.dialog, "LobbyModeDropdown")?,
+            map: chosen(ui, self.dialog, "MapDropdown")?,
+            server: chosen(ui, self.dialog, "LobbyServerDropdown")?,
         })
+    }
+
+    /// The mode of [`LOBBY_MODES`] whose lobbies alone are looked for. The first of the list is all.
+    pub(super) fn mode_filter(&self, ui: &Ui) -> Result<Option<usize>, Error> {
+        Ok(chosen(ui, self.browser, "GameModeDropdown")?.checked_sub(1))
     }
 
     pub(super) fn bind_room(
@@ -450,11 +599,15 @@ impl LobbyPanels {
     ) -> Result<(), Error> {
         ui.set_visible(self.browser, room.is_none())?;
         ui.set_visible(self.room, room.is_some())?;
-        let can_start = room.is_some_and(|room| room.hosted.is_some());
-        ui.set_visible(self.play_button, can_start)?;
-        ui.set_token(self.play_text, Some(ui.token("Dota_Lobby_Start_Game")?))?;
-        ui.toggle(self.play_button, "LobbyLeaderStart", can_start)?;
-        ui.set_enabled(self.play_button, can_start)?;
+        let button = room.and_then(|room| match &room.service {
+            Some(service) => Some(service.button),
+            None => room.hosted.map(|_| LobbyButton {
+                label: "Dota_Lobby_Start_Game",
+                seconds: None,
+                action: Some(MenuAction::StartLobby),
+            }),
+        });
+        self.bind_button(ui, controls, button, revision)?;
         let Some(room) = room else {
             return Ok(());
         };
@@ -472,59 +625,131 @@ impl LobbyPanels {
         }
         for (n, seat) in room.seats.iter().enumerate() {
             let row = ui.resolve(self.room, &format!("LobbySlot{n}"))?;
-            ui.toggle(row, "PlayerInSlot", seat.player.is_some())?;
-            ui.toggle(row, "LocalPlayerInSlot", seat.local)?;
-            let name = ui.resolve(row, "LobbyPlayerName")?;
-            ui.native_text(name, seat.player.clone().map(UiText::Player))?;
-            let avatar = ui.resolve(row, "LobbyPlayerAvatar")?;
-            ui.bind_image(avatar, seat.avatar.clone())?;
+            bind_seat(ui, controls, row, seat, revision)?;
             let button = ui.resolve(row, "LobbySlotBackground")?;
-            ui.set_enabled(button, seat.selectable)?;
-            // It fades away while somebody sits down.
-            let is_offered = seat.selectable || seat.player.is_some();
-            let join = ui.resolve(button, "LobbyPlayerJoin")?;
-            ui.set_visible(join, is_offered)?;
             controls.bind(ui, button, MenuAction::Seat(n as u8), revision)?;
         }
-        let settings = ui.resolve(self.room, "SettingsContainer")?;
-        ui.set_visible(settings, room.hosted.is_some())?;
-        ui.toggle(self.room, "LocalPlayerIsAdmin", room.hosted.is_some())?;
-        match &room.hosted {
-            Some(summary) => self.bind_summary(ui, summary),
+        let unseated = room.service.as_ref().map_or(&[][..], |room| &room.unseated);
+        for (n, &row) in self.unseated.iter().enumerate() {
+            ui.set_visible(row, n < unseated.len())?;
+            if let Some(seat) = unseated.get(n) {
+                bind_seat(ui, controls, row, seat, revision)?;
+            }
+        }
+        self.bind_settings(ui, room)
+    }
+
+    /// The button under the room: to start, to get ready, or to tell what there is to wait for.
+    fn bind_button(
+        &self,
+        ui: &mut Ui,
+        controls: &mut Controls<MenuAction>,
+        button: Option<LobbyButton>,
+        revision: u64,
+    ) -> Result<(), Error> {
+        ui.set_visible(self.play_button, button.is_some())?;
+        let Some(button) = button else {
+            return Ok(());
+        };
+        ui.set_token(self.play_text, Some(ui.token(button.label)?))?;
+        if let Some(seconds) = button.seconds {
+            let seconds = i32::try_from(seconds).unwrap_or(i32::MAX);
+            ui.number(self.play_text, "seconds", seconds)?;
+        }
+        ui.toggle(
+            self.play_button,
+            "LobbyLeaderStart",
+            button.action.is_some(),
+        )?;
+        ui.set_enabled(self.play_button, button.action.is_some())?;
+        match button.action {
+            Some(action) => controls.bind(ui, self.play_button, action, revision),
             None => Ok(()),
         }
     }
 
-    fn bind_summary(&self, ui: &mut Ui, summary: &LobbySummary) -> Result<(), Error> {
+    /// The settings of the lobby, for whoever knows them, and the ways to change it.
+    fn bind_settings(&self, ui: &mut Ui, room: &Lobby) -> Result<(), Error> {
+        let service = room.service.as_ref();
+        let settings = service.map(|service| service.settings).or(room.hosted);
+        let container = ui.resolve(self.room, "SettingsContainer")?;
+        ui.set_visible(container, settings.is_some())?;
+        let is_owner = service.map_or(room.hosted.is_some(), |service| service.is_owner);
+        ui.toggle(self.room, "LocalPlayerIsAdmin", is_owner)?;
+        // A service moves nobody to another seat at once with the others.
+        let swap = ui.resolve(self.room, "SwapTeamsButton")?;
+        ui.set_visible(swap, service.is_none())?;
+        let edit = ui.resolve(self.room, "SettingsEditButton")?;
+        ui.set_visible(edit, service.is_none_or(|service| service.can_edit))?;
+        let Some(settings) = settings else {
+            return Ok(());
+        };
+        self.bind_summary(ui, &settings, service)
+    }
+
+    fn bind_summary(
+        &self,
+        ui: &mut Ui,
+        summary: &LobbySummary,
+        service: Option<&ServiceRoom>,
+    ) -> Result<(), Error> {
         let yes = |has: bool| if has { "UI_Yes" } else { "UI_No" };
+        let is_public = service.is_some();
         let bots = if summary.has_bots { "Passive" } else { "None" };
         let bots = format!("DOTA_Lobby_Settings_Bot_Difficulty_{bots}");
+        // On a service they are players of their own who may take a seat.
+        let bots = if is_public {
+            yes(summary.has_bots)
+        } else {
+            &bots
+        };
+        let visibility = if is_public {
+            "DOTA_Lobby_Settings_Visibility_Public"
+        } else {
+            "DOTA_Lobby_Settings_Visibility_Unlisted"
+        };
         for (name, token) in [
             ("lobbysetting_gamemode", LOBBY_MODES[summary.mode]),
-            ("lobbysetting_bots_radiant", &bots),
-            ("lobbysetting_bots_dire", &bots),
+            ("lobbysetting_bots_radiant", bots),
+            ("lobbysetting_bots_dire", bots),
             ("lobbysetting_password", yes(summary.has_password)),
             ("lobbysetting_spectators", yes(false)),
-            ("lobbysetting_server", "dota_lobby_settings_local_host"),
+            ("lobbysetting_server", LOBBY_SERVERS[LOCAL_SERVER]),
             ("lobbysetting_cheats", yes(summary.has_cheats)),
-            (
-                "lobbysetting_visibility",
-                "DOTA_Lobby_Settings_Visibility_Unlisted",
-            ),
+            ("lobbysetting_visibility", visibility),
         ] {
             ui.string(self.room, name, UiText::Token(ui.token(token)?))?;
+        }
+        if let Some(service) = service {
+            let server = UiText::Player(service.server.clone());
+            ui.string(self.room, "lobbysetting_server", server)?;
         }
         let map = ui.resolve(self.room, "LobbySettingMap")?;
         ui.set_token(map, Some(ui.token(LOBBY_MAPS[summary.map])?))
     }
 
-    /// The lobbies that there are. No service lists any yet, so there is nothing to filter or to join.
+    /// The lobbies that there are.
     pub(super) fn bind_browser(
         &self,
         ui: &mut Ui,
+        controls: &mut Controls<MenuAction>,
         rows: &[LobbyRow],
+        browser: LobbyBrowser,
         search: &str,
     ) -> Result<(), Error> {
+        let region = if browser.has_hosts {
+            "DotaOSS_Lobbies_Host"
+        } else {
+            "DOTA_Custom_Lobby_List_Region_Header"
+        };
+        let title = ui.resolve(self.browser, "RegionTitle")?;
+        ui.set_token(title, Some(ui.token(region)?))?;
+        let notice = ui.resolve(self.browser, "LobbyListNotice")?;
+        ui.set_visible(notice, browser.notice.is_some())?;
+        let words = browser.notice.map(|notice| ui.token(notice)).transpose()?;
+        ui.set_token(notice, words)?;
+        let join = ui.resolve(self.browser, "ConnectButton")?;
+        ui.set_enabled(join, browser.can_join)?;
         for (n, &panel) in self.entries.iter().enumerate() {
             ui.set_visible(panel, n < rows.len())?;
             let Some(row) = rows.get(n) else {
@@ -537,15 +762,18 @@ impl LobbyPanels {
             ] {
                 ui.string(panel, field, UiText::Number(count.into()))?;
             }
-            for (field, token) in [
-                ("lobby_game", &row.mode),
-                ("lobby_map", &row.map),
-                ("lobby_region", &row.region),
-            ] {
+            for (field, token) in [("lobby_game", &row.mode), ("lobby_map", &row.map)] {
                 ui.string(panel, field, UiText::Token(token.clone()))?;
             }
+            ui.string(panel, "lobby_region", row.region.clone())?;
+            // The row is told by its number, as another one may stand there before the click.
+            controls.bind(ui, panel, MenuAction::SelectLobby(row.id), 0)?;
+            ui.set_selected(panel, browser.chosen == Some(row.id))?;
             ui.toggle(panel, "LobbyPassworded", row.locked)?;
             ui.toggle(panel, "ConnectionQualityUnavailable", true)?;
+            // A lobby of a host has no server yet that could be near or far.
+            let quality = ui.resolve(panel, "ConnectionQualityIcon")?;
+            ui.set_visible(quality, !browser.has_hosts)?;
         }
         let entry = ui.resolve(self.browser, "LobbySearchTextEntry")?;
         type_in(ui, entry, search)
@@ -570,9 +798,16 @@ impl LobbyPanels {
         let is_unnamed = form.name.trim().is_empty();
         let required = ui.resolve(dialog, "GameNameRequired")?;
         ui.toggle(required, "RequiredVisible", is_unnamed)?;
+        let problem = ui.resolve(dialog, "LobbyProblem")?;
+        ui.toggle(problem, "RequiredVisible", form.problem.is_some())?;
+        // The words stay while it fades.
+        if let Some(words) = form.problem {
+            ui.set_token(problem, Some(ui.token(words)?))?;
+        }
+        ui.toggle(dialog, "CreateMsgInFlight", form.is_sent)?;
         for button in ["CreateButton", "OKButton"] {
             let button = ui.resolve(dialog, button)?;
-            ui.set_enabled(button, !is_unnamed)?;
+            ui.set_enabled(button, !is_unnamed && !form.is_sent)?;
         }
         let is_hidden = matches!(form.password, LobbyPassword::Hidden(_));
         for (name, is_on) in [
@@ -587,6 +822,7 @@ impl LobbyPanels {
         for (list, choice) in [
             ("LobbyModeDropdown", form.choice.mode),
             ("MapDropdown", form.choice.map),
+            ("LobbyServerDropdown", form.choice.server),
         ] {
             let list = ui.resolve(dialog, list)?;
             let option = ui.dropdown_options(list)?.get(choice).copied();
@@ -594,17 +830,46 @@ impl LobbyPanels {
                 ui.set_dropdown_selected(list, option)?;
             }
         }
+        let is_online = form.choice.server == SERVICE_SERVER;
+        // A service plays on its own map.
         let list = ui.resolve(dialog, "MapDropdown")?;
-        for (n, option) in ui.dropdown_options(list)?.to_vec().into_iter().enumerate() {
-            ui.set_visible(option, maps.contains(&n))?;
-        }
+        ui.set_enabled(list, !is_online)?;
+        show_options(ui, list, |n| maps.contains(&n))?;
+        let list = ui.resolve(dialog, "LobbyServerDropdown")?;
+        show_options(ui, list, |n| form.servers[n])?;
+        let bots = ui.resolve(dialog, "FillWithBotsToggleButton")?;
+        let bots_token = if is_online {
+            "DotaOSS_Queue_AllowBots"
+        } else {
+            "DOTA_Lobby_Settings_Fill_Bots"
+        };
+        ui.set_token(bots, Some(ui.token(bots_token)?))?;
         let name = ui.resolve(dialog, "GameNameTextEntry")?;
+        ui.set_enabled(name, !(is_online && form.is_edit))?;
         type_in(ui, name, form.name)?;
         let password = ui.resolve(dialog, "PasswordTextEntry")?;
-        match form.password {
-            LobbyPassword::Hidden(length) => type_in(ui, password, &"\u{25cf}".repeat(length)),
-            LobbyPassword::Shown(letters) => type_in(ui, password, letters),
-        }
+        type_password(ui, password, form.password)
+    }
+
+    /// Bring the dialog up that asks for the password of a lobby, or take it away.
+    pub(super) fn bind_password(
+        &self,
+        ui: &mut Ui,
+        prompt: Option<&LobbyPasswordPrompt<'_>>,
+    ) -> Result<(), Error> {
+        show_popup(ui, self.prompt_host, self.prompt, prompt.is_some())?;
+        let Some(prompt) = prompt else {
+            return Ok(());
+        };
+        let join = ui.resolve(self.prompt, "OKButton")?;
+        ui.set_enabled(join, prompt.is_ready)?;
+        let hides = ui.resolve(self.prompt, "HidePasswordToggle")?;
+        ui.set_selected(hides, matches!(prompt.password, LobbyPassword::Hidden(_)))?;
+        let entry = ui.resolve(self.prompt, "PasswordTextEntry")?;
+        type_password(ui, entry, prompt.password)?;
+        let status = ui.resolve(self.prompt, "LobbyPasswordStatus")?;
+        let problem = prompt.problem.map(|problem| ui.token(problem));
+        ui.set_token(status, problem.transpose()?)
     }
 
     /// Bring the dialog up that asks for a server, or take it away.
@@ -637,6 +902,55 @@ impl LobbyPanels {
     }
 }
 
+/// Who has a seat, or only stands in the room, and what can be done with them.
+fn bind_seat(
+    ui: &mut Ui,
+    controls: &mut Controls<MenuAction>,
+    row: PanelId,
+    seat: &Seat,
+    revision: u64,
+) -> Result<(), Error> {
+    ui.toggle(row, "PlayerInSlot", seat.player.is_some())?;
+    ui.toggle(row, "LocalPlayerInSlot", seat.local)?;
+    let name = ui.resolve(row, "LobbyPlayerName")?;
+    ui.native_text(name, seat.player.clone().map(UiText::Player))?;
+    let avatar = ui.resolve(row, "LobbyPlayerAvatar")?;
+    ui.bind_image(avatar, seat.avatar.clone())?;
+    let button = ui.resolve(row, "LobbySlotBackground")?;
+    ui.set_enabled(button, seat.selectable)?;
+    // It fades away while somebody sits down.
+    let is_offered = seat.selectable || seat.player.is_some();
+    let join = ui.resolve(button, "LobbyPlayerJoin")?;
+    ui.set_visible(join, is_offered)?;
+    ui.toggle(row, "HasMark", seat.mark.is_some())?;
+    let mark = ui.resolve(row, "LobbyPlayerMark")?;
+    ui.set_visible(mark, seat.mark.is_some())?;
+    let words = seat.mark.map(|words| ui.token(words)).transpose()?;
+    ui.set_token(mark, words)?;
+    let cross = ui.resolve(row, "LobbyPlayerRemove")?;
+    ui.set_visible(cross, seat.remove.is_some())?;
+    match seat.remove {
+        Some(action) => controls.bind(ui, cross, action, revision),
+        None => Ok(()),
+    }
+}
+
+/// The place of what is chosen in a list.
+fn chosen(ui: &Ui, scope: PanelId, list: &str) -> Result<usize, Error> {
+    let list = ui.resolve(scope, list)?;
+    let chosen = ui.dropdown_selected(list)?;
+    let mut options = ui.dropdown_options(list)?.iter();
+    let place = options.position(|&option| Some(option) == chosen);
+    Ok(place.unwrap_or(0))
+}
+
+fn show_options(ui: &mut Ui, list: PanelId, is_there: impl Fn(usize) -> bool) -> Result<(), Error> {
+    for (n, option) in ui.dropdown_options(list)?.to_vec().into_iter().enumerate() {
+        ui.set_visible(option, is_there(n))?;
+    }
+    Ok(())
+}
+
 /// The stock host has two backdrops. These dialogs darken the page and leave it sharp.
 pub(super) fn show_popup(
     ui: &mut Ui,
@@ -651,6 +965,13 @@ pub(super) fn show_popup(
         ui.set_hittest(backdrop, is_shown)?;
     }
     ui.toggle(dialog, "Hidden", !is_up)
+}
+
+fn type_password(ui: &mut Ui, entry: PanelId, password: LobbyPassword<'_>) -> Result<(), Error> {
+    match password {
+        LobbyPassword::Hidden(length) => type_in(ui, entry, &"\u{25cf}".repeat(length)),
+        LobbyPassword::Shown(letters) => type_in(ui, entry, letters),
+    }
 }
 
 /// Show what is typed in a field. An empty one shows its hint.

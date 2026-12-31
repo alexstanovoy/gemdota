@@ -5,7 +5,10 @@
 //! Zero Valve side Play drawer.
 use super::{
     Controls, keep,
-    lobby::{self, DirectConnect, Lobby, LobbyChoice, LobbyForm, LobbyPanels, LobbyRow, type_in},
+    lobby::{
+        self, DirectConnect, Lobby, LobbyBrowser, LobbyChoice, LobbyForm, LobbyPanels,
+        LobbyPasswordPrompt, LobbyRow, type_in,
+    },
     markup::parse_layout_xml,
     pick::{
         self, Attribute, FILTER_BUTTONS, Hero, HeroFilter, HeroInspectStats, HeroRole,
@@ -208,8 +211,11 @@ pub struct DashboardState<'a> {
     pub status_is_error: bool,
     pub active_match: ActiveMatchDock,
     pub lobbies: &'a [LobbyRow],
+    pub lobby_browser: LobbyBrowser,
     /// What is typed to look for a lobby.
     pub lobby_search: &'a str,
+    /// The dialog that asks for the password of a lobby while it is up.
+    pub lobby_password: Option<LobbyPasswordPrompt<'a>>,
     /// The settings dialog while it is up, and the maps it can offer.
     pub lobby_form: Option<LobbyForm<'a>>,
     pub lobby_maps: &'a [usize],
@@ -255,12 +261,25 @@ pub enum MenuAction {
     ToggleDemoMenu,
     ChooseDemoMap(DemoMap),
     RefreshLobbies,
+    /// Choose the lobby of this number in the list.
+    SelectLobby(u64),
+    /// Join the one that is chosen.
+    JoinLobby,
+    SubmitLobbyPassword,
+    HideJoinPassword,
+    CloseLobbyPassword,
     CreateLobby,
     OpenDirectConnect,
     CloseDirectConnect,
     DirectJoin,
     JoinLocalServer,
     Seat(u8),
+    /// Get up from the own seat and stay in the lobby.
+    LeaveSeat,
+    /// Remove the player of this number from the lobby.
+    RemoveMember(u64),
+    /// Be ready for the match of the lobby, which starts it for the owner, or be it no longer.
+    LobbyReady(bool),
     SwapTeams,
     Leave,
     EditLobby,
@@ -795,11 +814,12 @@ fn build_shell(
     });
 
     let (dialog, lobby_settings) = lobby::dialog(stock, &mut layout.styles)?;
-    let (direct_dialog, direct_connect) = lobby::direct_connect(stock)?;
+    let (one_line_dialogs, one_line_frame) = lobby::one_line_dialogs(stock)?;
     let demo_menu = widget(DEMO_MENU, "DemoMapMenu".into());
     let player_card_host = player_card::host_xml();
     // Beside the menu, so that what blurs and darkens the menu leaves the dialogs alone.
-    let popups = [demo_menu, dialog, direct_dialog, player_card_host];
+    let popups = [demo_menu, dialog, player_card_host];
+    let popups = popups.into_iter().chain(one_line_dialogs);
     root(&mut layout)?.children.extend(popups);
     let foreground = element(root(&mut layout)?, "DashboardForeground")?;
     // Keep stock DashboardPages + TopBarSecondaryContainer + SocialControls (#FriendlistBottom)
@@ -935,7 +955,7 @@ fn build_shell(
 
     lobby::register(stock, &mut doc, browser_capacity)?;
     doc.register(lobby_settings)?;
-    doc.register(direct_connect)?;
+    doc.register(one_line_frame)?;
     doc.register(build_demo_menu(stock)?)?;
     doc.register(stock.layout("DOTASettingsEnum")?)?;
     profile::register(stock, &mut doc)?;
@@ -1368,6 +1388,11 @@ impl Dashboard {
         self.lobby.choice(&self.ui)
     }
 
+    /// The mode of [`super::LOBBY_MODES`] that is chosen over the list of the lobbies, if one is.
+    pub fn lobby_mode_filter(&self) -> Result<Option<usize>, Error> {
+        self.lobby.mode_filter(&self.ui)
+    }
+
     pub fn action(&self, target: Target) -> Option<MenuAction> {
         self.controls.resolve(&self.ui, target)
     }
@@ -1670,13 +1695,15 @@ impl Dashboard {
 
         // 3. Home page queue cards & status notice.
         let match_locked = state.active_match != ActiveMatchDock::Idle;
+        // Whoever is in a lobby plays in that one next.
+        let search_locked = match_locked || state.room.is_some();
         let find_tok = self.ui.token("DOTA_FindMatch")?;
         let cancel_tok = self.ui.token("DOTA_Cancel")?;
         for card in QueueCard::ALL {
             let idx = card.index();
             let is_searching_this = state.searching.is_some_and(|(q, _)| q == card);
             let is_searching_other = state.searching.is_some_and(|(q, _)| q != card);
-            let disabled = !is_searching_this && (match_locked || is_searching_other);
+            let disabled = !is_searching_this && (search_locked || is_searching_other);
             self.ui
                 .toggle(self.queue_cards[idx], "QueueSearching", is_searching_this)?;
             self.ui
@@ -1745,9 +1772,12 @@ impl Dashboard {
         let (ui, controls) = (&mut self.ui, &mut self.controls);
         self.lobby.bind_room(ui, controls, state.room, revision)?;
         if state.room.is_none() {
+            let (rows, search) = (state.lobbies, state.lobby_search);
             self.lobby
-                .bind_browser(ui, state.lobbies, state.lobby_search)?;
+                .bind_browser(ui, controls, rows, state.lobby_browser, search)?;
         }
+        self.lobby
+            .bind_password(ui, state.lobby_password.as_ref())?;
         self.lobby
             .bind_dialog(ui, state.lobby_form.as_ref(), state.lobby_maps)?;
         self.lobby

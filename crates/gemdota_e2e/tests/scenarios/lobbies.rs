@@ -14,7 +14,7 @@ use gemdota_present::{
 };
 use gemdota_testkit::{Expected, capture::decode_png, expect, hero_card};
 use gemdota_ui::{
-    Panel, PanelId, PlayerText,
+    Panel, PanelId, PlayerText, UiText,
     menu::{LOBBY_MAPS, LOBBY_MODES, LobbyRow},
 };
 
@@ -583,20 +583,20 @@ fn place(screen: &Screen, path: &[&str]) -> [i32; 4] {
     bounds.map(|edge| edge.raw().div_euclid(64))
 }
 
-/// No service lists lobbies yet. This is how those would look that one told of.
 #[test]
 fn listed_lobbies_stand_in_rows_under_the_headings_of_their_columns() {
     let _gpu = gpu_permit();
     let mut screen = lobbies(menu_pack_dir(native_harness()));
     let token = |name: &str| screen.ui().token(name).expect("a text of the game");
-    let row = |name: &str, players, locked| LobbyRow {
+    let row = |name: &str, players: u16, locked| LobbyRow {
+        id: players.into(),
         name: PlayerText::new(name).expect("a name"),
         players,
         capacity: 10,
         mode: token(LOBBY_MODES[0]),
         map: token(LOBBY_MAPS[0]),
         // The pack has no names of regions, as nothing tells of one.
-        region: token("DOTA_Custom_Lobby_List_Region_Header"),
+        region: UiText::Token(token("DOTA_Custom_Lobby_List_Region_Header")),
         locked,
     };
     let rows = vec![

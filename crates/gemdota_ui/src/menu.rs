@@ -18,8 +18,9 @@ pub use dashboard::{
 };
 use heatel::panorama::Panel as Xml;
 pub use lobby::{
-    DirectConnect, LOBBY_MAPS, LOBBY_MODES, Lobby, LobbyChoice, LobbyForm, LobbyPassword, LobbyRow,
-    LobbySummary, Seat,
+    DirectConnect, LOBBY_MAPS, LOBBY_MODES, LOCAL_SERVER, Lobby, LobbyBrowser, LobbyButton,
+    LobbyChoice, LobbyForm, LobbyPassword, LobbyPasswordPrompt, LobbyRow, LobbySummary,
+    MAX_LOBBY_ROWS, SERVICE_SERVER, Seat, ServiceRoom,
 };
 pub use pick::{
     Attribute, Availability, CaptainsDraftView, DraftStage, Hero, HeroFilter, HeroInspectStats,

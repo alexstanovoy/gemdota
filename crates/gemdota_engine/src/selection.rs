@@ -613,9 +613,7 @@ impl LobbyView<'_> {
     pub fn local_room(self, title: gemdota_ui::PlayerText) -> Result<menu::Lobby, Error> {
         let mut room = menu::Lobby {
             title,
-            host: None,
-            seats: Default::default(),
-            hosted: None,
+            ..menu::Lobby::default()
         };
         let (left, right) = room
             .seats

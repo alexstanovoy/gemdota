@@ -51,8 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let room = Lobby {
         host: Some(PlayerText::new("Host")?),
         title: PlayerText::new("Draft")?,
-        seats: Default::default(),
-        hosted: None,
+        ..Lobby::default()
     };
     let home_state = DashboardState {
         player_name: PlayerText::new("Host")?,

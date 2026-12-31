@@ -139,6 +139,7 @@ mod scenarios {
     mod scene;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod screen;
+    mod service_lobbies;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod settings;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
