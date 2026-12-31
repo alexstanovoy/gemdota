@@ -36,13 +36,16 @@ impl Subject {
             let known = dotaoss_core::EFFECTS.iter().filter(|def| !def.retired);
             known.map(|def| (def.key, def.id)).collect()
         };
+        let unit = || UnitTemplateId::of_key(name).map(Self::Unit);
+        let effect = || {
+            let effect = EFFECTS.get_or_init(effects).get(name);
+            effect.map(|effect| Self::Effect(*effect))
+        };
+        let act = || act(name).and_then(Self::of);
         match on {
-            Trigger::Effect | Trigger::EffectEnd => {
-                let effect = EFFECTS.get_or_init(effects).get(name)?;
-                Some(Self::Effect(*effect))
-            }
-            Trigger::Unit => UnitTemplateId::of_key(name).map(Self::Unit),
-            _ => Self::of(act(name)?),
+            Trigger::Unit | Trigger::Death | Trigger::Spawn | Trigger::Bonus => unit(),
+            Trigger::Proc => act().or_else(unit),
+            _ => effect().or_else(act),
         }
     }
 }
@@ -77,6 +80,15 @@ impl Entry {
     pub fn is_at(&self, level: Option<u8>) -> bool {
         let level = level.unwrap_or(1).max(1);
         self.cue.level.is_none_or(|own| own == level)
+    }
+
+    /// Whether the ability has now what the system is only there for.
+    pub fn is_given(&self, level: Option<u8>, growth: Growth) -> bool {
+        let Some(given) = &self.cue.given else {
+            return true;
+        };
+        let found = self.of.and_then(|of| value(of, &given.name, level, growth));
+        found.is_some_and(|value| value > 0.0) == given.is_had
     }
 
     /// Whether any of its points is on them.
@@ -168,11 +180,10 @@ impl Book {
     /// The systems of what `wanted` picks.
     pub fn trees(
         &self,
-        wanted: impl Fn(Option<Inflictor>, Trigger, &str) -> bool,
+        wanted: impl Fn(Option<Inflictor>, &str) -> bool,
     ) -> impl Iterator<Item = &ParticleTree> {
         let entries = self.entries.values().flatten();
-        let entries =
-            entries.filter(move |entry| wanted(entry.of, entry.cue.on, &entry.cue.subject));
+        let entries = entries.filter(move |entry| wanted(entry.of, &entry.cue.subject));
         entries.map(|entry| &entry.tree)
     }
 
@@ -182,7 +193,7 @@ impl Book {
         pack: &Pack,
         assets: &Assets,
         desc: &MatchDescriptor,
-        wanted: impl Fn(Option<Inflictor>, Trigger, &str) -> bool,
+        wanted: impl Fn(Option<Inflictor>, &str) -> bool,
         hydrated: &mut Hydrated,
     ) -> bool {
         let bindings = &desc.ability_particles;
@@ -196,7 +207,7 @@ impl Book {
         let mut waits = false;
         for (number, binding) in bindings.iter().enumerate() {
             let of = self.acts[number];
-            if self.read.contains(&number) || !wanted(of, binding.cue.on, &binding.cue.subject) {
+            if self.read.contains(&number) || !wanted(of, &binding.cue.subject) {
                 continue;
             }
             let (tree, pending) = self.tree(pack, assets, binding, hydrated);
@@ -344,6 +355,8 @@ mod tests {
                 repeat: None,
                 spread: None,
                 fan_out: None,
+                sector: None,
+                given: None,
             },
         }
     }

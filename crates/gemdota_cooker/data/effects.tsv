@@ -1,5 +1,5 @@
-# What starts the particle systems of abilities, items and modifiers in Dota 7.42a, build 7029, and what their control points are.
-# Read from the particle messages of 253 public recordings of 7.42a and from what the client of build 7029 starts by itself.
+# What starts the particle systems of abilities, items and modifiers in Dota 7.42a, and what their control points are.
+# Read from the particle messages of 500 public recordings of 7.42a and from what the client of it starts by itself.
 # Names only: the systems are cooked from the install, and a row whose system is not there is left out.
 #
 # fact, its subject, the ability or item whose doing it is, system, end, control points, instances seen (code: only in the client)
@@ -7,11 +7,17 @@
 #           effect_end are when they stop. unit: it stands there. ground: an ability covers it. ground_end: when that ground ends.
 #           summon: when a unit of that name appears. bought: when a unit first acquires that upgrade.
 #           flight is a missile that flies straight on, homing one that follows its target, and orb one of the attacks that
-#           carry the ability or item. blow: whoever has it lands a blow of its own. ready: it goes with the next such blow.
+#           carry the ability or item, or of whoever wears the modifier. blow: whoever has it lands a blow of its own, or whoever
+#           wears it does, the last of them with the one that ends it. ready: it goes with the next such blow.
 #           blast: what the ability has laid goes off.
+#           proc: it goes off by itself, be it an ability, an item or a unit. heal: it mends somebody. crit: a critical strike of
+#           whoever has learned it, unless an item struck it. struck: whoever wears or has learned it is damaged, by the target.
+#           kill: whoever wears or has learned it kills the target. stack: there is more of the modifier than before.
+#           carried: the item is at hand and not turned off. death, spawn: a unit of that name dies, or is there anew.
+#           bonus: somebody is paid for a unit of that name that fell, besides the bounty on it.
 #   end     out: over by itself. effect, zone, flight, unit: with what started it, be it a modifier, a channel or a windup.
 #           after:X seconds. there:$speed once it has flown to where it was aimed as fast as that.
-#           delay:X begins so many seconds after the fact. level:N only for an ability of that level.
+#           delay:X begins so many seconds after the fact. level:N only for an ability of that level, or for a stack of so many.
 #           every:X or every:X*N repeats every X seconds (up to N times total).
 #           along:ability:step [shard] fans copies along the active wall of that ability every step units (shard: only with Shard).
 #           foes_in:R fans a copy onto each visible enemy within R of the caster; nearest_foe:R onto the nearest such enemy.
@@ -21,6 +27,10 @@
 #           originals, copies: only if a hero does it, or a double of one. leaps: only on what it leapt to from another one.
 #           aimed: only on whom it was aimed at, and not on whom it went on to from there.
 #           radiant_ground, dire_ground: only on that side of the map. buildings, units: only on what is built, or on all else.
+#           heroes, not_heroes, lane_creeps, not_lane_creeps: only if it is done to one, or to anybody else.
+#           from:A..B only for what comes from so many degrees away from the way that who is struck faces.
+#           whole, broken: only for a channel that lasted as long as it may, or for one that did not.
+#           given:$name, lacking:$name: only while that value of the ability is above zero, as an upgrade makes it, or is not.
 #   points  caster, target, bearer or point (where it is aimed), then @attachment or @overhead, then +units above it.
 #           partner: whom the caster has bound to the bearer. One of the two has the system. previous: what it struck before
 #           the target, at first the caster. 2..17=struck: whom a blow struck besides the target, one a point.
@@ -40,6 +50,8 @@
 #           while there are more than N of it. $countdown the whole seconds it has left, $countdown_half the digit for the half
 #           beside them and $countdown_digits how many digits they are. $remaining how much of its time is left, from 1 to 0,
 #           and $remaining*100 the same of 100. What follows | is set once the missile has caught something.
+#           $gained how many of the modifier are new, and $gained+N so many more, as the sheets of numbers with signs have them.
+#           $paid how much gold it is, and $paid_signs how many signs that has with the one before it.
 cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/abyssal_underlord_firestorm_wave.vpcf	out every:$wave_interval*$wave_count	0=point 1=caster 2=caster@attach_hitloc 4=$radius,$radius,$radius	24
 cast	abyssal_underlord_firestorm	abyssal_underlord_firestorm	particles/units/heroes/heroes_underlord/underlord_firestorm_pre.vpcf	out	0=point 1=$radius,$burn_interval,$burn_interval	168
 cast	abyssal_underlord_pit_of_malice	abyssal_underlord_pit_of_malice	particles/units/heroes/heroes_underlord/underlord_pit_cast.vpcf	out	0=caster@attach_attack1	151

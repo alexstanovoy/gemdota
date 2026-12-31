@@ -44,6 +44,26 @@ tags! {
         GroundEnd = 15,
         // A player bought or received an item.
         Bought = 16,
+        // An item that a unit has goes off by itself.
+        Proc = 17,
+        // An ability or an item gives a unit health or mana.
+        Heal = 18,
+        // A unit of some kind dies.
+        Death = 19,
+        // A unit of some kind comes into the world, for the first time or once more.
+        Spawn = 20,
+        // A unit that has an ability or a modifier kills another one.
+        Kill = 21,
+        // A unit has more of a modifier than before.
+        Stack = 22,
+        // A unit that has a modifier is damaged.
+        Struck = 23,
+        // A unit has an item at hand that works.
+        Carried = 24,
+        // A unit that has an ability lands a critical strike that is of no item.
+        Crit = 25,
+        // Somebody is paid for a unit that fell, beside the bounty on it.
+        Bonus = 26,
     }
 }
 
@@ -95,6 +115,15 @@ tags! {
         // Only what is built, or only what is not.
         Buildings = 11,
         Units = 12,
+        // Only heroes, or only what is none.
+        Heroes = 13,
+        NotHeroes = 14,
+        // Only the creeps of a lane, or only what is none.
+        LaneCreeps = 15,
+        NotLaneCreeps = 16,
+        // Only a channel that nothing cut short, or only one that something did.
+        Whole = 17,
+        Broken = 18,
     }
 }
 
@@ -138,6 +167,13 @@ pub enum Amount {
     HalfSize,
     /// One value times another, as how long so many pulses take.
     Product(Product),
+    /// How many more of the modifier the bearer has than before, and so many on top of them, as the
+    /// sheets of numbers have those with a sign.
+    Gained(u8),
+    /// How much gold somebody is paid.
+    Paid,
+    /// How many signs that is, with the one before its digits.
+    PaidSigns,
 }
 wire_enum!(Amount {
     0 => Number(value),
@@ -159,6 +195,9 @@ wire_enum!(Amount {
     16 => Remaining(whole),
     17 => HalfSize,
     18 => Product(product),
+    19 => Gained(on_top),
+    20 => Paid,
+    21 => PaidSigns,
 });
 
 impl Amount {
@@ -418,6 +457,36 @@ pub struct FanOut {
 }
 wire!(FanOut { radius, nearest });
 
+/// What an ability has to have, or to lack, for a system of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Given {
+    /// The value of the ability that is above zero where it has it.
+    pub name: String,
+    /// Or only where it has not.
+    pub is_had: bool,
+}
+wire!(Given { name, is_had });
+
+/// Where a blow comes from: so many degrees away from the way that the bearer faces, to either side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sector {
+    pub from: f32,
+    pub to: f32,
+}
+wire!(Sector { from, to });
+
+impl Sector {
+    /// Whether something so many degrees away is in it.
+    #[must_use]
+    pub fn holds(self, degrees: f32) -> bool {
+        degrees >= self.from && (degrees < self.to || self.to >= 180.0)
+    }
+
+    fn is_valid(self) -> bool {
+        self.from >= 0.0 && self.from < self.to && self.to <= 180.0
+    }
+}
+
 /// How a particle system comes to be in a match.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cue {
@@ -441,6 +510,10 @@ pub struct Cue {
     pub spread: Option<Spread>,
     /// Optional target fan-out across visible enemies within a radius at cast time.
     pub fan_out: Option<FanOut>,
+    /// Only for blows that come from there.
+    pub sector: Option<Sector>,
+    /// Only where the ability has something, as an upgrade gives it.
+    pub given: Option<Given>,
 }
 wire!(Cue {
     on,
@@ -454,7 +527,9 @@ wire!(Cue {
     caught,
     repeat,
     spread,
-    fan_out
+    fan_out,
+    sector,
+    given
 });
 
 impl Cue {
@@ -467,6 +542,16 @@ impl Cue {
             && (spread.of.is_empty() || !spread.step.is_finite() || spread.step <= 0.0)
         {
             return Err(Error::Invalid("spread of an effect cue"));
+        }
+        if self.sector.is_some_and(|sector| !sector.is_valid()) {
+            return Err(Error::Invalid("sector of an effect cue"));
+        }
+        if self
+            .given
+            .as_ref()
+            .is_some_and(|given| given.name.is_empty())
+        {
+            return Err(Error::Invalid("condition of an effect cue"));
         }
         let points_finite = points().all(CuePoint::is_finite);
         let repeat = self
@@ -574,45 +659,7 @@ pub fn parse_cue_row(fields: &[&str]) -> Option<CueRow> {
     };
     let mut words = until.split(' ');
     let until = parse_until(words.next()?)?;
-    let (mut level, mut delay, mut bearers) = (None, None, Bearers::All);
-    let mut is_cut = false;
-    let mut repeat = None;
-    let mut spread: Option<Spread> = None;
-    let mut spread_shard = false;
-    let mut fan_out: Option<FanOut> = None;
-    for word in words {
-        match word.split_once(':').unwrap_or((word, "")) {
-            ("level", number) => level = Some(number.parse().ok()?),
-            ("delay", seconds) => delay = Some(parse_amount(seconds)?),
-            ("every", spec) => {
-                let (every, count) = match spec.split_once('*') {
-                    Some((every, count)) => (parse_amount(every)?, Some(parse_amount(count)?)),
-                    None => (parse_amount(spec)?, None),
-                };
-                repeat = Some(Repeat { every, count });
-            }
-            ("along", spec) => spread = Some(parse_spread(spec)?),
-            ("foes_in", radius) => {
-                fan_out = Some(FanOut {
-                    radius: parse_amount(radius)?,
-                    nearest: false,
-                });
-            }
-            ("nearest_foe", radius) => {
-                fan_out = Some(FanOut {
-                    radius: parse_amount(radius)?,
-                    nearest: true,
-                });
-            }
-            ("shard", "") => spread_shard = true,
-            ("cut", "") => is_cut = true,
-            _ => bearers = parse_bearers(word)?,
-        }
-    }
-    if spread_shard {
-        let sp = spread.as_mut()?;
-        sp.shard = true;
-    }
+    let end = parse_end(words)?;
     let (said, caught) = said.split_once(" | ").unwrap_or((said, "-"));
     Some(CueRow {
         ability: if ability == "-" { "" } else { ability }.to_owned(),
@@ -620,18 +667,92 @@ pub fn parse_cue_row(fields: &[&str]) -> Option<CueRow> {
         cue: Cue {
             on: parse_trigger(on)?,
             subject: subject.to_owned(),
-            level,
-            bearers,
-            delay,
+            level: end.level,
+            bearers: end.bearers,
+            delay: end.delay,
             until,
-            is_cut,
+            is_cut: end.is_cut,
             points: parse_points(said)?,
             caught: parse_points(caught)?,
-            repeat,
-            spread,
-            fan_out,
+            repeat: end.repeat,
+            spread: end.spread,
+            fan_out: end.fan_out,
+            sector: end.sector,
+            given: end.given,
         },
     })
+}
+
+/// What the words after the first one of the end tell.
+struct End {
+    level: Option<u8>,
+    bearers: Bearers,
+    delay: Option<Amount>,
+    is_cut: bool,
+    repeat: Option<Repeat>,
+    spread: Option<Spread>,
+    fan_out: Option<FanOut>,
+    sector: Option<Sector>,
+    given: Option<Given>,
+}
+
+fn parse_end<'a>(words: impl Iterator<Item = &'a str>) -> Option<End> {
+    let mut end = End {
+        level: None,
+        bearers: Bearers::All,
+        delay: None,
+        is_cut: false,
+        repeat: None,
+        spread: None,
+        fan_out: None,
+        sector: None,
+        given: None,
+    };
+    let mut spread_shard = false;
+    for word in words {
+        match word.split_once(':').unwrap_or((word, "")) {
+            ("level", number) => end.level = Some(number.parse().ok()?),
+            ("delay", seconds) => end.delay = Some(parse_amount(seconds)?),
+            ("every", spec) => end.repeat = Some(parse_repeat(spec)?),
+            ("along", spec) => end.spread = Some(parse_spread(spec)?),
+            (foes @ ("foes_in" | "nearest_foe"), radius) => {
+                end.fan_out = Some(FanOut {
+                    radius: parse_amount(radius)?,
+                    nearest: foes == "nearest_foe",
+                });
+            }
+            ("from", degrees) => end.sector = Some(parse_sector(degrees)?),
+            (given @ ("given" | "lacking"), value) => {
+                let name = value.strip_prefix('$').filter(|name| !name.is_empty())?;
+                end.given = Some(Given {
+                    name: name.to_owned(),
+                    is_had: given == "given",
+                });
+            }
+            ("shard", "") => spread_shard = true,
+            ("cut", "") => end.is_cut = true,
+            _ => end.bearers = parse_bearers(word)?,
+        }
+    }
+    if spread_shard {
+        end.spread.as_mut()?.shard = true;
+    }
+    Some(end)
+}
+
+fn parse_repeat(spec: &str) -> Option<Repeat> {
+    let (every, count) = match spec.split_once('*') {
+        Some((every, count)) => (every, Some(parse_amount(count)?)),
+        None => (spec, None),
+    };
+    let every = parse_amount(every)?;
+    Some(Repeat { every, count })
+}
+
+fn parse_sector(degrees: &str) -> Option<Sector> {
+    let (from, to) = degrees.split_once("..")?;
+    let (from, to) = (from.parse().ok()?, to.parse().ok()?);
+    Some(Sector { from, to }).filter(|sector| sector.is_valid())
 }
 
 fn parse_spread(spec: &str) -> Option<Spread> {
@@ -659,6 +780,12 @@ fn parse_bearers(word: &str) -> Option<Bearers> {
         "aimed" => Bearers::Aimed,
         "buildings" => Bearers::Buildings,
         "units" => Bearers::Units,
+        "heroes" => Bearers::Heroes,
+        "not_heroes" => Bearers::NotHeroes,
+        "lane_creeps" => Bearers::LaneCreeps,
+        "not_lane_creeps" => Bearers::NotLaneCreeps,
+        "whole" => Bearers::Whole,
+        "broken" => Bearers::Broken,
         "radiant_ground" => Bearers::OnRadiantGround,
         "dire_ground" => Bearers::OnDireGround,
         _ => return None,
@@ -684,6 +811,16 @@ fn parse_trigger(name: &str) -> Option<Trigger> {
         "blast" => Trigger::Blast,
         "ready" => Trigger::Ready,
         "bought" => Trigger::Bought,
+        "proc" => Trigger::Proc,
+        "heal" => Trigger::Heal,
+        "death" => Trigger::Death,
+        "spawn" => Trigger::Spawn,
+        "kill" => Trigger::Kill,
+        "stack" => Trigger::Stack,
+        "struck" => Trigger::Struck,
+        "carried" => Trigger::Carried,
+        "crit" => Trigger::Crit,
+        "bonus" => Trigger::Bonus,
         _ => return None,
     })
 }
@@ -706,6 +843,9 @@ fn parse_until(name: &str) -> Option<Until> {
 const LARGEST: f32 = 100_000.0;
 
 fn parse_amount(text: &str) -> Option<Amount> {
+    if let Some(on_top) = text.strip_prefix("$gained+") {
+        return Some(Amount::Gained(on_top.parse().ok()?));
+    }
     if text.contains('+') {
         let parts: Option<Vec<Term>> = text
             .split('+')
@@ -738,6 +878,9 @@ fn parse_live(name: &str) -> Option<Amount> {
         "remaining" => Amount::Remaining(whole),
         _ if whole != 1.0 => return None,
         "stacks" => Amount::Stacks,
+        "gained" => Amount::Gained(0),
+        "paid" => Amount::Paid,
+        "paid_signs" => Amount::PaidSigns,
         "stacks_tens" => Amount::StackTens,
         "stacks_ones" => Amount::StackOnes,
         "countdown" => Amount::Countdown,

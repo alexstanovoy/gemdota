@@ -15,7 +15,8 @@ use dotaoss_core::{Behavior, TargetTeam};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, ActionPhase, Aim, Cheat, CheatDamage, CheatHp, CheatNeutralTier,
     CreepTier, DamageKind, DemoUnit, EffectId, EntityId, Fixed, HeroId, Inflictor, ItemId,
-    ItemSlot, LaneCreepKind, NeutralId, SlotId, Target, Team, UnitTemplateId, Vec2, WorldView,
+    ItemSlot, LaneCreepKind, MapId, NeutralId, SlotId, Target, Team, UnitTemplateId, Vec2,
+    WorldView,
 };
 use gemdota_assets::{CueRow, Trigger, parse_cue_row};
 use gemdota_engine::api::{
@@ -23,6 +24,9 @@ use gemdota_engine::api::{
 };
 use gemdota_feed::{LocalConfig, Match};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "rare_facts.rs"]
+mod rare_facts;
 
 const EFFECTS_TSV: &str = include_str!("../../../../gemdota_cooker/data/effects.tsv");
 const BASELINE_TSV: &str = include_str!("../../../data/unreachable_cues_baseline.tsv");
@@ -459,6 +463,16 @@ impl Driver {
             Trigger::Channel | Trigger::ChannelEnd => "harness_unobserved_channel",
             Trigger::Ready => "harness_unobserved_ready",
             Trigger::Unit => "harness_unobserved_unit",
+            Trigger::Proc => "harness_unobserved_proc",
+            Trigger::Heal => "harness_unobserved_heal",
+            Trigger::Death => "harness_unobserved_death",
+            Trigger::Spawn => "harness_unobserved_spawn",
+            Trigger::Kill => "harness_unobserved_kill",
+            Trigger::Stack => "harness_unobserved_stack",
+            Trigger::Struck => "harness_unobserved_blow_taken",
+            Trigger::Carried => "harness_unobserved_item",
+            Trigger::Crit => "harness_unobserved_crit",
+            Trigger::Bonus => "harness_unobserved_bonus",
         }
     }
 }
@@ -509,10 +523,26 @@ impl<'a> Arena<'a> {
         shard: bool,
         driver: &'a mut Driver,
     ) -> Self {
+        let mut arena = Self::open_on(dotaoss_core::DEMO_ID, hero, driver);
+        arena.set_upgrades(scepter, shard);
+        arena.step(6);
+        arena
+    }
+
+    /// On a map, with neither of the upgrades.
+    fn open_on(map: MapId, hero: HeroId, driver: &'a mut Driver) -> Self {
         driver.stage.leave_match();
         driver.prev_effects.clear();
         let now = Manual::instant(1_000_000_000);
-        let cfg = LocalConfig::hero_demo(dotaoss_core::DEMO_ID, hero, "probe");
+        let cfg = if map == dotaoss_core::DEMO_ID {
+            LocalConfig::hero_demo(map, hero, "probe")
+        } else {
+            // With all that a match has, as the demo has no neutral objectives.
+            LocalConfig {
+                has_cheats: true,
+                ..LocalConfig::practice(hero, "probe")
+            }
+        };
         let game = Match::local(cfg, now).expect("open hero demo local match");
         let axe = hero_by_suffix("_axe");
         let sven = hero_by_suffix("_sven");
@@ -538,68 +568,80 @@ impl<'a> Arena<'a> {
         // Step past initial join frame BEFORE toggling Scepter/Shard so `sync_upgrades` sees
         // `!joins` and fires `Trigger::Bought`.
         arena.step(6);
-        let origin = arena
+        arena.take_places();
+        arena.gather();
+        arena
+    }
+
+    /// Lays the stage out from where the hero is.
+    fn take_places(&mut self) {
+        let origin = self
             .view()
-            .and_then(|v| Some(v.unit(arena.own_hero()?)?.pos))
+            .and_then(|v| Some(v.unit(self.own_hero()?)?.pos))
             .expect("initial hero position");
         let ox = origin.x.to_f32() as i32;
         let oy = origin.y.to_f32() as i32;
         let sx = ox + 500;
         let sy = oy;
-        arena.stage_pos = Vec2::from_ints(sx, sy);
+        self.stage_pos = Vec2::from_ints(sx, sy);
         // Far position (>1200u from enemy1) for enemy-proximity-breaking items (Smoke of Deceit).
-        arena.far_pos = Vec2::from_ints(ox - 1050, sy);
+        self.far_pos = Vec2::from_ints(ox - 1050, sy);
         // Align enemy1 -> enemy2 -> tree along +X so fast projectiles fly >= 2 ticks while
         // cleaves, Windranger Shackleshot, Mars Spear impales, and Timber Chain all connect.
-        arena.enemy1_pos = Vec2::from_ints(sx + 320, sy);
-        arena.enemy2_pos = Vec2::from_ints(sx + 410, sy);
-        arena.ally_pos = Vec2::from_ints(sx + 170, sy - 130);
-        arena.neutral_pos = Vec2::from_ints(sx + 170, sy + 170);
-        arena.tree_pos = Vec2::from_ints(sx + 490, sy);
+        self.enemy1_pos = Vec2::from_ints(sx + 320, sy);
+        self.enemy2_pos = Vec2::from_ints(sx + 410, sy);
+        self.ally_pos = Vec2::from_ints(sx + 170, sy - 130);
+        self.neutral_pos = Vec2::from_ints(sx + 170, sy + 170);
+        self.tree_pos = Vec2::from_ints(sx + 490, sy);
+    }
 
+    /// Has everybody there whom abilities and items may need.
+    fn gather(&mut self) {
+        let Self {
+            axe,
+            sven,
+            neutral_id,
+            stage_pos,
+            ..
+        } = *self;
         for cheat in [
             Cheat::AllVision { on: true },
             Cheat::Wtf { on: true },
             Cheat::Levels { count: 30 },
             Cheat::MaxAbilities,
-            Cheat::Teleport {
-                at: arena.stage_pos,
+            Cheat::Teleport { at: stage_pos },
+            Cheat::CreateHero {
+                hero: axe,
+                enemy: true,
+                at: self.enemy1_pos,
             },
             Cheat::CreateHero {
                 hero: axe,
                 enemy: true,
-                at: arena.enemy1_pos,
-            },
-            Cheat::CreateHero {
-                hero: axe,
-                enemy: true,
-                at: arena.enemy2_pos,
+                at: self.enemy2_pos,
             },
             Cheat::CreateHero {
                 hero: sven,
                 enemy: false,
-                at: arena.ally_pos,
+                at: self.ally_pos,
             },
             Cheat::CreateCreeps {
                 enemy: true,
-                at: arena.enemy2_pos,
+                at: self.enemy2_pos,
             },
             Cheat::SpawnUnit {
                 unit: DemoUnit::Neutral { id: neutral_id },
                 team: Team::Neutral,
-                at: arena.neutral_pos,
+                at: self.neutral_pos,
             },
-            Cheat::PlantTree { at: arena.tree_pos },
+            Cheat::PlantTree { at: self.tree_pos },
             Cheat::PlantTree {
-                at: Vec2::from_ints(sx + 110, sy + 110),
+                at: stage_pos + Vec2::from_ints(110, 110),
             },
             Cheat::LevelBots { count: 29 },
         ] {
-            arena.cheat_step(cheat);
+            self.cheat_step(cheat);
         }
-        arena.set_upgrades(scepter, shard);
-        arena.step(6);
-        arena
     }
 
     fn set_upgrades(&mut self, scepter: bool, shard: bool) {
@@ -1835,6 +1877,24 @@ fn exercise_items_on_hero(
     }
 }
 
+/// What one item does may keep another from doing anything: those get an arena of their own.
+fn exercise_items_that_did_nothing(
+    rows: &[TableRow],
+    item_of: impl Fn(&TableRow) -> Option<ItemId>,
+    orb_items: &BTreeSet<ItemId>,
+    driver: &mut Driver,
+) {
+    let left = rows
+        .iter()
+        .filter(|row| !driver.fired_entries.contains(&row.number))
+        .filter_map(item_of)
+        .filter(|id| !orb_items.contains(id));
+    let left: BTreeSet<ItemId> = left.collect();
+    let left: Vec<ItemId> = left.into_iter().collect();
+    let hero = hero_by_suffix("_vengefulspirit");
+    exercise_items_on_hero(hero, &left, 1, driver, true, true);
+}
+
 fn exercise_neutrals_and_world(driver: &mut Driver) {
     let axe = hero_by_suffix("_axe");
     // 1. World cheats: Glyph, Scan, DemoTowers, DemoCreeps, DemoDummy, Courier SpeedBurst/Shield.
@@ -2152,17 +2212,15 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
             _ => None,
         })
         .collect();
+    let item_of = |row: &TableRow| match row.bound_subject {
+        Some(Subject::Item(id)) => Some(id),
+        _ => (row.parsed.ability.starts_with("item_"))
+            .then(|| dotaoss_core::item_by_key(&row.parsed.ability))
+            .flatten(),
+    };
     let all_items: Vec<ItemId> = rows
         .iter()
-        .filter_map(|r| match r.bound_subject {
-            Some(Subject::Item(id)) => Some(id),
-            _ => r
-                .parsed
-                .ability
-                .starts_with("item_")
-                .then(|| dotaoss_core::item_by_key(&r.parsed.ability))
-                .flatten(),
-        })
+        .filter_map(item_of)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -2186,9 +2244,11 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
     .filter_map(dotaoss_core::item_by_key)
     .collect();
     exercise_items_on_hero(melee_hero, &melee_attack_items, 4, &mut driver, true, false);
+    exercise_items_that_did_nothing(&rows, item_of, &orb_items, &mut driver);
 
     // 3. Drive world features, courier abilities, and dominated neutral creeps.
     exercise_neutrals_and_world(&mut driver);
+    rare_facts::exercise_rare_facts(&mut driver);
 
     // Dust of Appearance MUST actually spawn a placed `LiveEffect` in `EffectStage`!
     assert!(

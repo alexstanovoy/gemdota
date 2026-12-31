@@ -40,9 +40,9 @@ pub use body::{BodyChange, BodyLimit, GestureBinding, GestureCause, GestureMomen
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
 pub use cue::{
-    Ahead, Amount, Bearers, Cue, CuePoint, CueRow, FanOut, Flown, MAX_CONTROL_POINTS, Numbers,
-    Orbit, Place, Product, Quotient, Repeat, Scaled, Source, Spot, Spread, Term, Trigger, Until,
-    Who, parse_cue_row,
+    Ahead, Amount, Bearers, Cue, CuePoint, CueRow, FanOut, Flown, Given, MAX_CONTROL_POINTS,
+    Numbers, Orbit, Place, Product, Quotient, Repeat, Scaled, Sector, Source, Spot, Spread, Term,
+    Trigger, Until, Who, parse_cue_row,
 };
 pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{

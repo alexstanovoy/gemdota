@@ -3,7 +3,7 @@
 use super::{
     ControlPoint, ControlPoints, CpIndex, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
     LiveEffect, ParticleTree, Run, SystemDefinition,
-    acts::{level_of, set_numbers},
+    acts::{level_of, over_head_of, set_numbers},
     arms,
     book::{Entry, Subject},
     facing_quat,
@@ -14,7 +14,7 @@ use super::{
 use crate::cast::{AttachmentPose, root_of};
 use dotaoss_proto::{Angle, EntityId, Inflictor, ProjectileView, UnitView, Vec2 as FixedVec2};
 use gemdota_assets::{
-    Trigger, UnitCombatMeta,
+    Bearers, Trigger, UnitCombatMeta,
     constants::{ATTACK_ATTACHMENT, HIT_ATTACHMENT, SECOND_ATTACK_ATTACHMENT},
 };
 use gemdota_engine::api::{GameTime, Growth, UnitSample, WorldFrame, is_attack_ability};
@@ -123,6 +123,9 @@ impl EffectStage {
     ) {
         let missile = seen.missile;
         let Some((by, on)) = chosen else {
+            if self.start_worn_missile(seen, since) {
+                return;
+            }
             let template = projectile_template_key(missile, seen.figures.around.frame);
             let tree = template.and_then(|key| self.unit_projectiles.get(key));
             if let Some(tree) = tree.cloned() {
@@ -131,13 +134,35 @@ impl EffectStage {
             return;
         };
         let level = level_of(seen.figures.unit(missile.source), Some(by));
-        for entry in self.missile_entries(by, on, level) {
+        for entry in self.missile_entries(Subject::of(by), on, level, seen) {
             let drawn = Drawn {
                 entry: &entry,
                 level,
             };
             self.launch(seen, since, None, entry.tree.clone(), Some(drawn));
         }
+    }
+
+    /// Starts what the attacks of a unit fly as while it wears some modifier. False if they are as
+    /// they always are.
+    fn start_worn_missile(&mut self, seen: &Missile<'_>, since: Option<i64>) -> bool {
+        let Some(unit) = seen.figures.unit(seen.missile.source) else {
+            return false;
+        };
+        let worn = unit.effects.iter().find_map(|worn| {
+            let level = level_of(seen.figures.unit(worn.caster), worn.inflictor);
+            let subject = Subject::Effect(worn.id);
+            let entries = self.missile_entries(Some(subject), Trigger::Orb, level, seen);
+            (!entries.is_empty()).then_some((entries, level))
+        });
+        let Some((entries, level)) = worn else {
+            return false;
+        };
+        for entry in &entries {
+            let drawn = Drawn { entry, level };
+            self.launch(seen, since, None, entry.tree.clone(), Some(drawn));
+        }
+        true
     }
 
     fn launch(
@@ -197,9 +222,28 @@ impl EffectStage {
     }
 
     /// What draws a missile of an ability or an item.
-    fn missile_entries(&self, by: Inflictor, on: Trigger, level: Option<u8>) -> Vec<Arc<Entry>> {
-        let entries = Subject::of(by).map_or(&[][..], |subject| self.book.of(on, subject));
+    fn missile_entries(
+        &self,
+        by: Option<Subject>,
+        on: Trigger,
+        level: Option<u8>,
+        seen: &Missile<'_>,
+    ) -> Vec<Arc<Entry>> {
+        let target = seen.figures.unit(seen.missile.target);
+        let is_foe = target.is_none_or(|target| target.team != seen.missile.team);
+        let suits = |bearers: Bearers| match bearers {
+            Bearers::Foes => is_foe,
+            Bearers::Friends => !is_foe,
+            _ => true,
+        };
+        let entries = by.map_or(&[][..], |subject| self.book.of(on, subject));
+        let source = seen.missile.source;
+        let growth = source.map_or_else(Growth::default, |unit| {
+            seen.figures.around.frame.growth(unit)
+        });
         let entries = entries.iter().filter(|entry| entry.is_at(level));
+        let entries = entries.filter(|entry| entry.is_given(level, growth));
+        let entries = entries.filter(|entry| suits(entry.cue.bearers));
         entries.cloned().collect()
     }
 }
@@ -242,11 +286,13 @@ pub(super) struct Homing {
     covers_target: bool,
 }
 
-/// Where a unit was on the last frame that had it: its feet, and where it is hit.
+/// Where a unit was on the last frame that had it: its feet, where it is hit, and where what shows
+/// over its head is.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Stance {
     pub ground: FxVec3,
     pub hit: FxVec3,
+    pub over_head: FxVec3,
 }
 
 /// The units of a frame as they are drawn, for what leaves and meets their bodies.
@@ -311,6 +357,7 @@ impl Figures<'_> {
         Stance {
             ground: root_of(unit, self.around.terrain).position,
             hit: self.above(unit, |meta| meta.hitloc_z).position,
+            over_head: over_head_of(unit, *self).position,
         }
     }
 
@@ -685,6 +732,8 @@ mod tests {
             repeat: None,
             spread: None,
             fan_out: None,
+            sector: None,
+            given: None,
         };
         let entry = Arc::new(Entry {
             cue,

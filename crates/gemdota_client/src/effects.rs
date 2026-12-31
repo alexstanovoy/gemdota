@@ -8,11 +8,11 @@ use crate::{
     world_overlay,
 };
 use dotaoss_proto::{
-    AbilityId, Angle, EntityId, Fixed, Inflictor, ItemId, ProjectileModel, ProjectileView, SlotId,
-    Team, UnitKind, UnitView, Vec2,
+    AbilityId, Angle, EffectId, EntityId, Fixed, Inflictor, ItemId, ProjectileModel,
+    ProjectileView, SlotId, Team, UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 use gemdota_assets::{
-    AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, Trigger, UnitCombatMeta,
+    AssetState, Assets, Link, MatchDescriptor, Pack, PingLook, Texture, UnitCombatMeta,
     constants::{
         SELECTION_RING_ACTIVE_CP1, SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_HERO_FLAG,
         SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HOVER_ALLY_CP1,
@@ -54,6 +54,9 @@ mod flags;
 #[path = "effects/tests/flags.rs"]
 mod flags_stand;
 mod flight;
+#[cfg(test)]
+#[path = "effects/tests/lives.rs"]
+mod lives;
 mod missile;
 mod news;
 #[cfg(test)]
@@ -79,7 +82,7 @@ pub(crate) use cast_range::lay_reach;
 pub(crate) use clicks::ClickFlash;
 use clicks::ClickScene;
 use flags::Flag;
-use missile::{Figures, Homing, Path, Stance};
+use missile::{Figures, Homing, Path};
 pub use news::HeardPing;
 pub(crate) use news::{Fallen, Hitters};
 pub use view::MapView;
@@ -478,7 +481,15 @@ pub struct EffectStage {
     read: Option<Reading>,
     /// The units of the last frame, by which one that comes into view differs from a new one, and
     /// where each stood. A unit that is struck dead is gone by the time its bolt is drawn.
-    known_units: BTreeMap<EntityId, Stance>,
+    known_units: BTreeMap<EntityId, acts::Known>,
+    /// How many of a modifier each unit had on the last frame, where getting more of it shows.
+    stacks: BTreeMap<(EntityId, EffectId), u32>,
+    /// When each channel of the last frame began.
+    channels: BTreeMap<acts::Cause, i64>,
+    /// When each unit last came through a gate.
+    passed_gates: BTreeMap<EntityId, i64>,
+    /// The hero who fell last, and when, for those who gain something by that.
+    fallen: Option<acts::Fallen>,
     /// Per-seat permanent upgrade state `(has_scepter, has_shard)` seen so far, to trigger
     /// `Trigger::Bought` acquisition cues on upgrade transitions without re-firing on join/seek.
     known_upgrades: BTreeMap<SlotId, (bool, bool)>,
@@ -527,14 +538,16 @@ pub struct EffectHydrationScope<'a> {
 impl EffectHydrationScope<'_> {
     /// Whether it has what is of an ability, item, or unit template. What is of none belongs to
     /// every match.
-    fn has(&self, of: Option<Inflictor>, on: Trigger, subject: &str) -> bool {
+    fn has(&self, of: Option<Inflictor>, subject: &str) -> bool {
         match of {
             Some(Inflictor::Ability(ability)) => {
                 self.abilities.is_none_or(|some| some.contains(&ability))
             }
             Some(Inflictor::Item(item)) => self.items.is_none_or(|some| some.contains(&item)),
             Some(Inflictor::MapRule(_)) => true,
-            None if on == Trigger::Unit => self.units.is_none_or(|some| some.contains(subject)),
+            None if UnitTemplateId::of_key(subject).is_some() => {
+                self.units.is_none_or(|some| some.contains(subject))
+            }
             None => true,
         }
     }
@@ -583,6 +596,10 @@ impl EffectStage {
         self.pending_spreads.clear();
         self.pending_fan_outs.clear();
         self.known_units.clear();
+        self.stacks.clear();
+        self.fallen = None;
+        self.channels.clear();
+        self.passed_gates.clear();
         self.known_upgrades.clear();
         self.worn_units.clear();
         self.aims.clear();
@@ -698,7 +715,7 @@ impl EffectStage {
         scope: EffectHydrationScope<'_>,
         hydrated: &mut Hydrated,
     ) -> bool {
-        let wanted = |of, on, subject: &str| scope.has(of, on, subject);
+        let wanted = |of, subject: &str| scope.has(of, subject);
         let saw_pending = self.book.read(pack, assets, desc, wanted, hydrated);
         let proj_pending = hydrate::compile_unit_projectiles_scoped(
             pack,
@@ -781,9 +798,7 @@ impl EffectStage {
         &'a self,
         scope: EffectHydrationScope<'a>,
     ) -> impl Iterator<Item = &'a ParticleTree> {
-        let acts = self
-            .book
-            .trees(move |of, on, subject| scope.has(of, on, subject));
+        let acts = self.book.trees(move |of, subject| scope.has(of, subject));
         let projectiles = self
             .unit_projectiles
             .iter()

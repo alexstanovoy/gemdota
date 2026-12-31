@@ -4,6 +4,7 @@
 //! What happens at an instant comes with the facts of a tick. What lasts is read off the frame
 //! that is shown, so that it is there however the viewer came to that frame, and gone with it.
 
+mod lives;
 mod repeats;
 mod spreads;
 mod upgrades;
@@ -26,7 +27,7 @@ use crate::{
 };
 use dotaoss_proto::{
     AbilityId, CooldownView, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor,
-    Ticks, UnitKind, UnitView, Vec2, WorldView,
+    ItemId, Ticks, UnitKind, UnitTemplateId, UnitView, Vec2, WorldView,
 };
 use gemdota_assets::{
     Ahead, Amount, Bearers, Cue, CuePoint, Flown, Numbers, Orbit, Place, Product, Quotient, Scaled,
@@ -45,6 +46,8 @@ use std::{
 pub(super) const MOST_MISSED_MICROS: i64 = 2_000_000;
 /// How long a missile may take to show after the act that lets it go.
 const LAUNCH_MICROS: i64 = 150_000;
+/// How long after somebody fell a unit may show what it got of that.
+const MOST_LATE_MICROS: i64 = 100_000;
 /// How long something goes on that nothing tells the end of.
 const LONGEST_MICROS: i64 = 20_000_000;
 /// How far the ground an ability covers may lie from where it was aimed.
@@ -93,12 +96,17 @@ pub(super) enum Cause {
     },
     Channelling {
         caster: EntityId,
-        ability: AbilityId,
+        by: Inflictor,
     },
     /// The next blow of a unit has an ability to go with it.
     Ready {
         caster: EntityId,
         ability: AbilityId,
+    },
+    /// A unit has an item at hand.
+    Carried {
+        bearer: EntityId,
+        item: ItemId,
     },
 }
 
@@ -131,19 +139,50 @@ impl Cause {
                         && act.inflictor == Some(Inflictor::Ability(ability))
                 })
             }
-            Self::Channelling { caster, ability } => {
+            Self::Channelling { caster, by } => {
                 let act = alive(caster).and_then(|unit| unit.action);
                 act.is_some_and(|act| {
-                    act.phase == dotaoss_proto::ActionPhase::Channel
-                        && act.inflictor == Some(Inflictor::Ability(ability))
+                    act.phase == dotaoss_proto::ActionPhase::Channel && act.inflictor == Some(by)
                 })
             }
             Self::Ready { caster, ability } => alive(caster).is_some_and(|unit| {
                 let mut held = unit.abilities.iter();
                 held.any(|held| held.id == ability && arms::is_ready(held))
             }),
+            Self::Carried { bearer, item } => {
+                alive(bearer).is_some_and(|unit| arms::has_at_hand(unit, item))
+            }
         }
     }
+}
+
+/// What the systems of a fact tell units apart by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kind {
+    Hero,
+    LaneCreep,
+    Other,
+}
+
+/// A unit as it was on the last frame that had it. One that dies is gone by the time it is told.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Known {
+    stance: Option<Stance>,
+    template: Option<UnitTemplateId>,
+    /// The level of the ability that what it leaves behind goes by.
+    level: Option<u8>,
+    kind: Kind,
+    /// It was on the half of the map that is Dire's.
+    on_dire_ground: bool,
+}
+
+/// Who fell last. By the time that somebody gains by it, no frame may have them.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Fallen {
+    unit: EntityId,
+    stood: Option<Stance>,
+    /// When that was, in microseconds.
+    at: i64,
 }
 
 /// Who and what a fact is about.
@@ -166,16 +205,25 @@ pub(super) struct Parties {
     pub is_copy: bool,
     /// The caster lacks no health.
     pub is_unhurt: bool,
-    /// How many of the modifier the bearer has.
+    /// How many of the modifier the bearer has, and how many more that is than before.
     pub stacks: u32,
+    pub gained: u32,
+    /// How much gold the caster is paid.
+    pub paid: u32,
     /// How large the model of the bearer is, from corner to corner.
     pub size: Option<f32>,
     /// Whom the caster of a modifier aimed the ability at that it comes from.
     pub aimed: Option<EntityId>,
     /// The bearer is something built.
     pub is_building: bool,
+    /// What the bearer of a modifier is, or whom an act is done to.
+    pub kind: Option<Kind>,
     /// The bearer is on the other side than the caster.
     pub foes: bool,
+    /// Nothing cut the channel short.
+    pub is_whole: bool,
+    /// How many degrees away from the way the bearer faces a blow comes from.
+    pub aside: Option<f32>,
     /// It is the bearer the caster aimed at, and nobody it reached from there.
     pub is_aimed_at: bool,
     /// The bearer is on the half of the map that is Dire's.
@@ -213,12 +261,16 @@ pub(super) struct Parties {
 }
 
 impl Parties {
-    /// Whether the bearer is one of those who have a system.
-    fn suit(&self, bearers: Bearers) -> bool {
+    /// Whether the bearer is one of those who have a system, or whom it is aimed at where it is an act.
+    fn suit(&self, on: Trigger, bearers: Bearers) -> bool {
+        let whom = match on {
+            Trigger::Cast => self.target.or(self.caster),
+            _ => self.bearer,
+        };
         match bearers {
             Bearers::All => true,
-            Bearers::Caster => self.bearer == self.caster,
-            Bearers::Others => self.bearer != self.caster,
+            Bearers::Caster => whom == self.caster,
+            Bearers::Others => whom != self.caster,
             Bearers::Foes => self.foes,
             Bearers::Friends => !self.foes,
             Bearers::Originals => !self.is_copy,
@@ -229,6 +281,12 @@ impl Parties {
             Bearers::OnDireGround => self.on_dire_ground,
             Bearers::Buildings => self.is_building,
             Bearers::Units => !self.is_building,
+            Bearers::Heroes => self.kind == Some(Kind::Hero),
+            Bearers::NotHeroes => self.kind != Some(Kind::Hero),
+            Bearers::LaneCreeps => self.kind == Some(Kind::LaneCreep),
+            Bearers::NotLaneCreeps => self.kind != Some(Kind::LaneCreep),
+            Bearers::Whole => self.is_whole,
+            Bearers::Broken => !self.is_whole,
         }
     }
 }
@@ -310,14 +368,15 @@ impl EffectStage {
                 continue;
             };
             let struck = parties.target.and_then(|unit| self.known_units.get(&unit));
-            parties.target_stood = struck.copied();
+            parties.target_stood = struck.and_then(|known| known.stance);
+            parties.kind = parties.kind.or(struck.map(|known| known.kind));
             if on == Trigger::Hit {
                 hits += 1;
                 if hits > MOST_HITS {
                     continue;
                 }
                 self.arms.leap(&mut parties, inflictor, at.micros());
-            } else if let Some(caster) = parties.caster {
+            } else if let (Trigger::Cast, Some(caster)) = (on, parties.caster) {
                 let Parties {
                     target, point, way, ..
                 } = parties;
@@ -327,16 +386,13 @@ impl EffectStage {
             let Some(subject) = Subject::of(inflictor) else {
                 continue;
             };
-            let (left, landed) = parties
-                .caster
-                .map_or((None, None), |caster| jump_of(ctx, caster));
-            let left = left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
-            let landed = landed.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
-            let (target_left, _) = parties
-                .target
-                .map_or((None, None), |target| jump_of(ctx, target));
-            let target_left =
-                target_left.map(|at| world_pos(WorldPoint::at(at, terrain.height_at(at))));
+            let jumped = |unit: Option<EntityId>| {
+                let (left, landed) = unit.map_or((None, None), |unit| jump_of(ctx, unit));
+                let place = |at| world_pos(WorldPoint::at(at, terrain.height_at(at)));
+                (left.map(place), landed.map(place))
+            };
+            let (left, landed) = jumped(parties.caster);
+            let (target_left, _) = jumped(parties.target);
             let parties = Parties {
                 left,
                 landed,
@@ -345,9 +401,30 @@ impl EffectStage {
             };
             self.start_cues(on, subject, parties, None, [at.micros(); 2]);
         }
+        self.observe_lives(terrain, ctx, view, at.micros());
+        self.observe_arms(terrain, ctx, view, at.micros());
+    }
+
+    /// Starts what the blows of a tick set off, and what goes off on it.
+    fn observe_arms(
+        &mut self,
+        terrain: &TerrainGrid,
+        ctx: &TickContext<'_>,
+        view: &WorldView,
+        micros: i64,
+    ) {
+        let crits = self.arms.crits(ctx, view, &self.book);
+        for (subject, parties) in crits.into_iter().take(MOST_HITS) {
+            let stood = parties.target.and_then(|unit| self.known_units.get(&unit));
+            let parties = Parties {
+                target_stood: stood.and_then(|known| known.stance),
+                ..parties
+            };
+            self.start_cues(Trigger::Crit, subject, parties, None, [micros; 2]);
+        }
         let blows = self.arms.blows(ctx, view, &self.book);
         for (subject, parties) in blows.into_iter().take(MOST_HITS) {
-            self.start_cues(Trigger::Blow, subject, parties, None, [at.micros(); 2]);
+            self.start_cues(Trigger::Blow, subject, parties, None, [micros; 2]);
         }
         for (subject, at_ground, parties) in self.arms.blasts(ctx, view) {
             let point = world_pos(WorldPoint::at(at_ground, terrain.height_at(at_ground)));
@@ -355,9 +432,9 @@ impl EffectStage {
                 point: Some(point),
                 ..parties
             };
-            self.start_cues(Trigger::Blast, subject, parties, None, [at.micros(); 2]);
+            self.start_cues(Trigger::Blast, subject, parties, None, [micros; 2]);
         }
-        self.arms.ready(view, &self.book, at.micros());
+        self.arms.ready(view, &self.book, micros);
     }
 
     /// What an effect goes on with may end on a tick no frame is drawn of. It fades from then on, and
@@ -398,8 +475,21 @@ impl EffectStage {
         cause: Option<Cause>,
         times: [i64; 2],
     ) {
-        let is_due = entry.is_at(parties.level)
-            && parties.suit(entry.cue.bearers)
+        let is_of_level = match entry.cue.on {
+            Trigger::Stack => entry.is_at(Some(u8::try_from(parties.stacks).unwrap_or(u8::MAX))),
+            // A body tells of what its unit has not learned as well.
+            Trigger::Death | Trigger::Spawn => {
+                (entry.cue.level).is_none_or(|own| parties.level == Some(own))
+            }
+            _ => entry.is_at(parties.level),
+        };
+        let sector = entry.cue.sector;
+        let is_there =
+            sector.is_none_or(|sector| parties.aside.is_some_and(|aside| sector.holds(aside)));
+        let is_due = is_of_level
+            && is_there
+            && entry.is_given(parties.level, parties.growth)
+            && parties.suit(entry.cue.on, entry.cue.bearers)
             && self.is_doing_of(&entry, cause, parties.of);
         if is_due && !self.waits_for_partner(&entry, &parties) {
             self.start_cue(entry, parties, cause, times);
@@ -567,11 +657,10 @@ impl EffectStage {
         self.read = Some(reading);
         let arrived = self.book.take_arrived();
         let present = self.lasting(figures, look, &arrived);
-        let units = figures.around.frame.units();
-        let units = units.map(|unit| (unit.observation().id, figures.stance(&unit)));
-        self.known_units = units.collect();
-        let known: Causes = present.keys().copied().collect();
         let joins = self.causes.is_none();
+        self.count_stacks(&present, joins, micros);
+        self.known_units = self.know_units(figures);
+        let known: Causes = present.keys().copied().collect();
         self.sync_upgrades(figures, micros, joins);
         let before = self.causes.replace(known).unwrap_or_default();
         for (&cause, &(parties, since)) in &present {
@@ -609,6 +698,58 @@ impl EffectStage {
             self.end_cause(cause, figures, micros);
             self.leave_behind(cause, figures, micros);
         }
+        let channels = present
+            .iter()
+            .filter(|(cause, _)| matches!(cause, Cause::Channelling { .. }));
+        self.channels = channels
+            .map(|(cause, (_, since))| (*cause, *since))
+            .collect();
+    }
+
+    /// What there is to know of the units of a frame once they are gone.
+    fn know_units(&self, figures: Figures<'_>) -> BTreeMap<EntityId, Known> {
+        let units = figures.around.frame.units();
+        let units = units.map(|unit| {
+            let known = Known {
+                stance: Some(figures.stance(&unit)),
+                level: self.level_told_of(unit.observation()),
+                template: unit.observation().template,
+                kind: Kind::of(unit.observation()),
+                on_dire_ground: is_dire_ground(figures, unit.observation().pos),
+            };
+            (unit.observation().id, known)
+        });
+        units.collect()
+    }
+
+    /// Starts what shows each time a unit has more of a modifier than on the frame before. Nobody
+    /// knows how many one had that was out of sight then.
+    fn count_stacks(&mut self, present: &Lasting, joins: bool, micros: i64) {
+        let counted = present.iter().filter_map(|(cause, &(parties, _))| {
+            let &Cause::Worn { bearer, effect, .. } = cause else {
+                return None;
+            };
+            let entries = self.book.of(Trigger::Stack, Subject::Effect(effect));
+            (!entries.is_empty()).then_some(((bearer, effect), parties))
+        });
+        let counted: BTreeMap<_, _> = counted.collect();
+        let stacks = counted.iter().map(|(&whose, had)| (whose, had.stacks));
+        let before = std::mem::replace(&mut self.stacks, stacks.collect());
+        for ((bearer, effect), parties) in counted {
+            let had = before.get(&(bearer, effect)).copied().unwrap_or(0);
+            if parties.stacks > had && !joins && self.known_units.contains_key(&bearer) {
+                let subject = Subject::Effect(effect);
+                let fallen = self.fallen;
+                let fallen = fallen.filter(|fallen| micros - fallen.at <= MOST_LATE_MICROS);
+                let parties = Parties {
+                    gained: parties.stacks - had,
+                    target: fallen.map(|fallen| fallen.unit).or(parties.target),
+                    target_stood: fallen.and_then(|fallen| fallen.stood),
+                    ..parties
+                };
+                self.start_cues(Trigger::Stack, subject, parties, None, [micros; 2]);
+            }
+        }
     }
 
     /// Everything on the frame that some system goes on with.
@@ -641,12 +782,14 @@ impl EffectStage {
             }
             let worn = unit.effects.iter().filter(|worn| {
                 let subject = Subject::Effect(worn.id);
-                has(Trigger::Effect, subject) || has(Trigger::EffectEnd, subject)
+                let told = [Trigger::Effect, Trigger::EffectEnd, Trigger::Stack];
+                told.into_iter().any(|on| has(on, subject))
             });
             lasting.extend(worn.map(|worn| seen.worn(unit, worn)));
             lasting.extend(seen.casting(unit));
             lasting.extend(seen.channelling(unit));
             lasting.extend(seen.ready(unit));
+            lasting.extend(seen.carried(unit));
         }
         // Skip non-positional sentinel zones that carry no ground coordinate.
         let ground = frame
@@ -732,7 +875,10 @@ impl EffectStage {
             self.start_cue_that_suits(entry, parties, Some(cause), times);
             return;
         }
-        if !entry.is_at(parties.level) || !parties.suit(entry.cue.bearers) {
+        if !entry.is_at(parties.level)
+            || !entry.is_given(parties.level, parties.growth)
+            || !parties.suit(entry.cue.on, entry.cue.bearers)
+        {
             return;
         }
         let samples = wall_sample_points(start, end, parties.radius.unwrap_or(0.0), |xy| {
@@ -855,9 +1001,21 @@ impl EffectStage {
                 };
                 (Trigger::EffectEnd, Subject::Effect(effect), parties)
             }
-            Cause::Channelling { ability, .. } if unit.hp > 0 => {
-                let parties = acting(figures, unit, ability, &self.aims);
-                (Trigger::ChannelEnd, Subject::Ability(ability), parties)
+            Cause::Channelling { by, .. } if unit.hp > 0 => {
+                let parties = acting(figures, unit, by, &self.aims);
+                let passed_gate = self.passed_gates.get(&unit.id);
+                let is_whole = self.channels.get(&cause).is_some_and(|began| {
+                    passed_gate.is_some_and(|passed| passed >= began)
+                        || is_whole(by, &parties, micros - began)
+                });
+                let parties = Parties {
+                    is_whole,
+                    ..parties
+                };
+                let Some(subject) = Subject::of(by) else {
+                    return;
+                };
+                (Trigger::ChannelEnd, subject, parties)
             }
             _ => return,
         };
@@ -934,6 +1092,7 @@ impl Seen<'_> {
             partner,
             is_copy: caster.is_some_and(is_copy),
             is_building: is_building(unit),
+            kind: Some(Kind::of(unit)),
             foes: are_foes(unit, caster),
             is_aimed_at: whom == Some(unit.id),
             aimed: whom,
@@ -976,7 +1135,7 @@ impl Seen<'_> {
         let Some(Inflictor::Ability(ability)) = act.inflictor else {
             return None;
         };
-        let parties = acting(self.figures, unit, ability, self.aims);
+        let parties = acting(self.figures, unit, Inflictor::Ability(ability), self.aims);
         let elapsed_beats = act.phase_zero.until(dotaoss_proto::Tick::new(
             self.figures.around.frame.header().tick,
         ));
@@ -994,12 +1153,10 @@ impl Seen<'_> {
         let act = unit
             .action
             .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)?;
-        let Some(Inflictor::Ability(ability)) = act.inflictor else {
-            return None;
-        };
+        let by = act.inflictor?;
         let caster = unit.id;
-        let parties = acting(self.figures, unit, ability, self.aims);
-        let cause = Cause::Channelling { caster, ability };
+        let parties = acting(self.figures, unit, by, self.aims);
+        let cause = Cause::Channelling { caster, by };
         let elapsed_ticks = act.phase_zero.until(dotaoss_proto::Tick::new(
             self.figures.around.frame.header().tick,
         )) / dotaoss_proto::Beat::PER_TICK;
@@ -1017,9 +1174,34 @@ impl Seen<'_> {
         });
         shown.map(move |(held, subject)| {
             let ability = held.id;
-            let parties = acting(self.figures, unit, ability, self.aims);
+            let of = Inflictor::Ability(ability);
+            let parties = acting(self.figures, unit, of, self.aims);
             let since = self.some_time_ago(Trigger::Ready, subject);
             (Cause::Ready { caster, ability }, (parties, since))
+        })
+    }
+
+    fn carried(&self, unit: &UnitView) -> impl Iterator<Item = (Cause, (Parties, i64))> {
+        let bearer = unit.id;
+        let held = arms::at_hand(unit).map(|held| held.id);
+        let shown = held.filter(|item| {
+            !self
+                .book
+                .of(Trigger::Carried, Subject::Item(*item))
+                .is_empty()
+        });
+        shown.map(move |item| {
+            let parties = Parties {
+                caster: Some(bearer),
+                bearer: Some(bearer),
+                is_copy: is_copy(unit),
+                kind: Some(Kind::of(unit)),
+                of: Some(Inflictor::Item(item)),
+                growth: self.figures.around.frame.growth(bearer),
+                ..Parties::default()
+            };
+            let since = self.some_time_ago(Trigger::Carried, Subject::Item(item));
+            (Cause::Carried { bearer, item }, (parties, since))
         })
     }
 
@@ -1059,9 +1241,22 @@ impl Seen<'_> {
     }
 }
 
-/// A unit that casts or channels an ability, or has just done so.
-fn acting(figures: Figures<'_>, unit: &UnitView, ability: AbilityId, aims: &Aims) -> Parties {
-    let of = Inflictor::Ability(ability);
+/// Whether a channel lasted for as long as one of its kind may, in microseconds.
+fn is_whole(by: Inflictor, parties: &Parties, lasted: i64) -> bool {
+    /// A frame may be drawn of just before its end.
+    const SPARE_MICROS: i64 = 50_000;
+    let times = ["AbilityChannelTime", "max_duration"];
+    let mut times = times.into_iter().filter_map(|name| {
+        let time = book::value(by, name, parties.level, parties.growth);
+        time.filter(|time| *time > 0.0)
+    });
+    times
+        .next()
+        .is_some_and(|time| lasted + SPARE_MICROS >= in_micros(time))
+}
+
+/// A unit that casts or channels something, or has just done so.
+fn acting(figures: Figures<'_>, unit: &UnitView, of: Inflictor, aims: &Aims) -> Parties {
     let aim = aims.get(&(unit.id, of)).copied().unwrap_or_default();
     Parties {
         caster: Some(unit.id),
@@ -1346,12 +1541,19 @@ impl Tie {
     /// Where a system is that the game was not seen to place: with whom the fact is about.
     fn default_place(&self) -> Source {
         let who = match self.entry.cue.on {
-            Trigger::Hit | Trigger::Blow => Who::Target,
+            Trigger::Hit | Trigger::Blow | Trigger::Crit => Who::Target,
             Trigger::Effect
             | Trigger::EffectEnd
             | Trigger::Unit
             | Trigger::Channel
-            | Trigger::Bought => Who::Bearer,
+            | Trigger::Bought
+            | Trigger::Heal
+            | Trigger::Death
+            | Trigger::Spawn
+            | Trigger::Stack
+            | Trigger::Struck
+            | Trigger::Carried
+            | Trigger::Bonus => Who::Bearer,
             Trigger::Ground | Trigger::GroundEnd => Who::Point,
             _ if self.parties.point.is_some() => Who::Point,
             Trigger::Cast if is_point_only_act(self.entry.of) => Who::Point,
@@ -1635,15 +1837,17 @@ impl Tie {
         };
         let stood = match place.who {
             Who::Target => self.parties.target_stood,
+            Who::Bearer if self.parties.bearer == self.parties.target => self.parties.target_stood,
             Who::Previous => self.parties.previous_stood,
             _ => None,
         };
-        let Some(Stance { ground, hit }) = stood else {
+        let Some(stood) = stood else {
             return false;
         };
         let stood = match place.spot {
-            Spot::Origin => ground,
-            Spot::Attachment(_) | Spot::Overhead => hit,
+            Spot::Origin => stood.ground,
+            Spot::Attachment(_) => stood.hit,
+            Spot::Overhead => stood.over_head,
         };
         let lift = FxVec3::Z * place.lift;
         points.set_transform(index, stood + lift, Quat::IDENTITY);
@@ -1864,7 +2068,8 @@ impl Cause {
             | Self::Standing(unit)
             | Self::Casting { caster: unit, .. }
             | Self::Channelling { caster: unit, .. }
-            | Self::Ready { caster: unit, .. } => Some(unit),
+            | Self::Ready { caster: unit, .. }
+            | Self::Carried { bearer: unit, .. } => Some(unit),
             Self::Ground { .. } => None,
         }
     }
@@ -1879,10 +2084,9 @@ impl Cause {
             }
             Self::Ground { ability, .. } => (Trigger::Cast, Some(Subject::Ability(ability))),
             Self::Casting { ability, .. } => (Trigger::Windup, Some(Subject::Ability(ability))),
-            Self::Channelling { ability, .. } => {
-                (Trigger::Channel, Some(Subject::Ability(ability)))
-            }
+            Self::Channelling { by, .. } => (Trigger::Channel, Subject::of(by)),
             Self::Ready { ability, .. } => (Trigger::Ready, Some(Subject::Ability(ability))),
+            Self::Carried { item, .. } => (Trigger::Carried, Some(Subject::Item(item))),
         }
     }
 }
@@ -1899,6 +2103,8 @@ fn act_of(
     let on = match event {
         EventKind::AbilityCast { .. } | EventKind::ItemUsed { .. } => Trigger::Cast,
         EventKind::Damaged { .. } => Trigger::Hit,
+        EventKind::Proc { .. } => Trigger::Proc,
+        EventKind::Healed { .. } => Trigger::Heal,
         EventKind::Landed {
             missile: Some(id), ..
         } if view.tethers.iter().any(|tether| tether.id == *id)
@@ -1923,7 +2129,12 @@ fn act_of(
     let parties = Parties {
         caster: sub.by,
         target: sub.on,
-        bearer: if is_cast { sub.by } else { sub.on },
+        bearer: if is_cast || on == Trigger::Proc {
+            sub.by
+        } else {
+            sub.on
+        },
+        kind: target_unit.map(Kind::of),
         foes: matches!(event, EventKind::ItemUsed { .. })
             && target_unit.is_some_and(|t| are_foes(t, caster_unit)),
         is_copy: matches!(event, EventKind::AbilityCast { .. }) && caster_unit.is_some_and(is_copy),
@@ -2132,6 +2343,9 @@ pub(super) fn amount_of(amount: &Amount, of: Option<Inflictor>, parties: &Partie
         | Amount::CountdownHalf
         | Amount::CountdownDigits
         | Amount::Remaining(_) => told_of_modifier(amount, parties),
+        Amount::Gained(on_top) => Some(parties.gained as f32 + f32::from(*on_top)),
+        Amount::Paid => Some(parties.paid as f32),
+        Amount::PaidSigns => Some((parties.paid.checked_ilog10().unwrap_or(0) + 2) as f32),
         Amount::Size => parties.size,
         Amount::HalfSize => Some(parties.size? / 2.0),
         // An act has no modifier to ask, and is told for how long it will last.
@@ -2188,24 +2402,26 @@ fn zone_seconds(of: Option<Inflictor>, parties: &Parties) -> Option<f32> {
     said.filter(|seconds| *seconds > 0.0)
 }
 
+pub(super) fn over_head_of(unit: &UnitSample<'_>, figures: Figures<'_>) -> AttachmentPose {
+    let root = root_of(unit, figures.around.terrain);
+    let unit = unit.observation();
+    let bar = world_overlay::health_bar_z_offset(unit, figures.combat_meta) as f32;
+    let over_it = if unit.hero.is_some() {
+        OVER_THE_BAR_OF_A_HERO
+    } else {
+        OVER_THE_BAR
+    };
+    AttachmentPose {
+        position: root.position + FxVec3::Z * (bar + over_it),
+        ..root
+    }
+}
+
 fn spot_on(unit: &UnitSample<'_>, spot: &Spot, figures: Figures<'_>) -> AttachmentPose {
     let terrain = figures.around.terrain;
     match spot {
         Spot::Origin => root_of(unit, terrain),
-        Spot::Overhead => {
-            let root = root_of(unit, terrain);
-            let unit = unit.observation();
-            let bar = world_overlay::health_bar_z_offset(unit, figures.combat_meta) as f32;
-            let over_it = if unit.hero.is_some() {
-                OVER_THE_BAR_OF_A_HERO
-            } else {
-                OVER_THE_BAR
-            };
-            AttachmentPose {
-                position: root.position + FxVec3::Z * (bar + over_it),
-                ..root
-            }
-        }
+        Spot::Overhead => over_head_of(unit, figures),
         Spot::Attachment(name) if name == HIT_ATTACHMENT => figures.hit(unit),
         Spot::Attachment(name) => {
             let posed = figures.around.poses.attachment(unit, terrain, name);
@@ -2364,6 +2580,8 @@ mod tests {
             repeat: None,
             spread: None,
             fan_out: None,
+            sector: None,
+            given: None,
         }
     }
 

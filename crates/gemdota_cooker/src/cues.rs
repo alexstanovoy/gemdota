@@ -123,6 +123,9 @@ fn collect_names<'a>(
         | Amount::StackTens
         | Amount::StackOnes
         | Amount::StacksOver(_)
+        | Amount::Gained(_)
+        | Amount::Paid
+        | Amount::PaidSigns
         | Amount::Size
         | Amount::HalfSize => {}
         Amount::Duration
@@ -173,7 +176,7 @@ fn check_values(
     }: &Row,
 ) -> Result<()> {
     // How long a modifier is worn for is told by the match, and only while it is.
-    let is_worn = cue.on == Trigger::Effect;
+    let is_worn = matches!(cue.on, Trigger::Effect | Trigger::Stack);
     let is_known = |name: &str| has_value(ability, name);
     let points = cue.points.iter().chain(&cue.caught);
     let said = points.flat_map(|point| match &point.source {
@@ -204,7 +207,7 @@ fn check_values(
         .chain(&cue.delay)
         .chain(repeat)
         .chain(fan);
-    let mut names = Vec::new();
+    let mut names: Vec<&str> = cue.given.iter().map(|given| given.name.as_str()).collect();
     for amount in said {
         collect_names(amount, is_worn, &is_known, &mut names);
     }
@@ -272,6 +275,8 @@ pub fn worn_by_unit(name: &str, system: &str) -> Row {
             repeat: None,
             spread: None,
             fan_out: None,
+            sector: None,
+            given: None,
         },
     }
 }
@@ -421,6 +426,91 @@ mod tests {
     }
 
     #[test]
+    fn a_fact_that_is_no_act_may_tell_heroes_from_the_creeps_of_a_lane() {
+        let told = |on: &str, end: &str| {
+            let line = format!("{on}\ta\ta\tparticles/a.vpcf\t{end}\t0=bearer\t9");
+            let cue = row(&line).expect("a whole row").cue;
+            (cue.on, cue.bearers)
+        };
+        assert_eq!(told("proc", "out"), (Trigger::Proc, Bearers::All));
+        assert_eq!(told("heal", "out heroes"), (Trigger::Heal, Bearers::Heroes));
+        assert_eq!(told("death", "out"), (Trigger::Death, Bearers::All));
+        assert_eq!(told("spawn", "out"), (Trigger::Spawn, Bearers::All));
+        let not_heroes = (Trigger::Kill, Bearers::NotHeroes);
+        assert_eq!(told("kill", "out not_heroes"), not_heroes);
+        assert_eq!(told("stack", "out level:2"), (Trigger::Stack, Bearers::All));
+        assert_eq!(told("struck", "out foes"), (Trigger::Struck, Bearers::Foes));
+        assert_eq!(told("carried", "effect"), (Trigger::Carried, Bearers::All));
+        assert_eq!(told("crit", "out"), (Trigger::Crit, Bearers::All));
+        assert_eq!(told("bonus", "out"), (Trigger::Bonus, Bearers::All));
+        let whole = (Trigger::ChannelEnd, Bearers::Whole);
+        assert_eq!(told("channel_end", "out whole"), whole);
+        let broken = (Trigger::ChannelEnd, Bearers::Broken);
+        assert_eq!(told("channel_end", "out broken"), broken);
+        let creeps = (Trigger::Effect, Bearers::LaneCreeps);
+        assert_eq!(told("effect", "effect lane_creeps"), creeps);
+        let others = (Trigger::Effect, Bearers::NotLaneCreeps);
+        assert_eq!(told("effect", "effect not_lane_creeps"), others);
+    }
+
+    #[test]
+    fn a_system_may_need_or_miss_a_value_that_its_ability_has_to_have() {
+        let row = |end: &str| {
+            format!(
+                "effect\tmodifier_riki_smoke_screen\triki_smoke_screen\tparticles/a.vpcf\t{end}\t-\tcode"
+            )
+        };
+        let given = |end: &str| {
+            let rows = read(&row(end)).expect("a row");
+            let given = rows[0].cue.given.clone()?;
+            Some((given.name, given.is_had))
+        };
+        let targeting = |is_had| Some(("block_targeting".to_owned(), is_had));
+        assert_eq!(given("effect"), None);
+        assert_eq!(given("effect given:$block_targeting"), targeting(true));
+        assert_eq!(
+            given("effect foes lacking:$block_targeting"),
+            targeting(false)
+        );
+        for wrong in [
+            "given:block_targeting",
+            "given:$",
+            "given",
+            "given:$no_such_value",
+        ] {
+            assert!(read(&row(&format!("effect {wrong}"))).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_blow_may_show_only_when_it_comes_from_some_side() {
+        let sector = |end: &str| {
+            let line = format!("struck\ta\ta\tparticles/a.vpcf\t{end}\t0=bearer\t9");
+            row(&line).map(|row| row.cue.sector)
+        };
+        assert_eq!(sector("out"), Some(None));
+        let side = sector("out from:70..110").flatten().expect("a side");
+        assert_eq!(
+            [69.0, 70.0, 109.0, 110.0].map(|at| side.holds(at)),
+            [false, true, true, false]
+        );
+        let back = sector("out from:110..180").flatten().expect("a side");
+        assert_eq!(
+            [109.0, 110.0, 180.0].map(|at| back.holds(at)),
+            [false, true, true]
+        );
+        for wrong in [
+            "from:110..70",
+            "from:0..181",
+            "from:-1..9",
+            "from:70",
+            "from:a..b",
+        ] {
+            assert_eq!(sector(&format!("out {wrong}")), None, "{wrong}");
+        }
+    }
+
+    #[test]
     fn a_blow_has_a_point_for_each_it_struck_besides_its_target() {
         let line = "blow\tcleave\tcleave\tparticles/cleave.vpcf\tout\t\
                     0=target 1=$struck,$unhurt,0 2..4=struck@attach_hitloc\tcode";
@@ -480,6 +570,10 @@ mod tests {
                 Amount::Remaining(100.0),
                 Amount::HalfSize
             ])
+        );
+        assert_eq!(
+            numbers("$gained+10,$paid,$paid_signs"),
+            Some([Amount::Gained(10), Amount::Paid, Amount::PaidSigns])
         );
         // What is no word of its own is a value of the ability, and it has none of such a name.
         for word in ["stacks>many", "countdowns"] {
@@ -672,13 +766,24 @@ mod tests {
             .filter(|effect| !effect.retired)
             .map(|effect| effect.key)
             .collect();
+        let is_act = |subject: &str| {
+            dotaoss_proto::AbilityId::from_key(subject).is_some()
+                || dotaoss_core::item_by_key(subject).is_some()
+        };
         let known = |cue: &Cue| match cue.on {
-            Trigger::Effect | Trigger::EffectEnd => effects.contains(cue.subject.as_str()),
-            Trigger::Unit => dotaoss_proto::UnitTemplateId::of_key(&cue.subject).is_some(),
-            _ => {
-                dotaoss_proto::AbilityId::from_key(&cue.subject).is_some()
-                    || dotaoss_core::item_by_key(&cue.subject).is_some()
+            Trigger::Unit | Trigger::Death | Trigger::Spawn | Trigger::Bonus => {
+                dotaoss_proto::UnitTemplateId::of_key(&cue.subject).is_some()
             }
+            Trigger::Proc if cue.subject.starts_with("npc_") => {
+                dotaoss_proto::UnitTemplateId::of_key(&cue.subject).is_some()
+            }
+            Trigger::Effect | Trigger::EffectEnd | Trigger::Stack => {
+                effects.contains(cue.subject.as_str())
+            }
+            Trigger::Orb | Trigger::Blow | Trigger::Kill | Trigger::Struck => {
+                effects.contains(cue.subject.as_str()) || is_act(&cue.subject)
+            }
+            _ => is_act(&cue.subject),
         };
         let unknown: Vec<&str> = rows
             .iter()
