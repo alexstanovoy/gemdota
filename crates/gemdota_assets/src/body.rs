@@ -1,6 +1,22 @@
 //! What the code of the game has bodies do, where no script of it says so.
 use crate::wire::{wire, wire_enum};
 
+/// A pose parameter of a model that the code of the game moves.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PoseCue {
+    /// By its name in the model.
+    pub parameter: String,
+    /// The modifier that moves it for as long as it lasts, by its name in the game.
+    pub modifier: String,
+    /// Where to, in ten-thousandths of the units of the parameter. Without the modifier it is at zero.
+    pub value_bp: i32,
+}
+wire!(PoseCue {
+    parameter,
+    modifier,
+    value_bp
+});
+
 /// What a gesture belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GestureCause {

@@ -36,7 +36,7 @@ pub use appearance::{
     ExpressionControl, ExpressionMove, LoadoutPortrait, ModifierTier, Selection, WornEffect,
 };
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
-pub use body::{GestureBinding, GestureCause, GestureMoment};
+pub use body::{GestureBinding, GestureCause, GestureMoment, PoseCue};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 pub use cache::{Cache, GcStats};
 pub use cue::{

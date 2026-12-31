@@ -723,6 +723,9 @@ pub struct UnitSnapshot {
     /// How its body is turned in the world in Q16.16, for one that rolls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_q16: Option<[i32; 4]>,
+    /// What the live match has the pose parameters of its body at, in Q16.16.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub poses_q16: BTreeMap<String, i32>,
     /// The modifier or the ability whose form its body is drawn in, with the level of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<String>,
@@ -2183,6 +2186,7 @@ async fn execute_capture_from_prepared(
                     sequence_rate_bp: sequence_rate_bp(presenter, unit),
                     gesture: presenter.client().cast().gesture(unit.id),
                     turn: turn_of(presenter, &sample),
+                    poses: presenter.client().cast().poses(unit.id).collect(),
                     form: drawn_form(presenter, unit),
                     paint: paints.get(&sample.key()).map(|&effect| effect.to_owned()),
                 })
@@ -2624,6 +2628,7 @@ struct Standing<'a> {
     sequence_rate_bp: Option<u32>,
     gesture: Option<&'a str>,
     turn: Option<[i32; 4]>,
+    poses: BTreeMap<String, i32>,
     form: Option<String>,
     paint: Option<String>,
 }
@@ -2747,6 +2752,7 @@ fn snapshot_world<'a>(
                 sequence_rate_bp,
                 gesture,
                 turn,
+                poses,
                 form,
                 paint,
             } = standing(u).unwrap_or_default();
@@ -2774,6 +2780,7 @@ fn snapshot_world<'a>(
                 sequence_rate_bp,
                 gesture: gesture.map(str::to_owned),
                 turn_q16: turn,
+                poses_q16: poses,
                 form,
                 paint,
             }

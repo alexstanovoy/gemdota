@@ -1,7 +1,7 @@
 //! What a unit looks like while something has turned it into something else.
 use crate::effects::{level_of, levels_by_scepter};
 use dotaoss_proto::{AbilityId, EffectId, EffectView, EntityId, HeroId, UnitTemplateId, UnitView};
-use gemdota_assets::{Appearance, FormBinding, FormCause, Link, MatchDescriptor, Scale};
+use gemdota_assets::{Appearance, FormBinding, FormCause, Link, MatchDescriptor, PoseCue, Scale};
 use std::collections::BTreeMap;
 
 /// Whose looks an actor has: its template's, or those of the form it is in.
@@ -57,6 +57,8 @@ pub struct Forms {
     by_ability: BTreeMap<AbilityId, Vec<(bool, Form)>>,
     /// Which of these abilities a hero is born with.
     innate: BTreeMap<HeroId, Vec<AbilityId>>,
+    /// What moves the pose parameters of each.
+    poses: BTreeMap<Link<Appearance>, Vec<PoseCue>>,
 }
 
 /// The abilities that every `hero` of this kind has from the start.
@@ -71,6 +73,9 @@ impl Forms {
         let mut forms = Self::default();
         for binding in &desc.forms {
             let form = Form::read(binding);
+            if !binding.poses.is_empty() {
+                forms.poses.insert(form.appearance, binding.poses.clone());
+            }
             let is_nightly = match binding.cause {
                 FormCause::Modifier => {
                     let mut known = dotaoss_core::EFFECTS.iter().filter(|def| !def.retired);
@@ -102,6 +107,12 @@ impl Forms {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.by_effect.is_empty() && self.by_ability.is_empty()
+    }
+
+    /// What moves the pose parameters of the model of a form.
+    #[must_use]
+    pub fn poses(&self, form: Link<Appearance>) -> &[PoseCue] {
+        self.poses.get(&form).map_or(&[], Vec::as_slice)
     }
 
     /// Every one of them.

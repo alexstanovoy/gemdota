@@ -1,4 +1,4 @@
-//! Bex as a ball: how high it lies and how it rolls.
+//! Bex as a ball: how high it lies, how it rolls and what its mouths do.
 use super::*;
 use std::f64::consts::{PI, TAU};
 
@@ -151,5 +151,53 @@ fn a_ball_is_turned_the_same_after_any_jump_and_when_watched_all_the_way() {
     expect(
         changed(jumped, again, picture),
         Expected::self_check("the same moment is the same picture", 0),
+    );
+}
+
+/// Its mouths gape as it shrieks and snap as it swallows, and else its own animation moves them.
+#[test]
+fn a_ball_opens_its_mouths_to_shriek_and_to_swallow() {
+    let recording = Played::record([HeroId::BEX, HeroId::AXE], 100, |played| {
+        played.cast("bex_howling_mass", Target::None);
+        played.until("a ball", |unit| wears(unit, "modifier_bex_howling_mass"));
+        played.step(30);
+        played.mark("quiet");
+        let ahead = played.first_hero().pos;
+        let ahead = dotaoss_proto::Vec2::from_ints((ahead.x.raw >> 16) + 300, ahead.y.raw >> 16);
+        played.cast("bex_shriek", Target::Pos(ahead));
+        played.until("a shriek", |unit| wears(unit, "modifier_bex_shriek_radial"));
+        played.step(15);
+        played.mark("shrieks");
+        played.until("silence", |unit| !wears(unit, "modifier_bex_shriek_radial"));
+        played.cast("bex_engorge", Target::None);
+        played.until("a meal", |unit| wears(unit, "modifier_bex_engorge"));
+        played.step(15);
+        played.mark("swallows");
+        played.step(10);
+    });
+    let shots = [
+        recording.shot("ball_quiet", "quiet", Some(10)),
+        recording.shot("ball_shrieks", "shrieks", Some(20)),
+        recording.shot("ball_swallows", "swallows", Some(20)),
+        recording.shot("ball_swallows_after_jump", "swallows", None),
+    ];
+    let frames = shoot(&recording, &shots);
+    let mouths = |name: &str| {
+        let poses = &unit(&frames[name], BEX).poses_q16;
+        ["biting", "shriek"].map(|pose| poses.get(pose).map(|value| value >> 16))
+    };
+    let shown = [
+        "ball_quiet",
+        "ball_shrieks",
+        "ball_swallows",
+        "ball_swallows_after_jump",
+    ];
+    let bites = [Some(-1), Some(0)];
+    expect(
+        shown.map(mouths),
+        Expected::contract(
+            "the code of the ball sets the pose parameters biting and shriek by its modifiers",
+            [[Some(0), Some(0)], [Some(0), Some(1)], bites, bites],
+        ),
     );
 }

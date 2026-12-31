@@ -7,9 +7,9 @@ use crate::{
 };
 use dotaoss_core::Behavior;
 use dotaoss_proto::{
-    AbilityId, ActionPhase, ActivityFlags, Angle, Beat, EntityId, EventKind, Fixed, ForcedPhase,
-    ForcedView, GameSpan, Inflictor, ItemId, PlayerView, RuneKind, SlotId, StatusFlags, Team,
-    TetherView, TickRate, UnitKind, UnitTemplateId, UnitView, Vec2,
+    AbilityId, ActionPhase, ActivityFlags, Angle, Beat, EffectId, EntityId, EventKind, Fixed,
+    ForcedPhase, ForcedView, GameSpan, Inflictor, ItemId, PlayerView, RuneKind, SlotId,
+    StatusFlags, Team, TetherView, TickRate, UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
 use gemdota_anim::gpu as anim_gpu;
@@ -17,12 +17,13 @@ use gemdota_anim::{
     AbilityAnimation, ActionTime, ActiveAction, ActivityId, ActivityLink, Age, AnimIntent,
     Animator, AttackBinding, AttackDistance, AttackSpeed, BoneMatrices, CastBindings, CastFact,
     CastStage, CuePlacement, CuePoint, DrawKey as AnimDrawKey, GameTime, GestureSlot, GestureSlots,
-    InstanceId, Marker, MatchId, ModifierId, OccurrenceId, Perspective, Phase, PoseSampler, Rate,
-    Selection, SequenceGraph, Slot, Span, Stop, Swing, Timing,
+    InstanceId, Marker, MatchId, ModifierId, OccurrenceId, ParameterId, Perspective, Phase,
+    PoseInputs, PoseSampler, PoseValue, Rate, Selection, SequenceGraph, Slot, Span, Stop, Swing,
+    Timing,
 };
 use gemdota_assets::{
     Appearance, AssetKey, AssetState, Assets, Link, MatchDescriptor, Model, ObjectivePose,
-    ObjectiveState, Pack, Scale, UnitCombatMeta,
+    ObjectiveState, Pack, PoseCue, Scale, UnitCombatMeta,
     constants::{
         ATTACK_ACTIVITY, ATTACK_ATTACHMENT, DROPPED_ITEM_PARTICLE, IDLE_RARE_LEAST_SECS,
         IDLE_RARE_MOST_SECS, IDLE_RARE_TOWER_SCALE, LOTUS_POOL_ORB_MESH_NAMES,
@@ -250,6 +251,7 @@ pub struct ActorRig {
     pub scale: f32,
     /// The radius of a ball that rolls, in world units.
     pub roll: Option<u16>,
+    pub poses: Vec<RigPose>,
     /// Scaled world-space upper Z extent derived from `.vmdl_c` geometry/hitboxes for terrain sink.
     pub bounds_height: f32,
     pub graph: Arc<SequenceGraph>,
@@ -273,6 +275,30 @@ pub struct ActorRig {
     pub portrait: Option<PortraitSpec>,
     /// Authored bind-pose local `[x, y, z]` offsets of Lotus Pool `mango1..mango6` flower slots.
     pub lotus_orb_slots: Vec<[f32; 3]>,
+}
+
+/// A pose parameter of a rig that an effect moves.
+pub struct RigPose {
+    name: String,
+    parameter: ParameterId,
+    effect: EffectId,
+    value: PoseValue,
+}
+
+impl RigPose {
+    /// Those of these that the model has.
+    fn all(cues: &[PoseCue], graph: &SequenceGraph) -> Vec<Self> {
+        let known = cues.iter().filter_map(|cue| {
+            let value = (i64::from(cue.value_bp) << 16) / 10_000;
+            Some(Self {
+                name: cue.parameter.clone(),
+                parameter: graph.parameter(&cue.parameter)?,
+                effect: EffectId::from_key(&cue.modifier)?,
+                value: PoseValue(i32::try_from(value).ok()?),
+            })
+        });
+        known.collect()
+    }
 }
 
 /// How a unit stands and runs.
@@ -551,6 +577,26 @@ impl ActorAnim {
             throw: None,
             gesturing: Gesturing::default(),
             rolled: None,
+        }
+    }
+
+    /// Have its pose parameters where its effects move them.
+    fn pose(&mut self, rig: &ActorRig, unit: &UnitView, at: GameTime, pose_errors: &mut u64) {
+        if rig.poses.is_empty() {
+            return;
+        }
+        let mut drivers = PoseInputs::new(&rig.graph);
+        for pose in &rig.poses {
+            if unit.effects.iter().any(|worn| worn.id == pose.effect) {
+                drivers.set(pose.parameter, pose.value);
+            }
+        }
+        if *self.animator.drivers() == drivers {
+            return;
+        }
+        match self.animator.set_drivers(at, &drivers) {
+            Ok(()) => self.bump_program(),
+            Err(_) => *pose_errors = pose_errors.saturating_add(1),
         }
     }
 
@@ -1498,6 +1544,7 @@ impl ActorAnim {
                 self.bump_program();
             }
         }
+        self.pose(rig, obs, at, pose_errors);
     }
 
     /// Hold the pose of what is done to a unit or of what it is, if there is one.
@@ -2542,6 +2589,18 @@ impl Cast {
         Some(anim.animator.current(Slot::Base)?.timing.rate)
     }
 
+    /// Where the pose parameters of the body of a unit are that the live match moves, in Q16.16.
+    pub fn poses(&self, unit: EntityId) -> impl Iterator<Item = (String, i32)> {
+        let drawn = self.anims.get(&unit);
+        let drawn = drawn.and_then(|anim| Some((anim, self.rigs.get(&anim.look)?)));
+        drawn.into_iter().flat_map(|(anim, rig)| {
+            rig.poses.iter().filter_map(|pose| {
+                let value = anim.animator.drivers().get(pose.parameter)?;
+                Some((pose.name.clone(), value.0))
+            })
+        })
+    }
+
     /// How the body of a unit is turned in the world as it rolls. None for one that does not.
     #[must_use]
     pub fn turn(&self, unit: &UnitSample<'_>) -> Option<Quat> {
@@ -2860,6 +2919,7 @@ impl Cast {
                 template: look.template,
                 art,
                 gestures: &self.gestures,
+                poses: look.form.map_or(&[], |form| self.forms.poses(form)),
             },
         ) else {
             return false;
@@ -3373,6 +3433,8 @@ struct RigBuildContext<'a> {
     template: UnitTemplateId,
     art: Art<'a>,
     gestures: &'a Gestures,
+    /// What moves its pose parameters.
+    poses: &'a [PoseCue],
 }
 
 /// What a rig is to look like, and how large.
@@ -4210,6 +4272,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         template,
         art,
         gestures,
+        poses,
     } = ctx;
     let Art {
         appearance,
@@ -4254,6 +4317,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         is_hero: appearance.hero.is_some(),
         scale,
         roll,
+        poses: RigPose::all(poses, &graph),
         bounds_height,
         graph,
         bone_count: model.bones.len(),
@@ -4340,6 +4404,7 @@ fn build_prop_rig(
         is_hero: false,
         scale,
         roll: None,
+        poses: Vec::new(),
         bounds_height,
         graph,
         bone_count: model.bones.len(),
@@ -4675,6 +4740,7 @@ mod bonemerge_tests {
             is_hero: true,
             scale: 1.0,
             roll: None,
+            poses: Vec::new(),
             bounds_height: 100.0,
             bone_count: 1,
             activities: StandardActivities::resolve(&graph),

@@ -116,6 +116,7 @@ fn row(cause: FormCause, name: &str, level: u8, appearance: u8) -> FormBinding {
         level,
         scale: Scale::ONE,
         roll: None,
+        poses: Vec::new(),
         outlasts_death: false,
         shows_own_face: false,
         appearance: looks(appearance),

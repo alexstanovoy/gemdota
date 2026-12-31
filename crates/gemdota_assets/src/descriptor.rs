@@ -2,9 +2,9 @@
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
     Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, GestureBinding, HeroArt, IconArt,
-    ItemFaceArt, Link, MapFrame, MinimapArt, ParticleSet, Result, Scale, ShopCatalog, SoundBank,
-    SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound, Texture,
-    Tier, World,
+    ItemFaceArt, Link, MapFrame, MinimapArt, ParticleSet, PoseCue, Result, Scale, ShopCatalog,
+    SoundBank, SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound,
+    Texture, Tier, World,
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
@@ -310,6 +310,7 @@ pub struct FormBinding {
     pub scale: Scale,
     /// The radius of a ball that rolls, in world units.
     pub roll: Option<u16>,
+    pub poses: Vec<PoseCue>,
     /// Whether the unit still looks this way when it is dead.
     pub outlasts_death: bool,
     /// Whether the portrait shows the unit itself, as the portrait of the form lights it, in the
@@ -323,6 +324,7 @@ wire!(FormBinding {
     level,
     scale,
     roll,
+    poses,
     outlasts_death,
     shows_own_face,
     appearance

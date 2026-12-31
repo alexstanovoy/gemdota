@@ -8,13 +8,13 @@
 #
 # cause, its name, the least level of the ability, model, skin, how many times as large as without it
 # and then, where it applies: roll= with the radius of a ball in world units (dota_hero_blob_ball_radius),
-# which rolls once it is held up as far as visual_lift.tsv has it, outlasts_death, portrait=,
-# portrait_pose=, portrait_effect=, items= with the number of the variant (model_player1, …) of the items
-# of the hero that it goes on wearing, and hero= with the folder of the one hero that has it, if the model
-# is not in there.
+# which rolls once it is held up as far as visual_lift.tsv has it, pose= with a pose parameter of the
+# model, the modifier that moves it and where to, outlasts_death, portrait=, portrait_pose=,
+# portrait_effect=, items= with the number of the variant (model_player1, …) of the items of the hero that
+# it goes on wearing, and hero= with the folder of the one hero that has it, if the model is not in there.
 # Without either of a folder, every match has it. Tiny has such variants as well, and his bodies have
 # all of that on them.
-modifier	modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1	roll=130	portrait=bex_ultimate_portrait	portrait_pose=howling_mass	portrait_effect=particles/units/heroes/hero_bex/bex_howling_mass_portrait.vpcf
+modifier	modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1	roll=130	pose=biting:modifier_bex_engorge:-1	pose=shriek:modifier_bex_shriek_radial:1	portrait=bex_ultimate_portrait	portrait_pose=howling_mass	portrait_effect=particles/units/heroes/hero_bex/bex_howling_mass_portrait.vpcf
 modifier	modifier_dragon_knight_dragon_form	1	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	0	1.1
 modifier	modifier_dragon_knight_dragon_form	2	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	1	1.15
 modifier	modifier_dragon_knight_dragon_form	3	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	2	1.2

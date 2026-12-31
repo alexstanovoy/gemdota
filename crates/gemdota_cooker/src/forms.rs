@@ -3,7 +3,7 @@
 //! their cameras come from the install.
 use super::catalog;
 use crate::{Error, Result};
-use gemdota_assets::{FormCause, Scale};
+use gemdota_assets::{FormCause, PoseCue, Scale};
 
 const TABLE: &str = include_str!("../data/forms.tsv");
 
@@ -22,6 +22,7 @@ pub struct Row {
     pub scale: Scale,
     /// The radius of a ball that rolls, in world units.
     pub roll: Option<u16>,
+    pub poses: Vec<PoseCue>,
     pub outlasts_death: bool,
     /// Which of the models of its own items the unit goes on wearing: that of `model_player1`, and
     /// so on. Most forms wear nothing.
@@ -56,10 +57,8 @@ fn read(table: &'static str) -> Result<Vec<Row>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let is_sorted = rows.is_sorted_by(|one, other| {
-        (one.cause, one.name, one.level) < (other.cause, other.name, other.level)
-    });
-    if !is_sorted {
+    let order = |row: &Row| (row.cause, row.name, row.level);
+    if !rows.is_sorted_by(|one, other| order(one) < order(other)) {
         return Err(Error::Invalid("order of forms"));
     }
     Ok(rows)
@@ -74,10 +73,7 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         _ => return None,
     };
     let is_known = match cause {
-        FormCause::Modifier => {
-            let mut known = dotaoss_core::EFFECTS.iter().filter(|known| !known.retired);
-            known.any(|known| known.key == name)
-        }
+        FormCause::Modifier => is_modifier(name),
         FormCause::Ability | FormCause::AbilityAtNight => dotaoss_core::ABILITIES
             .iter()
             .any(|known| known.key == name),
@@ -90,6 +86,7 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         skin: skin.parse().ok()?,
         scale: catalog::scale(scale).ok()?,
         roll: None,
+        poses: Vec::new(),
         outlasts_death: false,
         items: None,
         hero: None,
@@ -103,6 +100,7 @@ fn row(cells: &[&'static str]) -> Option<Row> {
             ("roll", radius) => {
                 row.roll = Some(radius.parse().ok().filter(|&radius| radius > 0)?);
             }
+            ("pose", cue) => row.poses.push(pose(cue)?),
             ("items", variant) => {
                 row.items = Some(variant.parse().ok().filter(|&variant| variant > 0)?);
             }
@@ -116,6 +114,38 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         }
     }
     Some(row)
+}
+
+/// A pose parameter, after a colon the modifier that moves it, and after another where to.
+fn pose(cell: &str) -> Option<PoseCue> {
+    let mut parts = cell.split(':');
+    let (parameter, modifier) = (parts.next()?, parts.next()?);
+    let value_bp = decimal(parts.next()?, 4)?;
+    let is_sound = !parameter.is_empty() && is_modifier(modifier) && parts.next().is_none();
+    is_sound.then(|| PoseCue {
+        parameter: parameter.to_owned(),
+        modifier: modifier.to_owned(),
+        value_bp,
+    })
+}
+
+/// A number with a point as a whole number of the last of so many digits past it. None if it has
+/// more of them.
+pub(crate) fn decimal(text: &str, digits: usize) -> Option<i32> {
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    if whole.trim_start_matches('-').is_empty() {
+        return None;
+    }
+    if part.len() > digits || !part.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    format!("{whole}{part:0<digits$}").parse().ok()
+}
+
+/// Whether the simulator has a modifier of this name.
+pub(crate) fn is_modifier(name: &str) -> bool {
+    let mut known = dotaoss_core::EFFECTS.iter().filter(|known| !known.retired);
+    known.any(|known| known.key == name)
 }
 
 #[cfg(test)]
@@ -146,6 +176,9 @@ mod tests {
             (3, "models/a"),
             (5, "1\troll=wide"),
             (5, "1\troll=0"),
+            (5, "1\tpose=biting:of_nobody:1"),
+            (5, "1\tpose=biting:modifier_hexxed"),
+            (5, "1\tpose=biting:modifier_hexxed:wide"),
             (5, "1\tportrait="),
             (5, "1\thero="),
             (5, "1\tunheard_of"),
@@ -156,6 +189,24 @@ mod tests {
             let refused = read(line).expect_err(line);
             assert!(refused.to_string().contains(line), "{refused}");
         }
+    }
+
+    #[test]
+    fn a_number_is_read_to_as_many_digits_as_it_may_have() {
+        let read = ["-1", "0.75", "30", "1.23456", "1.x", "", "-0.5"].map(|text| decimal(text, 4));
+        let whole = Some(300_000);
+        assert_eq!(
+            read,
+            [
+                Some(-10_000),
+                Some(7_500),
+                whole,
+                None,
+                None,
+                None,
+                Some(-5_000)
+            ]
+        );
     }
 
     #[test]
