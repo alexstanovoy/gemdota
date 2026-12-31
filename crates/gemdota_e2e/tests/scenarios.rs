@@ -5,6 +5,10 @@ mod scenarios {
     mod aims;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod airborne;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod ambient;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod ambient_residency;
     mod animation;
     #[cfg(feature = "cook")]
     mod appearance;

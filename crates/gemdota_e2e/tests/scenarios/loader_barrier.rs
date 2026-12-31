@@ -1662,7 +1662,7 @@ fn map_changing_hold_preserves_held_dashboard_pixels_and_glyph_atlas() {
     );
 }
 
-fn make_synthetic_multi_screen_pack() -> (
+pub(super) fn make_synthetic_multi_screen_pack() -> (
     Arc<gemdota_assets::Pack>,
     gemdota_assets::EncodedStore,
     gemdota_assets::Link<gemdota_assets::SourceSound>,

@@ -9,7 +9,7 @@ use dotaoss_proto::{
     GameSpan, HeroId, LobbySlot, PickPhase, PlayerId, Role, SeatKey, ServerMsg, SlotId, Team,
     TickMode,
 };
-use gemdota_assets::{Cache, Pack, Request};
+use gemdota_assets::{BucketRole, Cache, Pack, Request};
 use gemdota_client::overlay_pages::OverlayPageSource;
 use gemdota_engine::api::{Action, Clock, Gesture, Input, Instant, Phase};
 use gemdota_feed::Match;
@@ -175,6 +175,21 @@ impl Screen {
     pub fn stream(&mut self) {
         let (blocking, prefetch) = self.presenter.desired_shard_requests_prioritized();
         self.load_late(blocking.into_iter().chain(prefetch));
+    }
+
+    /// A frame before which one more of the files that the screen waits for has come. What maps share
+    /// comes last, so a map is there before all that it is built with.
+    pub fn trickle(&mut self) {
+        let (blocking, _) = self.presenter.desired_shard_requests_prioritized();
+        let is_shared = |request: &Request| {
+            let bucket = &self.pack.buckets()[request.bucket().index()];
+            bucket.role == BucketRole::MapCommon
+        };
+        if let Some(request) = blocking.into_iter().min_by_key(is_shared) {
+            self.load(request);
+        }
+        self.presenter.hydrate_pack(at(self.now));
+        self.present();
     }
 
     /// A frame of a host so slow that it never gets to files before a screen waits for them.
