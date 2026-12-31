@@ -6,8 +6,8 @@ use crate::{
     hydrate::{self, Anchor, AnchorPlace, Hydrated},
 };
 use dotaoss_proto::{
-    AbilityId, ActionPhase, ActivityFlags, Angle, Beat, EffectId, EntityId, EventKind, Fixed,
-    ForcedPhase, ForcedView, GameSpan, Inflictor, ItemId, PlayerView, RuneKind, SlotId,
+    AbilityId, ActionPhase, ActivityFlags, Angle, Beat, EffectId, EffectView, EntityId, EventKind,
+    Fixed, ForcedPhase, ForcedView, GameSpan, Inflictor, ItemId, PlayerView, RuneKind, SlotId,
     StatusFlags, Team, TetherView, TickRate, UnitKind, UnitTemplateId, UnitView, Vec2,
 };
 #[cfg(any(test, feature = "snapshot"))]
@@ -586,14 +586,20 @@ impl ActorAnim {
         }
     }
 
-    /// Have its pose parameters where its effects move them.
-    fn pose(&mut self, rig: &ActorRig, unit: &UnitView, at: GameTime, pose_errors: &mut u64) {
+    /// Have its pose parameters where these effects move them.
+    fn pose(
+        &mut self,
+        rig: &ActorRig,
+        effects: &[EffectView],
+        at: GameTime,
+        pose_errors: &mut u64,
+    ) {
         if rig.poses.is_empty() {
             return;
         }
         let mut drivers = PoseInputs::new(&rig.graph);
         for pose in &rig.poses {
-            if unit.effects.iter().any(|worn| worn.id == pose.effect) {
+            if effects.iter().any(|worn| worn.id == pose.effect) {
                 drivers.set(pose.parameter, pose.value);
             }
         }
@@ -1518,7 +1524,10 @@ impl ActorAnim {
         };
         mods.extend(posture);
         if obs.hp <= 0 {
-            self.gesturing = Gesturing::default();
+            if self.gesturing.stop(&mut self.animator, at) {
+                self.bump_program();
+            }
+            self.pose(rig, &[], at, pose_errors);
             self.force_base(
                 obs.id,
                 (BaseMode::Dead, rig.activities.die, Phase::Death),
@@ -1550,7 +1559,7 @@ impl ActorAnim {
                 self.bump_program();
             }
         }
-        self.pose(rig, obs, at, pose_errors);
+        self.pose(rig, &obs.effects, at, pose_errors);
     }
 
     /// Hold the pose of what is done to a unit or of what it is, if there is one.

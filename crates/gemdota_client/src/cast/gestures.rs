@@ -32,18 +32,19 @@ enum Trigger {
 }
 
 impl Trigger {
-    /// Of what is over in a moment, by when that was.
-    fn of(moment: Moment) -> Self {
-        match moment {
+    /// Of what is over in a moment, by when that was. What has come over a unit goes on instead, for as
+    /// long as it is on the unit.
+    fn of(moment: Moment) -> Option<Self> {
+        Some(match moment {
             Moment::Cast(by) => Self::Cast(by),
             Moment::WoundUp(by) => Self::Windup(by),
             Moment::BrokeOff(by) => Self::BrokenOff(by),
             Moment::Channelled(by) => Self::ChannelEnd(by),
             Moment::Arrived(by) => Self::Arrival(by),
             Moment::Summoned(by) => Self::Summoned(by),
-            Moment::Gained(effect) => Self::Gained(effect),
+            Moment::Gained(_) => return None,
             Moment::Lost(effect) => Self::Lost(effect),
-        }
+        })
     }
 
     /// Whether the gesture goes on for as long as what started it does.
@@ -239,20 +240,33 @@ impl Gesturing {
     fn all(&mut self, own: &ModelGestures, seen: &Seen<'_>) -> Vec<Begun> {
         let Seen { unit, frame, given } = *seen;
         let obs = unit.observation();
-        let moments = frame.moments(obs.id);
-        let mut all: Vec<_> = moments
-            .filter_map(|(moment, at)| own.begun(Trigger::of(moment), at))
-            .collect();
-        all.extend(windup(obs, frame).and_then(|(by, at)| own.begun(Trigger::Windup(by), at)));
         let worn = obs.effects.iter();
         let worn = worn.map(|worn| (Trigger::Gained(worn.id), Since::of(worn, obs.id, frame)));
         let given = given.0.iter().filter(|(caster, ..)| *caster == obs.id);
         let given = given.map(|&(_, effect, since)| (Trigger::Given(effect), since));
+        let moments = frame.moments(obs.id);
+        let mut all = self.begun(own, moments, worn.chain(given), frame.game_time().0);
+        all.extend(windup(obs, frame).and_then(|(by, at)| own.begun(Trigger::Windup(by), at)));
+        all
+    }
+
+    /// Those that follow from what has just happened to a unit, and from what is `on` it or put on
+    /// others by it.
+    fn begun(
+        &mut self,
+        own: &ModelGestures,
+        moments: impl Iterator<Item = (Moment, i64)>,
+        on: impl Iterator<Item = (Trigger, Since)>,
+        now: i64,
+    ) -> Vec<Begun> {
+        let mut all: Vec<_> = moments
+            .filter_map(|(moment, at)| own.begun(Trigger::of(moment)?, at))
+            .collect();
         let mut held = Vec::new();
-        for (trigger, since) in worn.chain(given) {
+        for (trigger, since) in on {
             let known = self.held.iter().find(|known| known.trigger == trigger);
             let known = known.map(|known| known.began);
-            let begun = own.begun(trigger, since.began(known, frame.game_time().0));
+            let begun = own.begun(trigger, since.began(known, now));
             if matches!(since, Since::Came(_)) {
                 held.extend(begun);
             }
@@ -260,6 +274,12 @@ impl Gesturing {
         }
         self.held = held;
         all
+    }
+
+    /// Have a body leave off. Whether it made any gesture.
+    pub fn stop(&mut self, animator: &mut Animator<'static>, at: GameTime) -> bool {
+        let last = std::mem::take(self).now.and_then(|(_, handle)| handle);
+        last.is_some_and(|last| animator.stop(last, at, Stop::Authored).is_ok())
     }
 
     /// Have a body make the last of its gestures that goes on. Whether that changed anything.

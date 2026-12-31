@@ -149,3 +149,62 @@ fn what_has_no_clock_counts_from_when_it_came_and_else_from_long_ago() {
     assert!(goes_on(orb(), true, long_ago, None), "it loops");
     assert_eq!(Since::Clock(5).began(Some(9), NOW), 5);
 }
+
+/// What has just happened tells that it came for two seconds, and it may be gone long before.
+#[test]
+fn a_gesture_of_a_modifier_is_over_as_soon_as_that_is_gone() {
+    let effect = crate::forms::tests::effect(0);
+    let activity = "ACT_DOTA_CAST_ABILITY_1";
+    let spins = row(
+        GestureCause::Modifier,
+        effect.key,
+        GestureMoment::Gained,
+        activity,
+    );
+    let own = Gestures::read(&[spins]).of_model(&graph(true));
+    let trigger = Trigger::Gained(effect.id);
+    let mut body = Gesturing::default();
+    let mut makes = |on: &[(Trigger, Since)]| {
+        let came = [(Moment::Gained(effect.id), 0)];
+        body.begun(&own, came.into_iter(), on.iter().copied(), 500_000)
+    };
+    let worn = makes(&[(trigger, Since::Came(Some(0)))]);
+    assert!(worn.contains(&Begun { trigger, began: 0 }), "{worn:?}");
+    assert_eq!(makes(&[]), []);
+}
+
+/// As it does when it dies.
+#[test]
+fn a_body_that_leaves_off_makes_no_gesture_and_knows_of_none() {
+    let graph = graph(true);
+    let effect = crate::forms::tests::effect(0);
+    let activity = "ACT_DOTA_CAST_ABILITY_1";
+    let spins = row(
+        GestureCause::Modifier,
+        effect.key,
+        GestureMoment::Gained,
+        activity,
+    );
+    let own = Gestures::read(&[spins]).of_model(&graph);
+    let begun = own.begun(Trigger::Gained(effect.id), 0).expect("a gesture");
+    let slot = Slot::overlay(4).expect("a slot");
+    let mut animator = Animator::new_shared(Arc::clone(&graph));
+    let spins = intent(&own, begun, EntityId::new(7, 0), GameTime(0), &[]).expect("an intent");
+    let handle = animator.start(slot, spins).expect("it plays");
+    let mut body = Gesturing {
+        now: Some((begun, Some(handle))),
+        held: vec![begun],
+    };
+    assert!(body.sequence(&animator).is_some());
+    assert!(body.stop(&mut animator, GameTime(100_000)));
+    assert!(
+        animator
+            .current(slot)
+            .is_none_or(|playing| playing.handle != handle)
+    );
+    assert!(body.sequence(&animator).is_none() && body.held.is_empty());
+    assert!(
+        !body.stop(&mut animator, GameTime(100_000)),
+        "once is enough"
+    );
+}
