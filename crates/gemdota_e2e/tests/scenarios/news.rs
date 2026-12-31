@@ -1,0 +1,523 @@
+//! What the feed and the chat tell of a match besides its kills, from what the server itself did.
+use super::{
+    deterministic_capture::native_harness,
+    hud_heroes::{expect_that, panel},
+    hud_match::pack_of,
+    hud_watchers::{tell, watch_on},
+    screen::{Screen, at},
+};
+use dotaoss_proto::{
+    Cheat, CheatGold, EntityId, EventKind, HeroId, ItemId, ObjectiveKind, RadarView, RuneKind,
+    SlotId, Target, Team, Ticks, UnitKind, Vec2, WorldView,
+};
+use gemdota_engine::api::{
+    Action, AegisFate, ClientApp, Control, Input, KillParty, KillPartyKind, News, Perspective,
+    Phase, RuneFate, Tick,
+};
+use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
+use gemdota_scratch::Scratch;
+use gemdota_testkit::{Client, Expected, Server, expect};
+
+/// Ticks in which an order is carried out where the hero stands.
+const DONE: u32 = 45;
+
+/// A place in the river that a rune of the cheat comes to.
+fn rune_spot() -> Vec2 {
+    dotaoss_core::map_of(dotaoss_core::DOTA_ID).rune_spots[0].at
+}
+
+/// Two players of a match on the whole map, and the ticks before which something was done.
+struct Play {
+    players: [Client; 2],
+    done: Vec<(&'static str, u32)>,
+}
+
+impl Play {
+    fn pass(&mut self, ticks: u32) {
+        let [radiant, dire] = &mut self.players;
+        for _ in 0..ticks {
+            Client::step(radiant, dire);
+        }
+    }
+
+    fn order(&mut self, player: usize, action: Action) {
+        let client = &mut self.players[player];
+        let seen = client.frame().presented();
+        client.act(Input::Play(seen, action));
+    }
+
+    fn cheat(&mut self, player: usize, cheat: Cheat) {
+        self.order(player, Action::Setup(cheat));
+        self.pass(2);
+    }
+
+    /// Does what is told of as `what`.
+    fn deed(&mut self, what: &'static str, player: usize, action: Action) {
+        let tick = self.players[0].frame().header().tick;
+        self.done.push((what, tick));
+        self.order(player, action);
+        self.pass(DONE);
+    }
+
+    fn view(&mut self) -> WorldView {
+        self.players[0].frame().snapshot().clone()
+    }
+
+    /// The hero of Radiant goes where a rune of this kind has just come.
+    fn rune(&mut self, kind: RuneKind) -> EntityId {
+        let mut at = rune_spot();
+        at.x += dotaoss_proto::Fixed::from_int(-120);
+        self.cheat(0, Cheat::Teleport { at });
+        let at = rune_spot();
+        self.cheat(0, Cheat::SpawnRune { kind, at });
+        self.pass(4);
+        let runes = self.view().runes;
+        let rune = runes.iter().find(|rune| rune.kind == kind);
+        rune.expect("a rune in sight").id
+    }
+}
+
+fn item(key: &str) -> ItemId {
+    dotaoss_core::item_by_key(key).expect("a stock item")
+}
+
+/// The deeds of both players, one after another.
+fn play(play: &mut Play) {
+    play.cheat(0, Cheat::StartGame);
+    play.cheat(0, Cheat::CreepSpawning { on: false });
+    // Neither Glyph nor Scan waits for its first charge.
+    play.cheat(0, Cheat::Refresh);
+    for player in [0, 1] {
+        play.cheat(
+            player,
+            Cheat::Gold {
+                amount: CheatGold::of::<20_000>(),
+            },
+        );
+        play.cheat(player, Cheat::Levels { count: 24 });
+    }
+    play.pass(DONE);
+    play.deed("glyph", 0, Action::Glyph);
+    play.deed("scan", 1, Action::Scan(rune_spot()));
+    let rune = play.rune(RuneKind::Bounty);
+    play.deed("bounty", 0, Action::Take(rune));
+    let bottle = item("item_bottle");
+    play.cheat(0, Cheat::Item { item: bottle });
+    let rune = play.rune(RuneKind::Haste);
+    play.deed("bottled", 0, Action::Take(rune));
+    let rune = play.rune(RuneKind::Regeneration);
+    play.deed("denied rune", 0, Action::Attack(Target::Unit(rune)));
+    play.deed("fallen by itself", 1, Action::Setup(Cheat::Suicide));
+    play.deed("buyback", 1, Action::Buyback);
+    aegis(play);
+}
+
+/// Roshan falls to Radiant, whose hero takes the Aegis.
+fn aegis(play: &mut Play) {
+    let at = dotaoss_core::ROSHAN_DAY_PIT;
+    play.cheat(0, Cheat::Teleport { at });
+    play.pass(4);
+    let units = play.view().units;
+    let roshan = units.iter().find(|unit| unit.kind == UnitKind::Roshan);
+    let target = Target::Unit(roshan.expect("Roshan in sight").id);
+    play.cheat(0, Cheat::Destroy { target });
+    play.pass(4);
+    let loot = play.view().loot;
+    let aegis = loot.iter().find(|loot| loot.item == ItemId::AEGIS);
+    let aegis = aegis.expect("the Aegis on the ground").id;
+    play.deed("aegis", 0, Action::Take(aegis));
+}
+
+/// The recording of the deeds and when each of them was done.
+fn recorded() -> (Vec<u8>, Vec<(&'static str, u32)>) {
+    let scratch = Scratch::new("news");
+    let path = scratch.join("match.drp");
+    let done = {
+        let server = Server::match_cheats_recording(path.clone());
+        let players = server.playing([HeroId::AXE, HeroId::LINA]);
+        let mut told = Play {
+            players,
+            done: Vec::new(),
+        };
+        play(&mut told);
+        let [radiant, dire] = &mut told.players;
+        radiant.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        told.done
+    };
+    (std::fs::read(&path).expect("a recording"), done)
+}
+
+/// A match on the whole map whose ticks are told by hand, from what a server told of its first.
+struct Told {
+    app: ClientApp<SyntheticSession>,
+    now: u64,
+    view: WorldView,
+}
+
+impl Told {
+    /// Seen by a spectator of a match of Axe, who is of Radiant, against Lina.
+    fn new() -> Self {
+        let server = Server::solo_cheats_with_spectators();
+        let mut axe = server.connect("left");
+        axe.until("a seat", |app| app.lobby().slot.is_some());
+        let mut spectator = server.connect_spectator("observer");
+        spectator.until("the lobby", |app| app.phase() == Phase::Lobby);
+        let mut lina = server.connect("right");
+        for (client, hero) in [(&mut axe, HeroId::AXE), (&mut lina, HeroId::LINA)] {
+            client.until("the draft", |app| app.phase() == Phase::Selecting);
+            client.act(Input::LockIn(hero));
+        }
+        for client in [&mut axe, &mut lina, &mut spectator] {
+            client.until("the match", |app| app.phase() == Phase::Playing);
+        }
+        let rate = spectator.app().rate().expect("a rate");
+        let view = spectator.frame().snapshot().clone();
+        let session = SyntheticSession::live_spectator(rate, 1);
+        Self {
+            app: start_app(session, at(0)),
+            now: 0,
+            view,
+        }
+    }
+
+    /// What the next tick makes news of, with these events and changes.
+    fn tick(&mut self, events: Vec<EventKind>, change: impl FnOnce(&mut WorldView)) -> Vec<News> {
+        change(&mut self.view);
+        self.now += 100_000_000;
+        self.view.tick = Tick::new(self.view.tick.index() + 1);
+        self.view.clock.game += 1;
+        let now = at(self.now);
+        ingest_tick(&mut self.app, now, self.view.clone(), events, |_| {}).expect("a tick");
+        let news = self.app.snapshot(now).news.iter();
+        let news = news.filter(|record| record.at == now);
+        news.map(|record| record.news.clone()).collect()
+    }
+
+    fn hero(&self, slot: u8) -> EntityId {
+        let player = &self.view.players[usize::from(slot)];
+        player.unit.expect("a hero that is alive")
+    }
+
+    fn party(&self, slot: u8) -> KillParty {
+        let seat = SlotId::new(slot).expect("a seat");
+        let player = &self.view.players[usize::from(slot)];
+        KillParty {
+            seat: Some(seat),
+            hero: Some(player.hero),
+            kind: KillPartyKind::Hero {
+                name: format!("Player {}", slot + 1),
+            },
+            team: Some(player.team),
+        }
+    }
+}
+
+#[test]
+fn a_glyph_a_scan_and_a_courier_are_news_once_and_never_ahead_of_the_first_tick() {
+    let mut told = Told::new();
+    let glyph =
+        |ticks: u32| move |view: &mut WorldView| view.glyphs[0].active_for = Ticks::new(ticks);
+    let scan = |count: usize| {
+        move |view: &mut WorldView| {
+            let radar = RadarView {
+                at: Vec2::from_ints(0, 0),
+                ticks_left: Ticks::new(60),
+                found: false,
+            };
+            view.scans[1].radars = vec![radar; count];
+        }
+    };
+    let courier = |left: Option<u32>| {
+        move |view: &mut WorldView| {
+            let own = view.players[0].own.as_mut().expect("the own player");
+            own.courier_respawn_left = left.map(Ticks::new);
+        }
+    };
+    let nothing: Vec<News> = Vec::new();
+    // It began before anybody looked.
+    let seen = [
+        told.tick(Vec::new(), glyph(90)),
+        told.tick(Vec::new(), glyph(89)),
+        told.tick(Vec::new(), glyph(210)),
+        told.tick(Vec::new(), glyph(0)),
+        told.tick(Vec::new(), scan(1)),
+        told.tick(Vec::new(), scan(1)),
+        told.tick(Vec::new(), scan(0)),
+        told.tick(Vec::new(), courier(Some(30))),
+        told.tick(Vec::new(), courier(None)),
+        told.tick(Vec::new(), courier(None)),
+    ];
+    let sides = [Team::Radiant, Team::Dire];
+    expect(
+        told.view.scans[1].team,
+        Expected::self_check("the second row is of Dire", sides[1]),
+    );
+    expect(
+        seen,
+        Expected::contract(
+            "each is told as it begins",
+            [
+                nothing.clone(),
+                nothing.clone(),
+                vec![News::Glyph(sides[0])],
+                nothing.clone(),
+                vec![News::Scan(sides[1])],
+                nothing.clone(),
+                nothing.clone(),
+                nothing.clone(),
+                vec![News::CourierBack(sides[0])],
+                nothing,
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_rune_is_news_of_whoever_used_it_kept_it_or_denied_it() {
+    let mut told = Told::new();
+    let [axe, lina] = [0, 1].map(|slot| told.hero(slot));
+    let [by_axe, by_lina] = [0, 1].map(|slot| told.party(slot));
+    let at = Vec2::from_ints(0, 0);
+    let rune = |by: &KillParty, kind, fate, gold| News::Rune {
+        by: by.clone(),
+        kind,
+        fate,
+        gold,
+    };
+    let runes = told.tick(
+        vec![
+            EventKind::RuneActivated {
+                unit: axe,
+                kind: RuneKind::Bounty,
+                bottled: false,
+                gold: Some(40),
+            },
+            EventKind::RuneBottled {
+                unit: lina,
+                kind: RuneKind::Haste,
+            },
+            EventKind::RuneDenied {
+                unit: lina,
+                kind: RuneKind::Water,
+                at,
+                team: Team::Dire,
+            },
+        ],
+        |_| {},
+    );
+    expect(
+        runes,
+        Expected::contract(
+            "a rune that was used, one kept and one denied",
+            vec![
+                rune(&by_axe, RuneKind::Bounty, RuneFate::Activated, Some(40)),
+                rune(&by_lina, RuneKind::Haste, RuneFate::Bottled, None),
+                rune(&by_lina, RuneKind::Water, RuneFate::Denied, None),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn the_aegis_is_snatched_by_the_side_that_did_not_fell_roshan() {
+    let mut told = Told::new();
+    let axe = told.hero(0);
+    let [by_axe, by_lina] = [0, 1].map(|slot| told.party(slot));
+    let taken = |slot, team| EventKind::ItemTaken {
+        item: ItemId::AEGIS,
+        by: SlotId::new(slot).expect("a seat"),
+        team,
+    };
+    let fell = EventKind::BossFell {
+        objective: ObjectiveKind::Roshan,
+        team: Some(Team::Radiant),
+        killer: Some(axe),
+    };
+    let denied = EventKind::ItemDestroyed {
+        item: ItemId::AEGIS,
+        by: Some(SlotId::of::<0>()),
+        team: Team::Radiant,
+    };
+    let events = vec![fell, taken(0, Team::Radiant), taken(1, Team::Dire), denied];
+    let aegis = told.tick(events, |_| {});
+    let of = |by: &KillParty, fate| News::Aegis {
+        by: by.clone(),
+        fate,
+    };
+    expect(
+        aegis,
+        Expected::contract(
+            "one took it, one snatched it and one denied it",
+            vec![
+                of(&by_axe, AegisFate::Taken),
+                of(&by_lina, AegisFate::Snatched),
+                of(&by_axe, AegisFate::Denied),
+            ],
+        ),
+    );
+}
+
+/// What Dire and its hero do in one busy tick.
+fn deeds_of_dire([axe, lina]: [EntityId; 2]) -> Vec<EventKind> {
+    let at = Vec2::from_ints(0, 0);
+    let team = Team::Dire;
+    let died = |unit, killer| EventKind::Died {
+        unit,
+        killer,
+        denied: true,
+        assists: 0,
+        credited_hero: None,
+        pose: None,
+        audience: None,
+    };
+    let banner = dotaoss_core::item_by_key("item_roshans_banner").expect("a banner");
+    vec![
+        EventKind::BoughtBack {
+            slot: SlotId::of::<1>(),
+        },
+        EventKind::ShrineActivated {
+            unit: lina,
+            team,
+            xp: 280,
+            by: Some(lina),
+        },
+        EventKind::BossFell {
+            objective: ObjectiveKind::Tormentor,
+            team: Some(team),
+            killer: Some(lina),
+        },
+        EventKind::BossRoared {
+            objective: ObjectiveKind::Roshan,
+            team,
+        },
+        EventKind::ItemPlaced {
+            item: banner,
+            team,
+            at,
+        },
+        EventKind::Captured {
+            unit: lina,
+            team,
+            by: Some(lina),
+        },
+        died(axe, Some(lina)),
+        died(lina, Some(lina)),
+    ]
+}
+
+#[test]
+fn what_a_side_does_as_one_is_news_of_that_side_and_no_kill() {
+    let mut told = Told::new();
+    let heroes = [0, 1].map(|slot| told.hero(slot));
+    let [by_axe, by_lina] = [0, 1].map(|slot| told.party(slot));
+    let team = Team::Dire;
+    let news = told.tick(deeds_of_dire(heroes), |_| {});
+    let told_of = vec![
+        News::BoughtBack(by_lina.clone()),
+        News::Wisdom {
+            by: by_lina.clone(),
+            experience: 280,
+        },
+        News::TormentorFell(team),
+        News::RoshanRoared(team),
+        News::BannerPlanted(team),
+        News::OutpostCaptured(team),
+        News::Denied {
+            by: Some(by_lina.clone()),
+            fallen: by_axe,
+        },
+        News::Denied {
+            by: None,
+            fallen: by_lina,
+        },
+    ];
+    expect(
+        news,
+        Expected::contract("each with its side or its hero", told_of),
+    );
+    let now = self::at(told.now);
+    expect(
+        told.app.snapshot(now).kills.len(),
+        Expected::contract("and none of them is a kill", 0),
+    );
+}
+
+#[test]
+fn a_jump_in_a_recording_leaves_no_news_of_the_time_before_it() {
+    let mut told = Told::new();
+    let rate = told.app.rate().expect("a rate");
+    let last = Tick::new(told.view.tick.index() + 1000);
+    let session = SyntheticSession::recorded(rate, Perspective::Spectator, 1, Tick::new(1), last);
+    told.app = start_app(session, at(0));
+    let bought = || {
+        vec![EventKind::BoughtBack {
+            slot: SlotId::of::<1>(),
+        }]
+    };
+    let before = told.tick(bought(), |_| {}).len();
+    let goal = told.view.tick.index() + 50;
+    let now = at(told.now);
+    let seek = Input::Transport(Control::Seek(Tick::new(goal)));
+    told.app.push_input(now, seek).expect("a jump");
+    told.app.advance_to(now, |_| {}).expect("a jump");
+    let left = told.app.snapshot(now).news.len();
+    let on_the_way = told.tick(bought(), |view| view.tick = Tick::new(goal - 20));
+    let there = told.tick(bought(), |view| view.tick = Tick::new(goal - 1));
+    expect(
+        (before, left, on_the_way.len(), there.len()),
+        Expected::contract("only what is watched is told", (1, 0, 0, 1)),
+    );
+}
+
+/// The words of each row of the feed, as they are read from the left.
+fn rows(screen: &Screen) -> Vec<String> {
+    let ui = screen.ui();
+    let manager = panel(ui, &["combat_events", "ToastManager"]);
+    let rows = ui.descendants(manager).expect("the feed").iter();
+    let rows = rows.filter(|row| row.kind == "DOTACombatEventRow" && row.geometry.visible);
+    rows.map(|row| {
+        let pieces = ui.descendants(row.id).expect("a row").iter();
+        let mut words: Vec<_> = pieces
+            .filter(|piece| piece.geometry.visible && piece.kind == "TextRun")
+            .collect();
+        words.sort_by_key(|piece| piece.geometry.bounds().origin[0]);
+        let words = words.iter().filter_map(|piece| piece.text.as_deref());
+        words.collect::<Vec<_>>().join(" ")
+    })
+    .collect()
+}
+
+#[test]
+fn the_feed_tells_what_both_sides_do_besides_killing() {
+    let (replay, done) = recorded();
+    let pack = pack_of(native_harness(), "news", &replay);
+    let _gpu = super::gpu_permit();
+    let mut screen = watch_on(&pack, replay);
+    let told = done.iter().map(|&(what, tick)| {
+        tell(&mut screen, Input::Transport(Control::Pause), 0);
+        let before = Control::Seek(Tick::new(tick - 5));
+        tell(&mut screen, Input::Transport(before), 40);
+        tell(&mut screen, Input::Transport(Control::Resume), 105);
+        screen.save(&format!("news_{}", what.replace(' ', "_")));
+        (what, rows(&screen))
+    });
+    let told: Vec<_> = told.collect();
+    let words = [
+        ("glyph", "Radiant structures fortified"),
+        ("scan", "The Dire Scan"),
+        ("bounty", "Bounty rune"),
+        ("bottled", "bottled Haste rune"),
+        ("denied rune", "denied Regeneration rune"),
+        ("fallen by itself", "Denied"),
+        ("buyback", "bought back"),
+        ("aegis", "Aegis of the Immortal"),
+    ];
+    for ((what, rows), (of, words)) in told.iter().zip(words) {
+        expect(*what, Expected::self_check("the deeds are in order", of));
+        let is_told = rows.iter().filter(|row| row.contains(words)).count();
+        expect_that(rows, is_told == 1, words);
+    }
+    expect(told.len(), Expected::self_check("every deed", words.len()));
+}

@@ -126,6 +126,8 @@ mod scenarios {
     mod menu_screens;
     mod network;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod news;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod open_replay;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod order_marks;

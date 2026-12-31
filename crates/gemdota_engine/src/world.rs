@@ -1782,6 +1782,10 @@ impl World {
         self.records.back().map(|record| record.view.tick)
     }
 
+    pub(crate) fn latest_view(&self) -> Option<&WorldView> {
+        self.records.back().map(|record| &*record.view)
+    }
+
     fn displayed(&self, stamp: Presented) -> Result<usize, InputError> {
         let first = self.records.front().ok_or(InputError::StaleFrame)?;
         let index = stamp

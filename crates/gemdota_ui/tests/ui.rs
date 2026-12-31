@@ -13,6 +13,8 @@ mod install;
 mod layout;
 #[path = "ui/motion_and_blur.rs"]
 mod motion_and_blur;
+#[path = "ui/news.rs"]
+mod news;
 #[path = "ui/raster.rs"]
 mod raster;
 #[path = "ui/sound.rs"]

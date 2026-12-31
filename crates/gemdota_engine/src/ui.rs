@@ -3,6 +3,7 @@
 mod aghs;
 mod bar;
 pub(crate) mod controls;
+mod feed;
 mod hero_demo;
 mod item_face;
 mod items;
@@ -273,6 +274,7 @@ impl ChatLine {
                 body: PlayerText::new(body)?,
                 sender: PlayerText::new(sender)?,
                 expired: false,
+                deed: None,
             }),
             _ => None,
         };
@@ -289,6 +291,7 @@ pub struct MatchHud {
     shop: shop::Shop,
     messages: Vec<hud::Message>,
     kills: Vec<hud::Kill>,
+    news: Vec<hud::News>,
     hud: hud::Hud,
     buttons: Vec<Button>,
     ability_hosts: Vec<PanelId>,
@@ -381,6 +384,7 @@ impl MatchHud {
             shop: Default::default(),
             messages: Vec::with_capacity(hud.chat_capacity()),
             kills: Vec::new(),
+            news: Vec::new(),
             hud,
             abilities: Vec::with_capacity(buttons.len()),
             buffs: Vec::new(),
@@ -883,21 +887,7 @@ impl MatchHud {
             Phase::Ended(Outcome::Finished(Team::Dire)) => Some(hud::Winner::Dire),
             _ => None,
         };
-        self.messages.clear();
-        self.messages.extend(
-            snap.chat
-                .iter()
-                .rev()
-                .filter(|line| line.at <= snap.at && line.heard.tick.is_some())
-                .filter_map(|line| {
-                    let mut msg = line.message.clone()?;
-                    msg.expired =
-                        snap.at.nanos().saturating_sub(line.at.nanos()) >= CHAT_EXPIRE_NANOS;
-                    Some(msg)
-                })
-                .take(self.hud.chat_capacity()),
-        );
-        self.messages.reverse();
+        self.read_chat(snap, frame)?;
         if snap.authority.seek.is_some() && self.chat_active {
             self.close_chat();
         }
@@ -907,144 +897,7 @@ impl MatchHud {
             None
         };
 
-        self.kills.clear();
-        let viewer_team = if let Some(own_seat) = snap.authority.seat {
-            frame
-                .players()
-                .iter()
-                .find(|p| p.slot == own_seat)
-                .map(|p| p.team)
-                .or(match snap.viewpoint.perspective {
-                    Perspective::Team(team) => Some(team),
-                    Perspective::Spectator => None,
-                })
-        } else {
-            // Spectators keep Radiant=Ally (green) and Dire=Enemy (red) regardless of
-            // which hero is focused or which FoW perspective is selected.
-            Some(Team::Radiant)
-        };
-        let team_token = |team: Team| -> Option<LocKey> {
-            let key = match team {
-                Team::Radiant => "DOTA_GoodGuysShort",
-                Team::Dire => "DOTA_BadGuysShort",
-                Team::Neutral | Team::Demo => "DOTA_Location_Name_Neutral",
-            };
-            self.hud.ui.token(key).ok()
-        };
-        for rec in snap.kills {
-            if rec.at > snap.at {
-                continue;
-            }
-            let make_party = |p: &crate::api::KillParty| -> Result<hud::Participant, Error> {
-                let icon = p.hero.and_then(|h| {
-                    self.minimap_icons
-                        .get(&h)
-                        .or_else(|| self.hero_portraits.get(&h))
-                        .cloned()
-                });
-                let (team_prefix, name) = match &p.kind {
-                    crate::api::KillPartyKind::Hero { name } => {
-                        (None, UiText::Player(PlayerText::new(name)?))
-                    }
-                    crate::api::KillPartyKind::Team(team) => (
-                        None,
-                        UiText::Token(
-                            team_token(*team).ok_or(Error::InvalidBinding("missing team token"))?,
-                        ),
-                    ),
-                    crate::api::KillPartyKind::Courier(team) => (
-                        team_token(*team),
-                        UiText::Token(self.hud.ui.token("DOTA_Glossary_Items_Courier")?),
-                    ),
-                    crate::api::KillPartyKind::Roshan => (
-                        None,
-                        UiText::Token(
-                            self.hud
-                                .ui
-                                .token("dota_page_match_details_kill_info_roshan")?,
-                        ),
-                    ),
-                    crate::api::KillPartyKind::Tower { team, .. } => (
-                        team_token(*team),
-                        UiText::Token(
-                            self.hud
-                                .ui
-                                .token("dota_page_match_details_kill_info_tower")?,
-                        ),
-                    ),
-                    crate::api::KillPartyKind::Barracks(team) => (
-                        team_token(*team),
-                        UiText::Token(
-                            self.hud
-                                .ui
-                                .token("dota_page_match_details_kill_info_barracks")?,
-                        ),
-                    ),
-                    crate::api::KillPartyKind::Ancient(team) => (
-                        team_token(*team),
-                        UiText::Token(self.hud.ui.token("DOTA_Location_Name_Ancient")?),
-                    ),
-                    crate::api::KillPartyKind::Outpost(team) => (
-                        team_token(*team),
-                        UiText::Token(self.hud.ui.token("DOTA_OutpostName_Default")?),
-                    ),
-                };
-                Ok(hud::Participant {
-                    seat: matches!(p.kind, crate::api::KillPartyKind::Hero { .. })
-                        .then_some(p.seat)
-                        .flatten()
-                        .and_then(|seat| minimap::place_of(frame.players(), seat)),
-                    team_prefix,
-                    name,
-                    icon,
-                })
-            };
-            let side = match viewer_team {
-                Some(vt) => match rec.victim.team {
-                    Some(victim_t @ (Team::Radiant | Team::Dire)) => {
-                        if victim_t == vt {
-                            hud::Side::Enemy
-                        } else {
-                            hud::Side::Ally
-                        }
-                    }
-                    _ => match rec.killer.as_ref().and_then(|k| k.team) {
-                        Some(killer_t @ (Team::Radiant | Team::Dire)) => {
-                            if killer_t == vt {
-                                hud::Side::Ally
-                            } else {
-                                hud::Side::Enemy
-                            }
-                        }
-                        _ => hud::Side::Neutral,
-                    },
-                },
-                None => hud::Side::Neutral,
-            };
-            let killer = rec.killer.as_ref().map(make_party).transpose()?;
-            let victim = make_party(&rec.victim)?;
-            let streak = if rec.streak >= 2 && killer.is_some() {
-                let key = match rec.streak {
-                    2 => "TE_MK_DOUBLE_KILL",
-                    3 => "TE_MK_TRIPLE_KILL",
-                    4 => "TE_MK_QUAD_KILL",
-                    _ => "TE_MK_QUINTUPLE_KILL",
-                };
-                self.hud.ui.token(key).ok()
-            } else {
-                None
-            };
-            let hero = matches!(rec.victim.kind, crate::api::KillPartyKind::Hero { .. });
-            self.kills.push(hud::Kill {
-                at: ui_time(rec.at),
-                hero,
-                killer,
-                victim,
-                bounty: rec.bounty,
-                streak,
-                side,
-            });
-        }
+        self.read_feed(snap, frame)?;
 
         let courier = match player {
             Some(active_player) => {
@@ -1301,6 +1154,7 @@ impl MatchHud {
                 messages: &self.messages,
             },
             kills: &self.kills,
+            news: &self.news,
             map,
             scoreboard: self.scores.as_ref(),
             controls: hud::HudControls {

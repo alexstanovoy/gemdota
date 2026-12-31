@@ -8,7 +8,7 @@ pub use aghanim::{
     AghanimItem, AghanimStatus, Choice, MAX_OPTIONS, MAX_UPGRADES, Upgrade, UpgradeSet,
 };
 pub use channel_bar::ChannelBar;
-pub use chat::{Channel, ChatView, Message};
+pub use chat::{Channel, ChatView, Deed, Message};
 pub use minimap::{MINIMAP_FOG_LIVE, Marker, Minimap, MinimapFog, MinimapPing};
 mod controls;
 mod cursor_cooldown;
@@ -44,7 +44,7 @@ pub use scoreboard::{ScoreRow, Scoreboard};
 pub use spell_card::{ORB_KINDS, ORBS_OF_SPELL, OrbKey, SpellCard, SpellRecipe};
 pub use upgrade_picker::{PickerOption, UpgradeItem, UpgradePicker};
 mod slots;
-pub use feed::{Kill, Participant, Side};
+pub use feed::{Kill, LineValue, News, NewsLook, Participant, Side};
 pub use floaters::{Floater, FloaterKind, MAX_FLOATERS};
 pub use shop::{
     CombineNode, CombineTree, MAX_COMBINE_PARTS, MAX_COMBINE_UPGRADES, MAX_QUICKBUY_SLOTS, Offer,
@@ -113,6 +113,7 @@ pub struct HudFacts<'a> {
     pub shop: ShopView<'a>,
     /// Visible events, oldest first.
     pub kills: &'a [Kill],
+    pub news: &'a [News],
     pub abilities: &'a [AbilitySlot],
     pub inventory: Inventory,
     /// What the hand does with items.
@@ -441,6 +442,13 @@ impl Hud {
                 "kill times must be ordered and presented",
             ));
         }
+        if facts.news.last().is_some_and(|news| news.at > at)
+            || !facts.news.is_sorted_by_key(|news| news.at)
+        {
+            return Err(Error::InvalidBinding(
+                "news times must be ordered and presented",
+            ));
+        }
         self.slots
             .bind(&mut self.ui, facts.abilities, &facts.inventory)?;
         self.ui.set_map(self.minimap, facts.map.as_ref())?;
@@ -455,7 +463,7 @@ impl Hud {
         self.scores
             .bind(&mut self.ui, facts.scoreboard, &facts.top)?;
         self.shop.bind(&mut self.ui, &facts.shop)?;
-        self.feed.bind(&mut self.ui, at, facts.kills)?;
+        self.feed.bind(&mut self.ui, at, facts.kills, facts.news)?;
         self.notices.bind(&mut self.ui, at, facts.notice)?;
         self.cursor_cooldown.bind(&mut self.ui, facts.unready)?;
         self.channel_bar

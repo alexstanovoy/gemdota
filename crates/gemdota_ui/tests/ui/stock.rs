@@ -2132,6 +2132,7 @@ fn hud_chat_uses_the_installed_channel_pattern_and_never_expands_a_player_messag
     let mut hud = Hud::with_history(mount(43), 4, &[], 2).unwrap();
     let chat = [Message {
         sender: PlayerText::new("Player").unwrap(),
+        deed: None,
         body: PlayerText::new("<b>{s:persona}</b>").unwrap(),
         expired: false,
         channel: Channel::Allies,
@@ -4365,6 +4366,7 @@ fn stock_hero_pick_inspect_stats_contained_and_pick_description_settles() {
                 sender: PlayerText::new("Player2").unwrap(),
                 body: PlayerText::new("gl hf").unwrap(),
                 expired: false,
+                deed: None,
             }],
             Some("picking offlane"),
         )

@@ -94,7 +94,7 @@ const fn of_kind(kind: UnitKind) -> Option<(&'static str, i32)> {
     })
 }
 
-const fn of_rune(kind: RuneKind) -> &'static str {
+pub(super) const fn of_rune(kind: RuneKind) -> &'static str {
     match kind {
         RuneKind::Haste => "minimap_rune_haste",
         RuneKind::AmplifyDamage => "minimap_rune_dd",

@@ -4,6 +4,9 @@ use crate::{
     stock::{element, root, widget},
 };
 use heatel::panorama::StyleInclude;
+use line::Piece;
+
+mod line;
 
 /// A kill first listed later than this is history, as after a jump in a replay.
 const NEWS_MICROS: u64 = 1_000_000;
@@ -61,6 +64,86 @@ pub struct Kill {
     pub side: Side,
 }
 
+/// What stands in a place of a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LineValue {
+    Player(Participant),
+    /// Another line, which may have places of its own.
+    Line(LocKey),
+    Number(i32),
+    /// An amount with its coin, and what is said after it.
+    Gold(u32, Option<LocKey>),
+    Picture(Image),
+}
+
+/// How the stock sheet sets some news apart from the rest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NewsLook {
+    #[default]
+    Plain,
+    Buyback,
+}
+
+/// What the game tells of in the feed besides kills, in its own words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct News {
+    pub at: UiTime,
+    pub side: Side,
+    pub look: NewsLook,
+    pub line: LocKey,
+    /// What stands in the places of the line, by their names. Places for pictures of the sheet need
+    /// nothing.
+    pub values: Vec<(&'static str, LineValue)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Told<'a> {
+    Kill(&'a Kill),
+    News(&'a News),
+}
+
+impl Told<'_> {
+    fn at(self) -> UiTime {
+        match self {
+            Self::Kill(kill) => kill.at,
+            Self::News(news) => news.at,
+        }
+    }
+
+    fn kept(self) -> Entry {
+        match self {
+            Self::Kill(kill) => Entry::Kill(Box::new(kill.clone())),
+            Self::News(news) => Entry::News(news.clone()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Entry {
+    Kill(Box<Kill>),
+    News(News),
+}
+
+impl Entry {
+    fn told(&self) -> Told<'_> {
+        match self {
+            Self::Kill(kill) => Told::Kill(kill),
+            Self::News(news) => Told::News(news),
+        }
+    }
+}
+
+/// The pieces of a row that have the words of a line and the pictures of the sheet between them.
+const WORDS: [&str; 4] = ["Words0", "Words1", "Words2", "Words3"];
+const PICTURES: [&str; 2] = ["Picture0", "Picture1"];
+/// The team, the name and the picture of each of the two that a row can name.
+const NAMED: [[&str; 3]; 2] = [
+    ["KillerTeam", "Killer", "KillerIcon"],
+    ["VictimTeam", "Victim", "VictimIcon"],
+];
+/// How deep lines may stand within each other: a rune within the line of whoever took it.
+const LINE_DEPTH: usize = 2;
+
 pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), Error> {
     let mut events = stock.layout("DOTACombatEvents")?;
     let manager = element(root(&mut events)?, "ToastManager")?;
@@ -92,7 +175,12 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
         ("TextRun", "Victim", "PlayerColor"),
         ("TextRun", "Bounty", "CombatEventGold"),
         ("Image", "GoldIcon", "CombatEventGoldIcon"),
-    ] {
+        ("Image", "RuneIcon", ""),
+    ]
+    .into_iter()
+    .chain(WORDS.map(|name| ("TextRun", name, "")))
+    .chain(PICTURES.map(|name| ("Image", name, "")))
+    {
         let mut child = widget(kind, name.into());
         if !class.is_empty() {
             child.classes.push(class.into());
@@ -104,7 +192,10 @@ pub(super) fn compose(stock: &mut Stock<'_>, doc: &mut Document) -> Result<(), E
 
 struct Row {
     panel: PanelId,
-    event: Option<Kill>,
+    label: PanelId,
+    /// The pieces of the row in the order of a kill.
+    pieces: Vec<PanelId>,
+    event: Option<Entry>,
 }
 
 pub(super) struct Feed {
@@ -121,17 +212,20 @@ impl Feed {
                 .and_then(crate::motion::micros)
                 .filter(|&n| n > 0)
                 .ok_or(Error::InvalidBinding("invalid ToastManager duration"))? as u64;
-        let rows: Vec<_> = ui
-            .descendants(manager)?
-            .iter()
-            .filter(|p| p.kind == "DOTACombatEventRow")
-            .map(|p| Row {
-                panel: p.id,
+        let panels = ui.descendants(manager)?.iter();
+        let panels = panels.filter(|panel| panel.kind == "DOTACombatEventRow");
+        let panels: Vec<_> = panels.map(|panel| panel.id).collect();
+        let mut rows = Vec::with_capacity(panels.len());
+        for panel in panels {
+            ui.set_visible(panel, false)?;
+            let label = ui.resolve(panel, "EventLabel")?;
+            let pieces = ui.nodes[label.index()].children.iter();
+            rows.push(Row {
+                panel,
+                label,
+                pieces: pieces.map(|&piece| ui.rows[piece].id).collect(),
                 event: None,
-            })
-            .collect();
-        for row in &rows {
-            ui.set_visible(row.panel, false)?;
+            });
         }
         Ok(Self { rows, duration })
     }
@@ -139,88 +233,99 @@ impl Feed {
     pub fn deadline(&self) -> Option<UiTime> {
         let oldest = self.rows.first()?.event.as_ref()?;
         Some(UiTime::from_micros(
-            oldest.at.as_micros().saturating_add(self.duration),
+            oldest.told().at().as_micros().saturating_add(self.duration),
         ))
     }
 
-    pub fn bind(&mut self, ui: &mut Ui, at: UiTime, kills: &[Kill]) -> Result<(), Error> {
-        let events = kills
-            .iter()
-            .rev()
-            .take(self.rows.len())
-            .take_while(|e| at.as_micros() - e.at.as_micros() < self.duration)
-            .count();
-        let start = kills.len() - events;
+    /// Both are told oldest first.
+    pub fn bind(
+        &mut self,
+        ui: &mut Ui,
+        at: UiTime,
+        kills: &[Kill],
+        news: &[News],
+    ) -> Result<(), Error> {
+        let is_shown = |event: &Told<'_>| at.as_micros() - event.at().as_micros() < self.duration;
+        let kills = kills.iter().map(Told::Kill);
+        let events = kills.chain(news.iter().map(Told::News));
+        let mut events: Vec<_> = events.filter(is_shown).collect();
+        events.sort_by_key(|event| event.at());
+        let start = events.len().saturating_sub(self.rows.len());
         for n in 0..self.rows.len() {
-            let kill = kills.get(start + n);
-            if self.rows[n].event.as_ref() == kill {
-                if kill.is_none() {
+            let event = events.get(start + n).copied();
+            if self.rows[n].event.as_ref().map(Entry::told) == event {
+                if event.is_none() {
                     break;
                 }
                 continue;
             }
             let panel = self.rows[n].panel;
-            ui.set_visible(panel, kill.is_some())?;
-            if let Some(k) = kill {
-                Self::fill(ui, panel, k)?;
-                // Older kills leave from the top, so the rest move up.
-                let listed = self.rows[n..].iter().any(|row| row.event.as_ref() == kill);
-                let age = at.as_micros() - k.at.as_micros();
+            ui.set_visible(panel, event.is_some())?;
+            if let Some(event) = event {
+                self.rows[n].fill(ui, event)?;
+                // Older ones leave from the top, so the rest move up.
+                let told = |row: &Row| row.event.as_ref().map(Entry::told) == Some(event);
+                let listed = self.rows[n..].iter().any(told);
+                let age = at.as_micros() - event.at().as_micros();
                 let news = !listed && age <= NEWS_MICROS;
                 ui.reuse(panel, if news { Reuse::New } else { Reuse::Moved })?;
             }
-            self.rows[n].event = kill.cloned();
+            self.rows[n].event = event.map(Told::kept);
         }
         Ok(())
     }
+}
 
-    fn fill(ui: &mut Ui, host: PanelId, kill: &Kill) -> Result<(), Error> {
+impl Row {
+    fn fill(&self, ui: &mut Ui, event: Told<'_>) -> Result<(), Error> {
+        let (side, look) = match event {
+            Told::Kill(kill) => (kill.side, NewsLook::Plain),
+            Told::News(news) => (news.side, news.look),
+        };
+        let is_kill = matches!(event, Told::Kill(kill) if kill.hero);
+        let host = self.panel;
         ui.trigger_class(host, "ToastVisible")?;
-        ui.toggle(host, "event_dota_player_kill", kill.hero)?;
-        ui.toggle(host, "AllyEvent", kill.side == Side::Ally)?;
-        ui.toggle(host, "EnemyEvent", kill.side == Side::Enemy)?;
-        for (team_id, name, icon, who) in [
-            ("KillerTeam", "Killer", "KillerIcon", kill.killer.as_ref()),
-            ("VictimTeam", "Victim", "VictimIcon", Some(&kill.victim)),
-        ] {
-            let team_run = ui.resolve(host, team_id)?;
-            let prefix = who.and_then(|p| p.team_prefix.clone()).map(UiText::Token);
-            let has_prefix = prefix.is_some();
-            ui.set_visible(team_run, has_prefix)?;
-            ui.native_text(team_run, prefix)?;
-            let text = ui.resolve(host, name)?;
-            ui.set_visible(text, who.is_some())?;
-            ui.native_text(text, who.map(|p| p.name.clone()))?;
-            ui.set_panel_placement(
-                text,
-                PanelPlacement {
-                    margin_left: has_prefix.then_some(LayoutUnit::px(WORD_GAP_PX)),
-                    ..PanelPlacement::default()
-                },
-            )?;
-            let seat = who.and_then(|p| p.seat);
-            for (n, class) in SEAT_CLASSES.iter().enumerate() {
-                ui.toggle(text, class, seat == Some(n))?;
+        ui.toggle(host, "event_dota_player_kill", is_kill)?;
+        ui.toggle(host, "event_bought_back", look == NewsLook::Buyback)?;
+        ui.toggle(host, "AllyEvent", side == Side::Ally)?;
+        ui.toggle(host, "EnemyEvent", side == Side::Enemy)?;
+        for &piece in &self.pieces {
+            ui.set_visible(piece, false)?;
+            ui.native_text(piece, None)?;
+        }
+        match event {
+            Told::Kill(kill) => {
+                ui.reorder_children(self.label, &self.pieces)?;
+                self.fill_kill(ui, kill)
             }
-            let picture = ui.resolve(host, icon)?;
-            let source = who.and_then(|p| p.icon.clone());
-            ui.set_visible(picture, source.is_some())?;
-            ui.bind_image(picture, source)?;
+            Told::News(news) => {
+                let mut line = Line::default();
+                line.write(ui, host, &news.line, &news.values, LINE_DEPTH)?;
+                let unused = self
+                    .pieces
+                    .iter()
+                    .filter(|piece| !line.used.contains(piece));
+                let order: Vec<_> = line.used.iter().chain(unused).copied().collect();
+                ui.reorder_children(self.label, &order)
+            }
+        }
+    }
+
+    fn fill_kill(&self, ui: &mut Ui, kill: &Kill) -> Result<(), Error> {
+        let host = self.panel;
+        for (names, who) in NAMED.iter().zip([kill.killer.as_ref(), Some(&kill.victim)]) {
+            if let Some(who) = who {
+                name(ui, host, names, who, false)?;
+            }
         }
         let streak = ui.resolve(host, "KillerStreak")?;
         let streak_text = kill.streak.clone().map(UiText::Token);
         let has_streak = streak_text.is_some();
         ui.set_visible(streak, has_streak)?;
         ui.native_text(streak, streak_text)?;
-        ui.set_panel_placement(
-            streak,
-            PanelPlacement {
-                margin_left: (has_streak && kill.killer.is_some())
-                    .then_some(LayoutUnit::px(WORD_GAP_PX)),
-                ..PanelPlacement::default()
-            },
-        )?;
+        ui.set_panel_placement(streak, after(has_streak && kill.killer.is_some()))?;
         let kill_icon = ui.resolve(host, "KillIcon")?;
+        ui.set_visible(kill_icon, true)?;
         ui.set_panel_placement(
             kill_icon,
             PanelPlacement {
@@ -233,9 +338,166 @@ impl Feed {
                 ..PanelPlacement::default()
             },
         )?;
-        let bounty = ui.resolve(host, "Bounty")?;
-        ui.set_visible(bounty, kill.bounty.is_some())?;
-        ui.native_text(bounty, kill.bounty.map(UiText::Unsigned))?;
-        ui.set_visible(ui.resolve(host, "GoldIcon")?, kill.bounty.is_some())
+        kill.bounty.map_or(Ok(()), |bounty| {
+            pay(ui, host, bounty)?;
+            Ok(())
+        })
+    }
+}
+
+/// Where a piece stands that a space may part from the one before.
+fn after(is_apart: bool) -> PanelPlacement {
+    PanelPlacement {
+        margin_left: is_apart.then_some(LayoutUnit::px(WORD_GAP_PX)),
+        ..PanelPlacement::default()
+    }
+}
+
+/// Shows who takes part in the pieces of these names, and tells which they are in their order.
+fn name(
+    ui: &mut Ui,
+    host: PanelId,
+    [team, name, icon]: &[&str; 3],
+    who: &Participant,
+    is_apart: bool,
+) -> Result<[PanelId; 3], Error> {
+    let picture = ui.resolve(host, icon)?;
+    ui.set_visible(picture, who.icon.is_some())?;
+    ui.bind_image(picture, who.icon.clone())?;
+    ui.set_panel_placement(picture, after(is_apart))?;
+    let is_apart = is_apart && who.icon.is_none();
+    let team = ui.resolve(host, team)?;
+    let has_team = who.team_prefix.is_some();
+    ui.set_visible(team, has_team)?;
+    ui.native_text(team, who.team_prefix.clone().map(UiText::Token))?;
+    ui.set_panel_placement(team, after(is_apart))?;
+    let text = ui.resolve(host, name)?;
+    ui.set_visible(text, true)?;
+    ui.native_text(text, Some(who.name.clone()))?;
+    ui.set_panel_placement(text, after(is_apart || has_team))?;
+    for (n, class) in SEAT_CLASSES.iter().enumerate() {
+        ui.toggle(text, class, who.seat == Some(n))?;
+    }
+    Ok([picture, team, text])
+}
+
+/// Shows gold with its coin.
+fn pay(ui: &mut Ui, host: PanelId, gold: u32) -> Result<[PanelId; 2], Error> {
+    let bounty = ui.resolve(host, "Bounty")?;
+    ui.set_visible(bounty, true)?;
+    ui.native_text(bounty, Some(UiText::Unsigned(gold)))?;
+    let coin = ui.resolve(host, "GoldIcon")?;
+    ui.set_visible(coin, true)?;
+    Ok([bounty, coin])
+}
+
+/// A line of the game as it is written into the pieces of a row.
+#[derive(Default)]
+struct Line {
+    /// The pieces that have something of it, in its order.
+    used: Vec<PanelId>,
+    words: usize,
+    pictures: usize,
+    named: usize,
+}
+
+impl Line {
+    fn write(
+        &mut self,
+        ui: &mut Ui,
+        host: PanelId,
+        line: &LocKey,
+        values: &[(&'static str, LineValue)],
+        depth: usize,
+    ) -> Result<(), Error> {
+        let locale = ui.locale.clone();
+        let text = locale.get(line).unwrap_or_default();
+        for part in line::parts(text) {
+            let is_apart = part.is_apart;
+            match part.piece {
+                Piece::Words(words) => self.say(ui, host, &words, is_apart)?,
+                Piece::Place(place) => {
+                    if let Some(class) = line::picture_class(place) {
+                        self.picture(ui, host, class, is_apart)?;
+                        continue;
+                    }
+                    let value = values.iter().find(|(name, _)| *name == place);
+                    match value.map(|(_, value)| value) {
+                        Some(LineValue::Player(who)) => self.name(ui, host, who, is_apart)?,
+                        Some(LineValue::Number(number)) => {
+                            self.say(ui, host, &number.to_string(), is_apart)?;
+                        }
+                        Some(LineValue::Gold(gold, whose)) => {
+                            self.used.extend(pay(ui, host, *gold)?);
+                            if let Some(whose) = whose.as_ref().and_then(|whose| locale.get(whose))
+                            {
+                                self.say(ui, host, whose, true)?;
+                            }
+                        }
+                        Some(LineValue::Picture(image)) => {
+                            let picture = ui.resolve(host, "RuneIcon")?;
+                            ui.bind_image(picture, Some(image.clone()))?;
+                            self.show(ui, picture)?;
+                        }
+                        Some(LineValue::Line(line)) if depth > 1 => {
+                            self.write(ui, host, line, values, depth - 1)?;
+                        }
+                        _ => (),
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn show(&mut self, ui: &mut Ui, piece: PanelId) -> Result<(), Error> {
+        self.used.push(piece);
+        ui.set_visible(piece, true)
+    }
+
+    fn say(
+        &mut self,
+        ui: &mut Ui,
+        host: PanelId,
+        words: &str,
+        is_apart: bool,
+    ) -> Result<(), Error> {
+        let piece = WORDS.get(self.words).ok_or(Error::Limit("feed words"))?;
+        self.words += 1;
+        let piece = ui.resolve(host, piece)?;
+        ui.set_rich_html(piece, Some(words))?;
+        ui.set_panel_placement(piece, after(is_apart))?;
+        self.show(ui, piece)
+    }
+
+    fn picture(
+        &mut self,
+        ui: &mut Ui,
+        host: PanelId,
+        class: &str,
+        is_apart: bool,
+    ) -> Result<(), Error> {
+        let piece = PICTURES.get(self.pictures);
+        let piece = piece.ok_or(Error::Limit("feed pictures"))?;
+        self.pictures += 1;
+        let piece = ui.resolve(host, piece)?;
+        for own in line::picture_classes() {
+            ui.toggle(piece, own, own == class)?;
+        }
+        ui.set_panel_placement(piece, after(is_apart))?;
+        self.show(ui, piece)
+    }
+
+    fn name(
+        &mut self,
+        ui: &mut Ui,
+        host: PanelId,
+        who: &Participant,
+        is_apart: bool,
+    ) -> Result<(), Error> {
+        let names = NAMED.get(self.named).ok_or(Error::Limit("feed names"))?;
+        self.named += 1;
+        self.used.extend(name(ui, host, names, who, is_apart)?);
+        Ok(())
     }
 }

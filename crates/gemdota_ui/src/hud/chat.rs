@@ -11,6 +11,22 @@ pub enum Channel {
     Spectator,
 }
 
+/// What a player did that the game tells in the chat by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deed {
+    BoughtBack,
+    Paused,
+}
+
+impl Deed {
+    const fn line(self) -> &'static str {
+        match self {
+            Self::BoughtBack => "DOTA_Chat_BuyBack",
+            Self::Paused => "DOTA_Chat_Paused",
+        }
+    }
+}
+
 impl Channel {
     fn token(self, ui: &Ui) -> Result<LocKey, Error> {
         ui.token(match self {
@@ -21,12 +37,17 @@ impl Channel {
     }
 }
 
+/// The place of the player in a line of the game.
+const DOER: &str = "%s1";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub channel: Channel,
     pub sender: PlayerText,
     pub body: PlayerText,
     pub expired: bool,
+    /// What the sender did, instead of a message, with the place of the sender among the ten.
+    pub deed: Option<(Deed, Option<usize>)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -135,16 +156,11 @@ impl Chat {
             }
             ui.set_visible(*id, message.is_some())?;
             if let Some(message) = message {
-                let fresh = old
-                    .as_ref()
-                    .is_none_or(|prev| prev.sender != message.sender || prev.body != message.body);
-                ui.set_token(*id, Some(ui.token("DOTA_ChatMessage_Default")?))?;
-                ui.string(*id, "target", UiText::Token(message.channel.token(ui)?))?;
-                for key in ["event_crest", "battle_cup_icon", "new_player_icon"] {
-                    ui.string(*id, key, UiText::Player(PlayerText::default()))?;
-                }
-                ui.string(*id, "persona", UiText::Player(message.sender.clone()))?;
-                ui.string(*id, "message", UiText::Player(message.body.clone()))?;
+                let fresh = old.as_ref().is_none_or(|prev| {
+                    (&prev.sender, &prev.body, prev.deed)
+                        != (&message.sender, &message.body, message.deed)
+                });
+                Self::write(ui, *id, message)?;
                 ui.toggle(*id, "Expired", message.expired)?;
                 if fresh {
                     ui.restart_animation(*id)?;
@@ -158,5 +174,27 @@ impl Chat {
             *old = message.cloned();
         }
         Ok(())
+    }
+
+    fn write(ui: &mut Ui, line: PanelId, message: &Message) -> Result<(), Error> {
+        if let Some((deed, seat)) = message.deed {
+            let token = ui.token(deed.line())?;
+            let locale = ui.locale.clone();
+            let seat = seat.map(|seat| format!(" PlayerSlot{seat}"));
+            let doer = format!(
+                r#"<span class="PlayerColor{}">{{s:persona}}</span>"#,
+                seat.unwrap_or_default()
+            );
+            let told = locale.get(&token).unwrap_or_default().replace(DOER, &doer);
+            ui.set_rich_html(line, Some(&told))?;
+        } else {
+            ui.set_token(line, Some(ui.token("DOTA_ChatMessage_Default")?))?;
+            ui.string(line, "target", UiText::Token(message.channel.token(ui)?))?;
+            for key in ["event_crest", "battle_cup_icon", "new_player_icon"] {
+                ui.string(line, key, UiText::Player(PlayerText::default()))?;
+            }
+            ui.string(line, "message", UiText::Player(message.body.clone()))?;
+        }
+        ui.string(line, "persona", UiText::Player(message.sender.clone()))
     }
 }

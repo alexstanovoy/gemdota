@@ -28,9 +28,10 @@ mod world;
 
 pub mod api {
     pub use super::app::{
-        AppError, Authority, ClientApp, DraftAction, Egress, Input, KillParty, KillPartyKind,
-        KillRecord, LobbyView, MatchSnapshot, OrderRules, Outcome, PauseRight, Perspectives, Phase,
-        PlaybackStatus, Reposition, SessionPort, Start, Transmission, Update, Viewpoint,
+        AegisFate, AppError, Authority, ClientApp, DraftAction, Egress, Input, KillParty,
+        KillPartyKind, KillRecord, LobbyView, MatchSnapshot, News, NewsRecord, OrderRules, Outcome,
+        PauseRight, Perspectives, Phase, PlaybackStatus, Reposition, RuneFate, SessionPort, Start,
+        Transmission, Update, Viewpoint,
     };
     pub use super::assets::{AssetError, AssetEvent, ResidentAppearance};
     pub use super::camera::{CameraRig, TerrainGrid};

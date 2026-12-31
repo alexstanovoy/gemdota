@@ -144,6 +144,7 @@ fn inactive_chat_keeps_its_text_without_intercepting_the_map() {
         sender: PlayerText::new("june").unwrap(),
         body: PlayerText::new("mid").unwrap(),
         expired: false,
+        deed: None,
     }];
     let mut input = HudFacts {
         chat: ChatView {
