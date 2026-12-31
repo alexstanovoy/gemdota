@@ -22,6 +22,7 @@ use dotaoss_proto::{
     UnitTemplateId, WorldView,
 };
 
+mod last_seen;
 mod news;
 pub use news::{AegisFate, News, NewsRecord, RuneFate};
 
@@ -484,6 +485,7 @@ pub struct ClientApp<S> {
     kills: VecDeque<KillRecord>,
     news: news::NewsDesk,
     known_heroes: BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+    last_seen: last_seen::LastSeen,
     multikills: BTreeMap<SlotId, (GameTime, u8)>,
     reposition_target: Option<Tick>,
     world: Option<World>,
@@ -516,6 +518,7 @@ impl<S: SessionPort> ClientApp<S> {
             kills: VecDeque::with_capacity(KILL_FEED_HISTORY),
             news: news::NewsDesk::default(),
             known_heroes: BTreeMap::new(),
+            last_seen: last_seen::LastSeen::default(),
             multikills: BTreeMap::new(),
             reposition_target: None,
             world: None,
@@ -546,6 +549,7 @@ impl<S: SessionPort> ClientApp<S> {
         self.kills.clear();
         self.news.clear();
         self.known_heroes.clear();
+        self.last_seen.clear();
         self.multikills.clear();
         self.reposition_target = None;
         self.world = None;
@@ -1029,6 +1033,7 @@ impl<S: SessionPort> ClientApp<S> {
                     }
                 } else {
                     self.squad.enter(start.match_id);
+                    self.last_seen.clear();
                     self.world = Some(World::start(&start, at));
                     self.viewpoint.perspective = start.perspective;
                     self.phase = Phase::Starting;
@@ -1041,6 +1046,7 @@ impl<S: SessionPort> ClientApp<S> {
                 let placed = self.resources.placed_units(world.map_id());
                 let prev_perspective = world.perspective();
                 let known_heroes = &mut self.known_heroes;
+                let last_seen = &mut self.last_seen;
                 let multikills = &mut self.multikills;
                 let news = &mut self.news;
                 let reposition_target = &mut self.reposition_target;
@@ -1048,6 +1054,7 @@ impl<S: SessionPort> ClientApp<S> {
                 world
                     .ingest(at, view, &events, scan, allowed, |ctx| {
                         update_known_heroes(ctx.view(), known_heroes);
+                        last_seen.watch(ctx.view());
                         let suppress = reposition_target.is_some_and(|target| ctx.tick() < target);
                         if !suppress {
                             *reposition_target = None;
@@ -1056,6 +1063,7 @@ impl<S: SessionPort> ClientApp<S> {
                                 &ctx,
                                 lobby,
                                 known_heroes,
+                                last_seen,
                                 multikills,
                                 &mut new_kills,
                             );
@@ -1077,6 +1085,7 @@ impl<S: SessionPort> ClientApp<S> {
                     self.news.clear();
                     self.multikills.clear();
                     self.known_heroes.clear();
+                    self.last_seen.clear();
                 }
                 let scripts = self.resources.match_descriptor();
                 let scripts = scripts.map_or(&[][..], |all| &all.unit_combat_meta);
@@ -1499,6 +1508,7 @@ impl<S: SessionPort> ClientApp<S> {
                 self.news.clear();
                 self.multikills.clear();
                 self.known_heroes.clear();
+                self.last_seen.clear();
                 self.reposition_target = Some(clamped);
                 if matches!(self.phase, Phase::Ended(_)) {
                     self.phase = Phase::Starting;
@@ -1541,6 +1551,7 @@ impl<S: SessionPort> ClientApp<S> {
             self.news.clear();
             self.multikills.clear();
             self.known_heroes.clear();
+            self.last_seen.clear();
             self.reposition_target = Some(tick);
             if matches!(self.phase, Phase::Ended(_)) {
                 self.phase = Phase::Starting;
@@ -1638,6 +1649,7 @@ fn collect_kill_records(
     ctx: &TickContext<'_>,
     lobby: LobbyView<'_>,
     known_heroes: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+    last_seen: &last_seen::LastSeen,
     multikills: &mut BTreeMap<SlotId, (GameTime, u8)>,
     out: &mut Vec<KillRecord>,
 ) {
@@ -1671,41 +1683,23 @@ fn collect_kill_records(
                         .fold(0i32, i32::saturating_add);
                     (sum > 0).then_some(sum as u32)
                 };
-                let victim = if let Some(hero) =
-                    resolve_hero_party(*unit, view, lobby, known_heroes)
-                {
-                    // A denial is told in words of its own.
-                    if *denied {
-                        continue;
-                    }
-                    hero
-                } else if let Some(u) = view.and_then(|v| v.units.iter().find(|u| u.id == *unit))
-                    && !u.is_illusion
-                {
-                    let kind = match u.kind {
-                        UnitKind::Courier => KillPartyKind::Courier(u.team),
-                        UnitKind::Roshan => KillPartyKind::Roshan,
-                        // One that has stood its time has no killer.
-                        UnitKind::Ward | UnitKind::WardSentry if killer.is_some() && !denied => {
-                            let Some(template) = u.template else {
-                                continue;
-                            };
-                            KillPartyKind::Ward {
-                                team: u.team,
-                                template,
-                            }
+                let victim =
+                    if let Some(hero) = resolve_hero_party(*unit, view, lobby, known_heroes) {
+                        // A denial is told in words of its own.
+                        if *denied {
+                            continue;
                         }
-                        _ => continue,
+                        hero
+                    } else if let Some(fallen) = last_seen.party(*unit) {
+                        // A ward that has stood its time has no killer.
+                        let is_ward = matches!(fallen.kind, KillPartyKind::Ward { .. });
+                        if is_ward && (killer.is_none() || *denied) {
+                            continue;
+                        }
+                        fallen.clone()
+                    } else {
+                        continue;
                     };
-                    KillParty {
-                        seat: u.owner,
-                        hero: None,
-                        kind,
-                        team: Some(u.team),
-                    }
-                } else {
-                    continue;
-                };
                 let killer_entity = credited_hero.as_deref().copied().or(*killer);
                 let killer_party = killer_entity.and_then(|k| {
                     resolve_hero_party(k, view, lobby, known_heroes).or_else(|| {

@@ -7,12 +7,13 @@ use super::{
     screen::{Screen, at},
 };
 use dotaoss_proto::{
-    Cheat, CheatGold, EntityId, EventKind, HeroId, ItemId, ObjectiveKind, RadarView, RuneKind,
-    SlotId, Target, Team, Ticks, UnitKind, Vec2, WorldView,
+    Cheat, CheatGold, EntityId, EventKind, HeroId, ItemId, ItemSlot, ItemView, ObjectiveKind,
+    RadarView, RuneKind, SlotId, Target, Team, Ticks, UnitKind, UnitTemplateId, UnitView, Vec2,
+    WorldView,
 };
 use gemdota_engine::api::{
-    Action, AegisFate, ClientApp, Control, Input, KillParty, KillPartyKind, News, Perspective,
-    Phase, RuneFate, Tick,
+    Action, AegisFate, ClientApp, Control, Input, KillParty, KillPartyKind, News, NewsRecord,
+    Perspective, Phase, RuneFate, Tick,
 };
 use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
 use gemdota_scratch::Scratch;
@@ -110,6 +111,8 @@ fn play(play: &mut Play) {
     play.deed("fallen by itself", 1, Action::Setup(Cheat::Suicide));
     play.deed("buyback", 1, Action::Buyback);
     aegis(play);
+    denied_tower(play);
+    felled_ward(play);
 }
 
 /// Roshan falls to Radiant, whose hero takes the Aegis.
@@ -126,6 +129,41 @@ fn aegis(play: &mut Play) {
     let aegis = loot.iter().find(|loot| loot.item == ItemId::AEGIS);
     let aegis = aegis.expect("the Aegis on the ground").id;
     play.deed("aegis", 0, Action::Take(aegis));
+}
+
+/// A tower of Radiant falls to its own hero.
+fn denied_tower(play: &mut Play) {
+    let units = play.view().units;
+    let is_own = |unit: &&UnitView| unit.kind == UnitKind::Tower && unit.team == Team::Radiant;
+    let target = Target::Unit(units.iter().find(is_own).expect("an own tower").id);
+    let destroy = Action::Setup(Cheat::Destroy { target });
+    play.deed("denied tower", 0, destroy);
+}
+
+/// A ward of Dire falls to the hero of Radiant, who sees it with a gem.
+fn felled_ward(play: &mut Play) {
+    let at = rune_spot();
+    let gem = item("item_gem");
+    let ward = item("item_ward_observer");
+    for (player, item) in [(0, gem), (1, ward)] {
+        play.cheat(player, Cheat::Teleport { at });
+        play.cheat(player, Cheat::Item { item });
+    }
+    play.pass(DONE);
+    let hero = play.players[1].frame().snapshot().clone();
+    let hero = hero.units.iter();
+    let mut lina = hero.filter(|unit| unit.hero == Some(HeroId::LINA));
+    let held = &lina.next().expect("the own hero").items;
+    let is_ward = |held: &Option<ItemView>| held.as_ref().is_some_and(|held| held.id == ward);
+    let slot = held.iter().position(is_ward).expect("a ward in the bag");
+    let slot = ItemSlot::new(slot as u8).expect("a slot");
+    play.order(1, Action::Use(slot, Target::Pos(at)));
+    play.pass(DONE);
+    let units = play.view().units;
+    let ward = units.iter().find(|unit| unit.kind == UnitKind::Ward);
+    let target = Target::Unit(ward.expect("the ward in sight").id);
+    let destroy = Action::Setup(Cheat::Destroy { target });
+    play.deed("felled ward", 0, destroy);
 }
 
 /// The recording of the deeds and when each of them was done.
@@ -372,7 +410,11 @@ fn deeds_of_dire([axe, lina]: [EntityId; 2]) -> Vec<EventKind> {
         pose: None,
         audience: None,
     };
-    let banner = dotaoss_core::item_by_key("item_roshans_banner").expect("a banner");
+    let placed = |key| EventKind::ItemPlaced {
+        item: item(key),
+        team,
+        at,
+    };
     vec![
         EventKind::BoughtBack {
             slot: SlotId::of::<1>(),
@@ -392,11 +434,9 @@ fn deeds_of_dire([axe, lina]: [EntityId; 2]) -> Vec<EventKind> {
             objective: ObjectiveKind::Roshan,
             team,
         },
-        EventKind::ItemPlaced {
-            item: banner,
-            team,
-            at,
-        },
+        placed("item_roshans_banner"),
+        // Of nothing else that is put somewhere the feed tells.
+        placed("item_ward_sentry"),
         EventKind::Captured {
             unit: lina,
             team,
@@ -471,6 +511,109 @@ fn a_jump_in_a_recording_leaves_no_news_of_the_time_before_it() {
     );
 }
 
+/// What the feed of a player has by now: who fell, and what fell to its own side.
+fn fallen(client: &mut Client) -> (Vec<KillPartyKind>, Vec<KillPartyKind>) {
+    let now = client.now();
+    let seen = client.app().snapshot(now);
+    let kills = seen.kills.iter().map(|kill| kill.victim.kind.clone());
+    let denied = seen.news.iter().filter_map(|record| match &record.news {
+        News::Denied { fallen, .. } => Some(fallen.kind.clone()),
+        _ => None,
+    });
+    (kills.collect(), denied.collect())
+}
+
+/// The server has both off the map by the end of the tick on which they fall.
+#[test]
+fn a_denied_tower_and_a_felled_ward_are_told_to_both_sides_by_the_match_itself() {
+    let server = Server::match_cheats();
+    let players = server.playing([HeroId::AXE, HeroId::LINA]);
+    let mut play = Play {
+        players,
+        done: Vec::new(),
+    };
+    play.cheat(0, Cheat::StartGame);
+    play.cheat(0, Cheat::CreepSpawning { on: false });
+    play.pass(DONE);
+    denied_tower(&mut play);
+    felled_ward(&mut play);
+    let ward = UnitTemplateId::of_key("npc_dota_observer_wards");
+    let kills = vec![KillPartyKind::Ward {
+        team: Team::Dire,
+        template: ward.expect("a stock unit"),
+    }];
+    let denied = vec![KillPartyKind::Tower {
+        team: Team::Radiant,
+        tier: Some(1),
+    }];
+    expect(
+        play.players.each_mut().map(fallen),
+        Expected::contract(
+            "both sides hear of the ward and of the tower, once each",
+            [(kills.clone(), denied.clone()), (kills, denied)],
+        ),
+    );
+}
+
+impl Told {
+    /// A unit of Dire that the match counts among the wards.
+    fn stand(&mut self, index: u32, template: &str) -> EntityId {
+        let id = EntityId::new(index, 1);
+        let any = self.view.units[0].clone();
+        self.view.units.push(UnitView {
+            id,
+            kind: UnitKind::Ward,
+            team: Team::Dire,
+            hero: None,
+            owner: None,
+            template: Some(UnitTemplateId::of_key(template).expect(template)),
+            ..any
+        });
+        id
+    }
+
+    /// The hero of Radiant brings a unit down, which is off the map by then. How many kills the
+    /// feed has.
+    fn bring_down(&mut self, unit: EntityId) -> usize {
+        let died = EventKind::Died {
+            unit,
+            killer: Some(self.hero(0)),
+            denied: false,
+            assists: 0,
+            credited_hero: None,
+            pose: None,
+            audience: None,
+        };
+        self.tick(vec![died], |view| {
+            view.units.retain(|seen| seen.id != unit);
+        });
+        self.app.snapshot(self::at(self.now)).kills.len()
+    }
+}
+
+#[test]
+fn of_all_that_a_match_counts_among_the_wards_only_those_that_see_are_told_of() {
+    let mut told = Told::new();
+    let keys = [
+        "npc_dota_techies_land_mine",
+        "npc_dota_observer_wards",
+        "npc_dota_shadow_shaman_ward_1",
+        "npc_dota_sentry_wards",
+    ];
+    let mut indices = 5_000..;
+    let kills = keys.map(|key| {
+        let unit = told.stand(indices.next().expect("a number"), key);
+        told.tick(Vec::new(), |_| {});
+        // It is out of sight for a while before it falls.
+        told.tick(Vec::new(), |view| view.units.retain(|seen| seen.id != unit));
+        told.bring_down(unit)
+    });
+    expect(
+        kills,
+        Expected::contract("a mine and a serpent are no news", [0, 1, 1, 2]),
+    );
+}
+
 /// The words of each row of the feed, as they are read from the left.
 fn rows(screen: &Screen) -> Vec<String> {
     let ui = screen.ui();
@@ -513,6 +656,8 @@ fn the_feed_tells_what_both_sides_do_besides_killing() {
         ("fallen by itself", "Denied"),
         ("buyback", "bought back"),
         ("aegis", "Aegis of the Immortal"),
+        ("denied tower", "Tower"),
+        ("felled ward", "Observer Ward"),
     ];
     for ((what, rows), (of, words)) in told.iter().zip(words) {
         expect(*what, Expected::self_check("the deeds are in order", of));

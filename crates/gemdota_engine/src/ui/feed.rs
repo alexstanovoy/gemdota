@@ -181,7 +181,11 @@ impl MatchHud {
             }
             KillPartyKind::Ancient(team) => (Some(*team), "DOTA_Location_Name_Ancient"),
             KillPartyKind::Outpost(team) => (Some(*team), "DOTA_OutpostName_Default"),
-            KillPartyKind::Ward { template, .. } => (None, template.key().unwrap_or_default()),
+            KillPartyKind::Ward { team, template } => {
+                // A language that has no word for it has one for whose it was.
+                let name = template.key().filter(|name| self.token(name).is_ok());
+                (None, name.unwrap_or(team_token(*team)))
+            }
         };
         Ok(hud::Participant {
             seat: None,

@@ -8,6 +8,7 @@ use alloc::{
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
+use dotaoss_core::BANNER_WARDS;
 use dotaoss_proto::{
     EntityId, EventKind, HeroId, ItemId, ObjectiveKind, PauseView, RuneKind, SlotId, Team,
     UnitKind, WorldView,
@@ -147,7 +148,7 @@ impl NewsDesk {
             {
                 self.roshan_fell_to = *team;
             }
-            news.extend(self.news_of(fact.event(), players));
+            news.extend(self.news_of(fact.event(), players, context));
         }
         for news in news {
             self.tell(at, news);
@@ -203,7 +204,12 @@ impl NewsDesk {
         news
     }
 
-    fn news_of(&self, event: &EventKind, players: Players<'_>) -> Option<News> {
+    fn news_of(
+        &self,
+        event: &EventKind,
+        players: Players<'_>,
+        context: &TickContext<'_>,
+    ) -> Option<News> {
         Some(match event {
             EventKind::BoughtBack { slot } => News::BoughtBack(players.by_seat(*slot)?),
             EventKind::RuneActivated {
@@ -250,37 +256,59 @@ impl NewsDesk {
                 objective: ObjectiveKind::Roshan,
                 team,
             } => News::RoshanRoared(*team),
-            // Only the banner of Roshan is told of where it is put.
-            EventKind::ItemPlaced { team, .. } => News::BannerPlanted(*team),
+            EventKind::ItemPlaced { item, team, .. } if is_banner(*item) => {
+                News::BannerPlanted(*team)
+            }
             EventKind::Captured { team, .. } => News::OutpostCaptured(*team),
             EventKind::Died {
                 unit,
                 killer,
                 denied: true,
                 ..
-            } => denial(*unit, *killer, players)?,
+            } => denial(*unit, *killer, players, context)?,
             _ => return None,
         })
     }
 }
 
-fn denial(unit: EntityId, killer: Option<EntityId>, players: Players<'_>) -> Option<News> {
-    let tower = || {
-        let mut units = players.view?.units.iter();
-        let tower = units.find(|seen| seen.id == unit && seen.kind == UnitKind::Tower)?;
-        Some(KillParty {
-            seat: None,
-            hero: None,
-            kind: KillPartyKind::Tower {
-                team: tower.team,
-                tier: None,
-            },
-            team: Some(tower.team),
-        })
-    };
+/// Whether it is the banner of Roshan. Only of that the feed tells where it is put.
+fn is_banner(item: ItemId) -> bool {
+    BANNER_WARDS
+        .iter()
+        .any(|banner| banner.source_item() == item)
+}
+
+fn denial(
+    unit: EntityId,
+    killer: Option<EntityId>,
+    players: Players<'_>,
+    context: &TickContext<'_>,
+) -> Option<News> {
     let killer = killer.filter(|&killer| killer != unit);
     Some(News::Denied {
         by: killer.and_then(|killer| players.by_hero(killer)),
-        fallen: players.by_hero(unit).or_else(tower)?,
+        fallen: players
+            .by_hero(unit)
+            .or_else(|| fallen_tower(unit, context))?,
+    })
+}
+
+/// A tower is off the map by the end of the tick on which it falls, so what tells of its fall tells
+/// whose it was too.
+fn fallen_tower(unit: EntityId, context: &TickContext<'_>) -> Option<KillParty> {
+    context.facts().find_map(|fact| match *fact.event() {
+        EventKind::StructureDestroyed {
+            unit: fallen,
+            team,
+            kind: UnitKind::Tower,
+            tier,
+            ..
+        } if fallen == unit => Some(KillParty {
+            seat: None,
+            hero: None,
+            kind: KillPartyKind::Tower { team, tier },
+            team: Some(team),
+        }),
+        _ => None,
     })
 }
