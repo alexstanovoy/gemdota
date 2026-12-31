@@ -227,7 +227,8 @@ fn record_duel() -> Duel {
     play.left(Action::Cast(AbilitySlot::of::<0>(), Target::None));
     let spot = Play::unit(&mut play.right, is(HeroId::SHADOW_FIEND)).pos;
     play.right(Action::Cast(AbilitySlot::of::<0>(), Target::Pos(spot)));
-    play.steps(60);
+    // A hero that still speaks of its spell has no boast to spare for a kill.
+    play.steps(150);
 
     play.chapter("first blood");
     play.right(set(Cheat::SetVitals {

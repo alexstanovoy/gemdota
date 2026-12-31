@@ -634,7 +634,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         ("TLK_DOTA_CAST_ORDER", 118),
         ("TLK_DOTA_COOLDOWN", 127),
         ("TLK_DOTA_CUSTOM", 125),
-        ("TLK_DOTA_DEATH", 126),
+        ("TLK_DOTA_DEATH", 127),
         ("TLK_DOTA_DEFEAT", 126),
         ("TLK_DOTA_DENY", 128),
         ("TLK_DOTA_KILL", 127),
@@ -642,7 +642,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
         ("TLK_DOTA_LEVELUP", 127),
         ("TLK_DOTA_MOVE", 128),
         ("TLK_DOTA_NO_MANA", 127),
-        ("TLK_DOTA_PAIN", 126),
+        ("TLK_DOTA_PAIN", 127),
         ("TLK_DOTA_POWERUP", 127),
         ("TLK_DOTA_PURCHASE", 123),
         ("TLK_DOTA_RESPAWN", 125),
@@ -651,7 +651,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     ]);
     assert_eq!(
         (lines, speakers),
-        (35_139, occasions),
+        (37_069, occasions),
         "expected every line of Dota 7029 that a client can call for, and how many heroes have one for each occasion"
     );
     let lies_with_a_hero = |clip: ClipId| {

@@ -1,0 +1,16 @@
+# What the stock server states of a hero, or of an ability it casts, in every line that hero says.
+# Whose, by its stock name; the fact; and what it is. `bears:MODIFIER` is 1 for as long as the hero bears that effect and 0 otherwise. Anything else is the value itself, and outdoes what is stated of every ability.
+npc_dota_hero_bex	howling_mass	bears:modifier_bex_howling_mass
+npc_dota_hero_dragon_knight	dragonform	bears:modifier_dragon_knight_dragon_form
+npc_dota_hero_lone_druid	trueform	bears:modifier_lone_druid_true_form
+npc_dota_hero_lycan	wolfform	bears:modifier_lycan_shapeshift
+npc_dota_hero_muerta	revenant_form	bears:modifier_muerta_pierce_the_veil_buff
+npc_dota_hero_terrorblade	metamorphosis	bears:modifier_terrorblade_metamorphosis
+npc_dota_hero_undying	isgolem	bears:modifier_undying_flesh_golem
+npc_dota_hero_winter_wyvern	isflying	bears:modifier_winter_wyvern_arctic_burn_flight
+nevermore_shadowraze1	abilityname	nevermore_shadowraze
+nevermore_shadowraze1	shadowraze	1
+nevermore_shadowraze2	abilityname	nevermore_shadowraze
+nevermore_shadowraze2	shadowraze	2
+nevermore_shadowraze3	abilityname	nevermore_shadowraze
+nevermore_shadowraze3	shadowraze	3

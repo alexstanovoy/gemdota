@@ -1,6 +1,9 @@
 //! Compile VRR includes before their users. Names are resolved at cook time,
 //! while speaker, concept, contexts and history belong to a projected occurrence.
-use crate::{BookId, RuleId, Sample, Speech, Subject, Time, asset, mix::fixed, stack::frames};
+use crate::{
+    BookId, RuleId, Sample, Speech, Stated, Subject, Time, asset, criteria, mix::fixed,
+    stack::frames,
+};
 use heatel::{
     Budget, Resource,
     face::Scene,
@@ -49,11 +52,14 @@ const ALWAYS: [&str; 7] = [
     UNEQUIPPED,
 ];
 
-/// What it states besides, by what is asked of the hero.
+/// What it states besides, by what is asked of the hero. Two facts of the stock rules are left out,
+/// `special_spawn` and `taunt_type`. Only animations state them, those of a hero in a preview and
+/// of a taunt it wears, and no screen here plays either.
 fn stated(concept: &str) -> &'static [&'static str] {
     match concept {
         "TLK_DOTA_CUSTOM" => &["announce_event"],
-        "TLK_DOTA_DEATH" => &["abilityname"],
+        "TLK_DOTA_DEATH" => &["abilityname", "reincarnating"],
+        "TLK_DOTA_LEVELUP" => &["level"],
         "TLK_DOTA_KILL" => &["abilityname", "multiplekillcount"],
         "TLK_DOTA_CAST_ORDER" => &["abilityname", "isitem"],
         "TLK_DOTA_CAST_EXECUTE" => &[
@@ -70,9 +76,20 @@ fn stated(concept: &str) -> &'static [&'static str] {
     }
 }
 
-/// Whether a hero's rules for `concept` are ever told `fact`.
-pub(crate) fn states(concept: &str, fact: &str) -> bool {
+/// The concept of a spell that is cast, which is told what the table has of that spell.
+const CAST: &str = "TLK_DOTA_CAST_EXECUTE";
+
+/// Whether the rules of every hero for `concept` are told `fact`.
+fn states(concept: &str, fact: &str) -> bool {
     ALWAYS.contains(&fact) || stated(concept).contains(&fact)
+}
+
+/// Whether the rules of some hero for `concept` are ever told `fact`.
+pub(crate) fn may_state(concept: &str, fact: &str) -> bool {
+    let of_this = |row: &crate::Criterion| {
+        row.fact == fact && (concept == CAST || matches!(row.stated, Stated::Bears(_)))
+    };
+    states(concept, fact) || criteria().iter().any(of_this)
 }
 
 /// The one thing that is announced to heroes as well: the horn.
@@ -390,11 +407,22 @@ impl Book {
             let among = |names: &BTreeSet<String>| {
                 names.contains(&test.expression) || names.iter().any(|name| is(name))
             };
+            // What the table has of this hero, and of a thing that it may cast.
+            let tabled = |class: &str, things: &BTreeSet<String>| {
+                let rows = criteria().iter().filter(|row| row.fact == test.key);
+                let mut rows = rows
+                    .filter(|row| row.of.eq_ignore_ascii_case(class) || things.contains(row.of));
+                rows.any(|row| match row.stated {
+                    Stated::Is(value) => CONCEPTS[concept] == CAST && is(value),
+                    Stated::Bears(_) => is("0") || is("1"),
+                })
+            };
             match (test.key.as_str(), cast) {
                 ("concept", _) => is(CONCEPTS[concept]),
                 ("classname", Cast::Announcer(class) | Cast::Hero { class, .. }) => is(class),
                 (UNEQUIPPED, _) => is(""),
                 (fact, Cast::Announcer(_)) => NEWS.contains(&fact),
+                (_, Cast::Hero { class, things, .. }) if tabled(class, things) => true,
                 (fact, Cast::Hero { .. }) if !states(CONCEPTS[concept], fact) => false,
                 ("targetclassname", Cast::Hero { targets, .. }) => among(targets),
                 ("abilityname" | "itemname" | "poweruptype", Cast::Hero { things, .. }) => {

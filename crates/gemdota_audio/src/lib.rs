@@ -10,9 +10,11 @@ mod time;
 pub use time::{AudioTime, Clock, Rate, Sample, Time};
 
 mod clip;
+mod criteria;
 pub mod qoa;
 mod stream;
 pub use clip::{Clip, Media};
+pub use criteria::{Criterion, Stated, criteria};
 pub use stream::{Footprint, MAX_STREAMS};
 
 mod command;

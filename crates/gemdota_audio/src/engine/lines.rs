@@ -3,6 +3,7 @@
 use super::*;
 use crate::{BookId, Choice, Query, Speaker, Subject};
 use heatel::anim::{AnimEvent, EventData};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Talker<'a> {
@@ -41,11 +42,83 @@ pub enum VoiceEvent<'a> {
     Death,
     LastHit,
     Deny,
-    LevelUp,
+    LevelUp {
+        level: u8,
+    },
     Pain,
     Victory,
     Defeat,
     Marker(&'a AnimEvent),
+}
+
+/// What is stated with a line: each fact and what it is. The first statement of a fact wins.
+type Facts<'a> = Vec<(&'a str, Cow<'a, str>)>;
+
+impl<'a> VoiceEvent<'a> {
+    /// The concept of the stock rules that this raises, and what it states of itself. None for a
+    /// marker of another kind.
+    fn occasion(self) -> Result<Option<(&'a str, Facts<'a>)>, Error> {
+        use VoiceEvent::*;
+        let flag = |is: bool| Cow::from(if is { "1" } else { "0" });
+        let number = |number: u8| Cow::from(number.to_string());
+        let (concept, facts) = match self {
+            GameStart => {
+                let (fact, value) = crate::dialogue::GAME_START;
+                ("TLK_DOTA_CUSTOM", vec![(fact, value.into())])
+            }
+            Spawn => ("TLK_DOTA_SPAWN", vec![]),
+            Respawn => ("TLK_DOTA_RESPAWN", vec![]),
+            MoveOrder => ("TLK_DOTA_MOVE", vec![]),
+            AttackOrder => ("TLK_DOTA_ATTACK", vec![]),
+            NotReady => ("TLK_DOTA_COOLDOWN", vec![]),
+            NoMana => ("TLK_DOTA_NO_MANA", vec![]),
+            CastOrder { ability, item } => {
+                let facts = vec![("abilityname", ability.into()), ("isitem", flag(item))];
+                ("TLK_DOTA_CAST_ORDER", facts)
+            }
+            AbilityCast { ability, level } => {
+                let own = crate::criteria::of_cast(ability);
+                let mut facts: Facts<'a> = own.map(|(fact, is)| (fact, is.into())).collect();
+                facts.extend([("abilityname", ability.into()), ("isitem", flag(false))]);
+                facts.extend(level.map(|level| ("abilitylevel", number(level))));
+                ("TLK_DOTA_CAST_EXECUTE", facts)
+            }
+            ItemUsed(item) => {
+                let facts = vec![("abilityname", item.into()), ("isitem", flag(true))];
+                ("TLK_DOTA_CAST_EXECUTE", facts)
+            }
+            Purchase(item) => ("TLK_DOTA_PURCHASE", vec![("itemname", item.into())]),
+            RuneActivated(kind) => ("TLK_DOTA_POWERUP", vec![("poweruptype", kind.into())]),
+            RuneBottled(kind) => ("TLK_DOTA_BOTTLING", vec![("poweruptype", kind.into())]),
+            Kill => ("TLK_DOTA_KILL", vec![]),
+            Death => ("TLK_DOTA_DEATH", vec![]),
+            LastHit => ("TLK_DOTA_LAST_HIT", vec![]),
+            Deny => ("TLK_DOTA_DENY", vec![]),
+            LevelUp { level } => ("TLK_DOTA_LEVELUP", vec![("level", number(level))]),
+            Pain => ("TLK_DOTA_PAIN", vec![]),
+            Victory => ("TLK_DOTA_VICTORY", vec![]),
+            Defeat => ("TLK_DOTA_DEFEAT", vec![]),
+            Marker(marker) => return marked(marker),
+        };
+        Ok(Some((concept, facts)))
+    }
+}
+
+/// What a marker of an animation has its actor say.
+fn marked(marker: &AnimEvent) -> Result<Option<(&str, Facts<'_>)>, Error> {
+    let EventData::Speech { concept, criteria } = &marker.data else {
+        return Ok(None);
+    };
+    if criteria.len() > 4096 {
+        return Err(Error::WorkLimit);
+    }
+    let entries = criteria.split(',').filter(|s| !s.trim().is_empty());
+    let facts = entries.map(|entry| {
+        let (fact, value) = entry.split_once('=')?;
+        Some((fact.trim(), value.trim().into()))
+    });
+    let facts: Option<Facts<'_>> = facts.collect();
+    Ok(facts.map(|facts| (concept.as_str(), facts)))
 }
 
 impl AudioEngine {
@@ -55,101 +128,23 @@ impl AudioEngine {
         talker: Talker<'_>,
         event: VoiceEvent<'_>,
     ) -> Result<Option<Choice>, Error> {
-        use VoiceEvent::*;
         if self.authorize(request)?.is_none() || talker.muted || talker.facts.len() > 256 {
             return Ok(None);
         }
-        let Some(actor) = self
-            .view
-            .emitters
-            .iter()
-            .find(|(key, v)| key.subject == talker.speaker && !v.fogged)
-            .map(|(_, v)| v)
-        else {
+        let mut emitters = self.view.emitters.iter();
+        let actor = emitters.find(|(key, v)| key.subject == talker.speaker && !v.fogged);
+        let Some((_, actor)) = actor else {
             return Ok(None);
         };
         let class = actor.class.clone();
-        let mut criteria = Vec::new();
-        let (level, nagged);
-        let concept = match event {
-            GameStart => {
-                criteria.push(crate::dialogue::GAME_START);
-                "TLK_DOTA_CUSTOM"
-            }
-            Spawn => "TLK_DOTA_SPAWN",
-            Respawn => "TLK_DOTA_RESPAWN",
-            MoveOrder => "TLK_DOTA_MOVE",
-            AttackOrder => "TLK_DOTA_ATTACK",
-            NotReady | NoMana => {
-                nagged = self.nag(talker.book, talker.speaker);
-                criteria.push(("nagtime", nagged.as_str()));
-                match event {
-                    NotReady => "TLK_DOTA_COOLDOWN",
-                    _ => "TLK_DOTA_NO_MANA",
-                }
-            }
-            CastOrder { ability, item } => {
-                criteria.extend([
-                    ("abilityname", ability),
-                    ("isitem", if item { "1" } else { "0" }),
-                ]);
-                "TLK_DOTA_CAST_ORDER"
-            }
-            AbilityCast {
-                ability,
-                level: rank,
-            } => {
-                criteria.extend([("abilityname", ability), ("isitem", "0")]);
-                if let Some(rank) = rank {
-                    level = rank.to_string();
-                    criteria.push(("abilitylevel", level.as_str()));
-                }
-                "TLK_DOTA_CAST_EXECUTE"
-            }
-            ItemUsed(item) => {
-                criteria.extend([("abilityname", item), ("isitem", "1")]);
-                "TLK_DOTA_CAST_EXECUTE"
-            }
-            Purchase(item) => {
-                criteria.push(("itemname", item));
-                "TLK_DOTA_PURCHASE"
-            }
-            RuneActivated(kind) => {
-                criteria.push(("poweruptype", kind));
-                "TLK_DOTA_POWERUP"
-            }
-            RuneBottled(kind) => {
-                criteria.push(("poweruptype", kind));
-                "TLK_DOTA_BOTTLING"
-            }
-            Kill => "TLK_DOTA_KILL",
-            Death => "TLK_DOTA_DEATH",
-            LastHit => "TLK_DOTA_LAST_HIT",
-            Deny => "TLK_DOTA_DENY",
-            LevelUp => "TLK_DOTA_LEVELUP",
-            Pain => "TLK_DOTA_PAIN",
-            Victory => "TLK_DOTA_VICTORY",
-            Defeat => "TLK_DOTA_DEFEAT",
-            Marker(marker) => {
-                let EventData::Speech {
-                    concept,
-                    criteria: conditions,
-                } = &marker.data
-                else {
-                    return Ok(None);
-                };
-                if conditions.len() > 4096 {
-                    return Err(Error::WorkLimit);
-                }
-                for entry in conditions.split(',').filter(|s| !s.trim().is_empty()) {
-                    let Some((key, value)) = entry.split_once('=') else {
-                        return Ok(None);
-                    };
-                    criteria.push((key.trim(), value.trim()));
-                }
-                concept
-            }
+        let Some((concept, mut stated)) = event.occasion()? else {
+            return Ok(None);
         };
+        if matches!(event, VoiceEvent::NotReady | VoiceEvent::NoMana) {
+            let nagged = self.nag(talker.book, talker.speaker);
+            stated.push(("nagtime", nagged.into()));
+        }
+        let mut criteria: Vec<(&str, &str)> = stated.iter().map(|(k, v)| (*k, &**v)).collect();
         if !class.is_empty() {
             criteria.push(("classname", &*class));
         }
@@ -157,7 +152,7 @@ impl AudioEngine {
         // The first statement of a fact wins, so a caller that knows better overrides this one.
         criteria.push((crate::dialogue::UNEQUIPPED, ""));
         // A pack holds only the lines that ask for what the cook expects to be stated here.
-        let expected = |fact: &(&str, &str)| crate::dialogue::states(concept, fact.0);
+        let expected = |fact: &(&str, &str)| crate::dialogue::may_state(concept, fact.0);
         debug_assert!(criteria.iter().all(expected), "{concept}: {criteria:?}");
         self.respond_ranked(
             request,

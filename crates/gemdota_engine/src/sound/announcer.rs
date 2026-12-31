@@ -108,15 +108,11 @@ impl Soundtrack {
             }
         }
         for glyph in &view.glyphs {
-            let active = glyph.active_for.count() > 0;
-            let fresh = active && !self.scene.glyphs.contains(&glyph.team);
-            if active {
-                self.scene.glyphs.insert(glyph.team);
-            } else {
-                self.scene.glyphs.remove(&glyph.team);
-            }
-            // The first tick shows a glyph that may have been used long before it.
-            if fresh
+            let left = glyph.active_for.count();
+            let before = self.scene.glyphs.insert(glyph.team, left);
+            // A side may use its second charge on the very tick on which the first runs out. The
+            // first tick shows a glyph that may have been used long before it.
+            if left > before.unwrap_or(0)
                 && self.scene.game_tick.is_some()
                 && let Some(side) = side(glyph.team)
             {

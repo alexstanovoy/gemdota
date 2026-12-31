@@ -12,6 +12,7 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod attack_projectiles;
     mod audio;
+    mod audio_announcer;
     mod audio_casts;
     mod audio_draft;
     mod audio_loops;

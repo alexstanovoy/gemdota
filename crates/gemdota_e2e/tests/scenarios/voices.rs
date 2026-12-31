@@ -2,8 +2,8 @@
 //! voices of its few heroes from the install, and every clip has a short stand-in.
 use super::audio::spoken;
 use dotaoss_proto::{
-    AbilityId, DamageKind, EntityId, EventKind, Fixed, HeroId, Inflictor, PlayerView, RulePreset,
-    SlotId, Team, Tick, Ticks, UnitView, Vec2, WorldView,
+    AbilityId, DamageKind, EffectId, EffectView, EntityId, EventKind, Fixed, HeroId, Inflictor,
+    Kit, PlayerView, RulePreset, SlotId, Team, Tick, Ticks, UnitView, Vec2, WorldView,
 };
 use gemdota_audio::{
     Action, Audience, Catalog, Clip, Cooker, Epoch, Error, Listener, Media, Perspective, Point,
@@ -31,9 +31,13 @@ const GYROCOPTER: Hero = ("npc_dota_hero_gyrocopter", "gyrocopter");
 const KEZ: Hero = ("npc_dota_hero_kez", "kez");
 const LARGO: Hero = ("npc_dota_hero_largo", "largo");
 const LINA: Hero = ("npc_dota_hero_lina", "lina");
+const LYCAN: Hero = ("npc_dota_hero_lycan", "lycan");
 const MARS: Hero = ("npc_dota_hero_mars", "mars");
 const ORACLE: Hero = ("npc_dota_hero_oracle", "oracle");
+const SHADOW_FIEND: Hero = ("npc_dota_hero_nevermore", "nevermore");
 const SNIPER: Hero = ("npc_dota_hero_sniper", "sniper");
+const TIDEHUNTER: Hero = ("npc_dota_hero_tidehunter", "tidehunter");
+const UNDYING: Hero = ("npc_dota_hero_undying", "undying");
 const WINDRANGER: Hero = ("npc_dota_hero_windrunner", "windrunner");
 const ZEUS: Hero = ("npc_dota_hero_zuus", "zuus");
 
@@ -223,6 +227,15 @@ impl Stage {
         self.said()
     }
 
+    /// The rules by which a hero spoke since this was last asked.
+    fn rules(&mut self, hero: usize) -> Vec<String> {
+        let book = &self.voices[hero].books[0];
+        let speech = std::mem::take(&mut self.speech).into_iter();
+        speech
+            .map(|speech| book.rule(speech.rule).to_owned())
+            .collect()
+    }
+
     /// The hero `killer` fells `fallen`, whose body is gone from the view with it.
     fn fell(
         &mut self,
@@ -347,6 +360,142 @@ fn a_hero_speaks_of_a_result_by_how_long_the_match_took() {
         Expected::contract(
             "his lines for an early victory and an early defeat, and none of them after 40 minutes",
             [true, true, false],
+        ),
+    );
+}
+
+#[test]
+fn a_hero_in_another_form_answers_by_the_rules_of_that_form_until_it_is_over() {
+    let forms = [
+        (BEX, "modifier_bex_howling_mass", "BlobForm"),
+        (LYCAN, "modifier_lycan_shapeshift", "IsInWolfForm"),
+        (UNDYING, "modifier_undying_flesh_golem", "IsGolem"),
+    ];
+    // Whether the rule that answers an order is one of the form: before it, in it and after it.
+    let answers = forms.map(|(hero, effect, name)| {
+        let mut stage = Stage::with(&[hero], 60);
+        let effect = EffectView {
+            id: EffectId::from_key(effect).expect("a stock effect"),
+            key: 1,
+            time: None,
+            stacks: None,
+            caster: None,
+            inflictor: None,
+            effective_controls: 0,
+        };
+        [vec![], vec![effect], vec![]].map(|effects| {
+            stage.view.units[PLAYER].effects = effects;
+            stage.seconds(8);
+            stage.speech.clear();
+            stage.answer(VoiceOrder::Move, None);
+            let rules = stage.rules(PLAYER);
+            let of_the_form =
+                |rule: &String| rule.ends_with(name) && !rule.ends_with("IsNotBlobForm");
+            println!("{rules:?}");
+            (rules.len(), rules.iter().any(of_the_form))
+        })
+    });
+    expect(
+        answers,
+        Expected::contract(
+            "one answer to each order, by a rule of the form only while the hero is in it",
+            [[(1, false), (1, true), (1, false)]; 3],
+        ),
+    );
+}
+
+#[test]
+fn each_shadowraze_is_spoken_of_by_how_far_it_reaches() {
+    let razes = ["shadowraze1", "shadowraze2", "shadowraze3"].map(|raze| {
+        let mut stage = Stage::with(&[SHADOW_FIEND], 60);
+        stage.speech.clear();
+        let cast = EventKind::AbilityCast {
+            caster: id(PLAYER),
+            ability: AbilityId::from_key(&format!("nevermore_{raze}")).expect("a raze"),
+            point: None,
+            aim_end: None,
+            target: None,
+            facing: None,
+            level: Some(1),
+            audience: None,
+        };
+        stage.tell([cast]).unwrap();
+        stage.seconds(1);
+        stage.rules(PLAYER)
+    });
+    expect(
+        razes,
+        Expected::contract(
+            "one stock rule for each of the three",
+            ["Short", "Medium", "Long"].map(|reach| {
+                vec![format!(
+                    "nevermore_CastExecuteIsShadowRazeIs{reach}ShadowRaze"
+                )]
+            }),
+        ),
+    );
+}
+
+#[test]
+fn a_hero_with_a_line_for_the_level_it_reaches_says_that() {
+    let rules = [6, 26].map(|level| {
+        let mut stage = Stage::with(&[TIDEHUNTER], 60);
+        stage.speech.clear();
+        let unit = id(PLAYER);
+        stage.tell([EventKind::LevelUp { unit, level }]).unwrap();
+        stage.seconds(3);
+        stage.rules(PLAYER)
+    });
+    expect(
+        rules,
+        Expected::contract(
+            "the rule of the sixth level, and the one for any other",
+            [
+                owned(&["tidehunter_LevelUpIsLevel_6IsNotShark"]),
+                owned(&["tidehunter_LevelUp"]),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_hero_that_will_stand_up_again_has_other_last_words_for_its_own_side_alone() {
+    // The hero that falls is on the side of the player or against it, and comes back by itself or
+    // does not.
+    let last_words = |fallen: usize, reincarnating: bool| {
+        let mut stage = Stage::with(&[AXE, AXE], 60);
+        stage.speech.clear();
+        let blow = stage.fell(1 - fallen, fallen, None);
+        let kit = Kit {
+            reincarnating,
+            abilities: Vec::new(),
+            items: Vec::new(),
+            town_portal: None,
+            sellable_slots: 0,
+            neutral: None,
+            max_hp: 1000,
+            max_mana: 1000,
+            recap: None,
+        };
+        let own = &mut stage.view.players[PLAYER].own;
+        let own = own.as_mut().expect("what the player is told of their seat");
+        own.kit = (fallen == PLAYER).then_some(kit);
+        stage.view.players[1].own = None;
+        stage.tell(blow).unwrap();
+        stage.tell([]).unwrap();
+        let mut rules = stage.rules(fallen);
+        rules.retain(|rule| rule.contains("_Death"));
+        rules
+    };
+    expect(
+        [
+            last_words(PLAYER, true),
+            last_words(PLAYER, false),
+            last_words(1, true),
+        ],
+        Expected::contract(
+            "nobody is told that an enemy will be back",
+            ["axe_DeathIsReincarnating", "axe_Death", "axe_Death"].map(|rule| owned(&[rule])),
         ),
     );
 }

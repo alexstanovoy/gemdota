@@ -7,8 +7,9 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{
-    AbilityId, ActionPhase, Beat, EntityId, EventKind, Fixed, GoldWhy, HeroId, Inflictor, ItemId,
-    Payment, PlayerView, SlotId, Team, Tick, UnitActionView, UnitKind, UnitView, Vec2, WorldView,
+    AbilityId, ActionPhase, Beat, EffectId, EntityId, EventKind, Fixed, GoldWhy, HeroId, Inflictor,
+    ItemId, Payment, PlayerView, SlotId, Team, Tick, UnitActionView, UnitKind, UnitView, Vec2,
+    WorldView,
 };
 use gemdota_audio::{self as audio, Follow, HookId, Origins, Time};
 
@@ -26,13 +27,16 @@ pub(super) struct Seen {
     pub health: (i32, i32),
     pub action: Option<UnitActionView>,
     pub lit: Option<Team>,
+    /// Whether it bears the effect that gives a hero of its kind another form.
+    pub transformed: bool,
     /// Whether the last tick still showed it. What is kept from before that tells who it was, and
     /// nothing of what it does now.
     visible: bool,
 }
 
 impl Seen {
-    fn of(unit: &UnitView) -> Self {
+    fn of(unit: &UnitView, forms: &Forms) -> Self {
+        let form = unit.hero.and_then(|hero| forms.of(hero));
         Self {
             name: name(unit),
             kind: unit.kind,
@@ -44,6 +48,7 @@ impl Seen {
             health: (unit.hp, unit.max_hp),
             action: unit.action,
             lit: unit.lit_for,
+            transformed: form.is_some_and(|(_, id)| unit.effects.iter().any(|e| e.id == id)),
             visible: true,
         }
     }
@@ -292,8 +297,32 @@ struct Standing {
     fallen: bool,
 }
 
+/// The heroes whose lines depend on an effect they bear: the fact that the stock rules ask for, and
+/// the effect.
+pub(super) struct Forms(BTreeMap<HeroId, (&'static str, EffectId)>);
+
+impl Default for Forms {
+    fn default() -> Self {
+        let forms = audio::criteria().iter().filter_map(|row| {
+            let audio::Stated::Bears(effect) = row.stated else {
+                return None;
+            };
+            let hero = HeroId::from_key(row.of)?;
+            Some((hero, (row.fact, EffectId::from_key(effect)?)))
+        });
+        Self(forms.collect())
+    }
+}
+
+impl Forms {
+    pub fn of(&self, hero: HeroId) -> Option<(&'static str, EffectId)> {
+        self.0.get(&hero).copied()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Scene {
+    pub forms: Forms,
     units: BTreeMap<EntityId, Seen>,
     /// Whose hero each body is. A side is told an enemy's only while it sees it alive.
     seats: BTreeMap<EntityId, (SlotId, Team)>,
@@ -316,7 +345,8 @@ pub(super) struct Scene {
     /// Lasting sounds started in this epoch. Each needs an occurrence of its own.
     pub started: u64,
     pub night: Option<bool>,
-    pub glyphs: BTreeSet<Team>,
+    /// For how many ticks each side's buildings were still covered on the last tick.
+    pub glyphs: BTreeMap<Team, u32>,
     pub scans: BTreeMap<Team, usize>,
     /// Last game tick each building of a side was hit on.
     pub sieges: BTreeMap<EntityId, i64>,
@@ -398,7 +428,7 @@ impl Scene {
 
     pub fn seen(&self, view: &WorldView, id: EntityId) -> Option<Seen> {
         view.unit(id)
-            .map(Seen::of)
+            .map(|unit| Seen::of(unit, &self.forms))
             .or_else(|| self.units.get(&id).copied())
     }
 
@@ -507,7 +537,10 @@ impl Scene {
             seen.visible = false;
             seen.building() || seen.hero.is_some()
         });
-        let shown = view.units.iter().map(|unit| (unit.id, Seen::of(unit)));
+        let shown = view
+            .units
+            .iter()
+            .map(|unit| (unit.id, Seen::of(unit, &self.forms)));
         self.units.extend(shown);
         let bodies = view.players.iter();
         self.seats

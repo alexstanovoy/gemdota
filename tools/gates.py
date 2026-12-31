@@ -145,6 +145,7 @@ DOTAOSS_PROTO_SRC = ROOT.parent / "dotaoss" / "crates" / "dotaoss_proto" / "src"
 # `WORKAROUND_TABLES` so new or renamed tables never slip past `workarounds_end`.
 PERMANENT_DATA_TABLES = frozenset({
     "crates/gemdota_audio/data/bindings.tsv",
+    "crates/gemdota_audio/data/criteria.tsv",
     "crates/gemdota_audio/data/edges_disclosed.tsv",
     "crates/gemdota_audio/data/edges.tsv",
     "crates/gemdota_audio/data/replay_events.tsv",

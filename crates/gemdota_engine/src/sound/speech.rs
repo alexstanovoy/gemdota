@@ -41,6 +41,8 @@ struct Moment {
     first_blood: bool,
     /// How many heroes the speaker has just felled in quick succession.
     kills: Option<u32>,
+    /// Whether a hero that falls will stand up again by itself. Only its own side knows.
+    reincarnating: Option<bool>,
 }
 
 /// Books by who speaks them. They outlive an epoch, their numbers do not.
@@ -189,7 +191,8 @@ impl Soundtrack {
         let seconds = moment.seconds.to_string();
         let (health, most) = speaker.health;
         let health = fraction(health, most);
-        let first_blood = if moment.first_blood { "1" } else { "0" };
+        let truth = |is: bool| if is { "1" } else { "0" };
+        let form = speaker.hero.and_then(|hero| self.scene.forms.of(hero));
         let kills = moment.kills.map(|kills| kills.to_string());
         // Some stock rules ask for this by one name, and some by the other.
         let side = moment
@@ -198,7 +201,9 @@ impl Soundtrack {
         let facts = [
             Some(("gametime", seconds.as_str())),
             Some(("healthfrac", health.as_str())),
-            Some(("firstblood", first_blood)),
+            Some(("firstblood", truth(moment.first_blood))),
+            form.map(|(fact, _)| (fact, truth(speaker.transformed))),
+            moment.reincarnating.map(|is| ("reincarnating", truth(is))),
             moment.target.map(|class| ("targetclassname", class)),
             side.map(|(ally, _)| ("isally", ally)),
             side.map(|(_, team)| ("targetrelativeteam", team)),
@@ -334,24 +339,16 @@ impl Soundtrack {
             EventKind::UnitRespawned { .. } => sub
                 .on
                 .map_or(Ok(()), |u| self.voice(stage, id, u, now, V::Respawn)),
-            EventKind::LevelUp { .. } => sub
-                .on
-                .map_or(Ok(()), |u| self.voice(stage, id, u, now, V::LevelUp)),
+            EventKind::LevelUp { level, .. } => sub.on.map_or(Ok(()), |u| {
+                self.voice(stage, id, u, now, V::LevelUp { level: *level })
+            }),
             EventKind::AbilityCast { .. } | EventKind::ItemUsed { .. } => {
                 let Some((caster, of)) = sub.by.zip(sub.of) else {
                     return Ok(());
                 };
-                let event = match of {
-                    Inflictor::Ability(a) => dotaoss_core::ability_def(a).map(|d| V::AbilityCast {
-                        ability: d.key,
-                        level: sub.level,
-                    }),
-                    Inflictor::Item(i) => dotaoss_core::item_def(i).map(|d| V::ItemUsed(d.key)),
-                    Inflictor::MapRule(_) => None,
-                };
-                event.map_or(Ok(()), |ev| {
+                used(of, sub.level).map_or(Ok(()), |event| {
                     let moment = self.cast(stage, now, caster, sub.on);
-                    self.voice(stage, id, caster, moment, ev)
+                    self.voice(stage, id, caster, moment, event)
                 })
             }
             EventKind::RuneActivated { kind, .. } => sub.by.map_or(Ok(()), |u| {
@@ -392,7 +389,11 @@ impl Soundtrack {
             weapon: blow.and_then(weapon),
             ..now
         };
-        self.voice(stage, occurrence, fallen, fatal, VoiceEvent::Death)?;
+        let last_words = Moment {
+            reincarnating: self.reincarnates(stage, fallen),
+            ..fatal
+        };
+        self.voice(stage, occurrence, fallen, last_words, VoiceEvent::Death)?;
         let Some(killer) = by else {
             return Ok(());
         };
@@ -405,6 +406,13 @@ impl Soundtrack {
             ..fatal
         };
         self.voice(stage, occurrence, killer, felled, VoiceEvent::Kill)
+    }
+
+    /// Whether a hero that fell will stand up again by itself, as far as the viewer is told.
+    fn reincarnates(&self, stage: &Scene<'_>, fallen: EntityId) -> Option<bool> {
+        let (seat, _) = self.scene.seat_of(stage.view, fallen)?;
+        let own = stage.view.player(seat)?.own.as_ref()?;
+        Some(own.kit.as_ref()?.reincarnating)
     }
 
     /// The moment of a spell or an item, which may be cast on a unit.
@@ -455,6 +463,18 @@ impl Soundtrack {
             ..stage.base
         };
         self.say(request, unit, speaker, moment, event).map(drop)
+    }
+}
+
+/// A spell that is cast, or an item that is used.
+fn used(of: Inflictor, level: Option<u8>) -> Option<VoiceEvent<'static>> {
+    match of {
+        Inflictor::Ability(id) => {
+            let ability = dotaoss_core::ability_def(id)?.key;
+            Some(VoiceEvent::AbilityCast { ability, level })
+        }
+        Inflictor::Item(id) => Some(VoiceEvent::ItemUsed(dotaoss_core::item_def(id)?.key)),
+        Inflictor::MapRule(_) => None,
     }
 }
 
