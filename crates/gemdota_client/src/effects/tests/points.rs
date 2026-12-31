@@ -4,7 +4,7 @@ use super::{
     rehearsal::{HERO, Rehearsal},
 };
 use crate::hydrate::{ParticleTree, synthetic_particle_tree};
-use dotaoss_proto::{AbilityId, EventKind, UnitView, Vec2};
+use dotaoss_proto::{AbilityId, EntityId, EventKind, UnitView, Vec2};
 use gemdota_particles::{ControlPoint, CpIndex, Vec3 as FxVec3};
 use std::sync::Arc;
 
@@ -167,4 +167,29 @@ fn a_system_of_which_nothing_can_be_seen_is_followed_while_it_lasts_and_never_ev
     assert_eq!(effects(&full, "after:0.05"), [(1, 1); 2]);
     assert_eq!(effects(&blank, "out"), [(0, 0); 2]);
     assert_eq!(effects(&blank, "after:0.05"), [(1, 0), (0, 0)]);
+}
+
+#[test]
+fn a_middle_that_should_be_with_an_unseen_unit_does_not_go_with_the_caster_instead() {
+    let mut world = rehearsal(&[["after:5", "0=target"]]);
+    let cast = EventKind::AbilityCast {
+        caster: HERO,
+        ability: AbilityId::from_key(ABILITY).expect("an ability"),
+        point: None,
+        aim_end: None,
+        target: Some(Box::new(EntityId::new(77, 0))),
+        facing: None,
+        level: Some(1),
+        audience: None,
+    };
+    tick(&mut world, Some(0), vec![cast]);
+    for x in [10, 20] {
+        tick(&mut world, Some(x), Vec::new());
+    }
+    let speeds = [1, 2].map(|tick| {
+        let points = points_at(&mut world, tick);
+        let speeds = points.iter().map(|[middle, _]| middle.entity_velocity);
+        speeds.collect::<Vec<_>>()
+    });
+    assert_eq!(speeds, [[FxVec3::ZERO], [FxVec3::ZERO]]);
 }

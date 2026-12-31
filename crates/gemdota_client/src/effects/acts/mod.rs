@@ -1284,12 +1284,20 @@ impl Tie {
         // What is on its way from nobody knows where does not stand anywhere else instead.
         let is_bound = |told| needs_point(told) || matches!(told, Source::Flown(_));
         let usual = usual.filter(|_| !told.is_some_and(is_bound));
-        let is_placed = [told, usual].into_iter().flatten().any(|source| {
-            self.put(CpIndex::ORIGIN, source, points, figures, micros)
-                || self.put_where_it_stood(CpIndex::ORIGIN, source, points)
-        });
+        let is_as_told =
+            told.is_some_and(|told| self.put(CpIndex::ORIGIN, told, points, figures, micros));
         let comes_anew = self.entry.cue.repeat.is_some();
-        if is_placed && !told.is_some_and(|told| follows(told, comes_anew)) {
+        if is_as_told && told.is_some_and(|told| follows(told, comes_anew)) {
+            return true;
+        }
+        let is_placed = is_as_told
+            || told.is_some_and(|told| self.put_where_it_stood(CpIndex::ORIGIN, told, points))
+            || usual.is_some_and(|usual| {
+                self.put(CpIndex::ORIGIN, usual, points, figures, micros)
+                    || self.put_where_it_stood(CpIndex::ORIGIN, usual, points)
+            });
+        // Nobody goes on with it from here.
+        if is_placed {
             points.set_velocity(CpIndex::ORIGIN, FxVec3::ZERO);
         }
         is_placed
