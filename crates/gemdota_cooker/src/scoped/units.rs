@@ -137,6 +137,7 @@ pub(super) fn cook_units(
             name: form.name.to_owned(),
             level: form.level,
             scale: form.scale,
+            side: form.side,
             roll: form.roll,
             poses: form.poses,
             outlasts_death: form.outlasts_death,

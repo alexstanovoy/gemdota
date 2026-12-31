@@ -46,11 +46,11 @@ pub use cue::{
 };
 pub use cursor::{CursorImage, CursorKind, MAX_CURSOR_SIDE};
 pub use descriptor::{
-    Aghanim, AppearanceBinding, BootDescriptor, FormBinding, FormCause, HERO_LOADOUT_SCENE_BUCKET,
-    HeroDemoAddon, HeroDemoArgKind, HeroDemoEmoticon, HeroDemoHandler, HeroDemoJsAction,
-    HeroDemoUnitSpawner, HeroScriptMeta, MapAssets, MatchDescriptor, NamedParticle, NamedPath,
-    ObjectivePose, ObjectiveState, ParticleBinding, PingLook, PlacedUnit, SceneCamera,
-    SceneParticleEmitter, SceneWorldEntry, ScriptUpgrade, UnitCombatMeta,
+    Aghanim, AppearanceBinding, BootDescriptor, FormBinding, FormCause, FormSide,
+    HERO_LOADOUT_SCENE_BUCKET, HeroDemoAddon, HeroDemoArgKind, HeroDemoEmoticon, HeroDemoHandler,
+    HeroDemoJsAction, HeroDemoUnitSpawner, HeroScriptMeta, MapAssets, MatchDescriptor,
+    NamedParticle, NamedPath, ObjectivePose, ObjectiveState, ParticleBinding, PingLook, PlacedUnit,
+    SceneCamera, SceneParticleEmitter, SceneWorldEntry, ScriptUpgrade, UnitCombatMeta,
 };
 pub use hud::{
     DefaultKeymap, HeroArt, IconArt, ItemFace, ItemFaceArt, KeyBinding, KeymapTemplate, MinimapArt,

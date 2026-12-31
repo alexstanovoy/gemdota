@@ -23,6 +23,7 @@ use gemdota_testkit::{
 use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, sync::OnceLock};
 
 mod ball;
+pub(super) mod couriers;
 mod gestures;
 mod sizes;
 

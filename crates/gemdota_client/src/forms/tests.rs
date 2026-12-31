@@ -115,6 +115,7 @@ fn row(cause: FormCause, name: &str, level: u8, appearance: u8) -> FormBinding {
         name: name.to_owned(),
         level,
         scale: Scale::ONE,
+        side: None,
         roll: None,
         poses: Vec::new(),
         outlasts_death: false,
@@ -298,6 +299,35 @@ fn what_is_on_a_unit_shows_over_what_it_has_learned() {
     let abilities = vec![learned(3, Some(1))];
     let turned = unit(SELF, vec![worn(0, OTHER, 0)], abilities);
     assert_eq!(alone(&forms, &turned), Some(looks(7)));
+}
+
+/// So do couriers: both fly by the same modifier, and walk without any.
+#[test]
+fn a_form_of_one_side_is_not_that_of_the_other() {
+    let courier = dotaoss_core::HEROES[0].key;
+    let sided = |cause, name: &str, side, looks| FormBinding {
+        side: Some(side),
+        ..row(cause, name, 1, looks)
+    };
+    let wings = effect(0).key;
+    let forms = forms(vec![
+        sided(FormCause::Modifier, wings, FormSide::Radiant, 1),
+        sided(FormCause::Modifier, wings, FormSide::Dire, 2),
+        sided(FormCause::Unit, courier, FormSide::Dire, 3),
+    ]);
+    let drawn = |team, effects| {
+        let unit = UnitView {
+            template: UnitTemplateId::from_key(courier),
+            team,
+            ..unit(SELF, effects, Vec::new())
+        };
+        alone(&forms, &unit)
+    };
+    assert_eq!(drawn(Team::Radiant, vec![]), None);
+    assert_eq!(drawn(Team::Dire, vec![]), Some(looks(3)));
+    let flying = || vec![worn(0, SELF, 0)];
+    assert_eq!(drawn(Team::Radiant, flying()), Some(looks(1)));
+    assert_eq!(drawn(Team::Dire, flying()), Some(looks(2)));
 }
 
 /// Build 7029 has some lie there in their form, and others as they were before it.

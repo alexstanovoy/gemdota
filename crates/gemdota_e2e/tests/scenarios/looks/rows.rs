@@ -126,7 +126,10 @@ fn every_row_of_the_table_of_forms_has_a_stage() {
         (cause, level.parse().expect("a level"))
     });
     let staged = ROW_STAGES.iter().map(|row| (row.cause, row.level));
-    let [named, staged]: [Vec<(&str, u8)>; 2] = [named.collect(), staged.collect()];
+    let staged = staged.chain(super::super::bodies::couriers::ROWS);
+    let [mut named, mut staged]: [Vec<(&str, u8)>; 2] = [named.collect(), staged.collect()];
+    named.sort_unstable();
+    staged.sort_unstable();
     expect(staged, Expected::contract("the rows of the table", named));
 }
 

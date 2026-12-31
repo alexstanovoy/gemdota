@@ -1,7 +1,11 @@
 //! What a unit looks like while something has turned it into something else.
 use crate::effects::{level_of, levels_by_scepter};
-use dotaoss_proto::{AbilityId, EffectId, EffectView, EntityId, HeroId, UnitTemplateId, UnitView};
-use gemdota_assets::{Appearance, FormBinding, FormCause, Link, MatchDescriptor, PoseCue, Scale};
+use dotaoss_proto::{
+    AbilityId, EffectId, EffectView, EntityId, HeroId, Team, UnitTemplateId, UnitView,
+};
+use gemdota_assets::{
+    Appearance, FormBinding, FormCause, FormSide, Link, MatchDescriptor, PoseCue, Scale,
+};
 use std::collections::BTreeMap;
 
 /// Whose looks an actor has: its template's, or those of the form it is in.
@@ -26,6 +30,8 @@ impl Look {
 pub struct Form {
     /// The least level of the ability it comes from.
     level: u8,
+    /// Whose units take it. None for those of anyone.
+    side: Option<Team>,
     pub scale: Scale,
     /// The radius of a ball that rolls, in world units.
     pub roll: Option<u16>,
@@ -39,6 +45,10 @@ impl Form {
     fn read(binding: &FormBinding) -> Self {
         Self {
             level: binding.level,
+            side: binding.side.map(|side| match side {
+                FormSide::Radiant => Team::Radiant,
+                FormSide::Dire => Team::Dire,
+            }),
             scale: binding.scale,
             roll: binding.roll,
             shows_own_face: binding.shows_own_face,
@@ -46,6 +56,10 @@ impl Form {
             outlasts_death: binding.outlasts_death || binding.cause != FormCause::Modifier,
             appearance: binding.appearance,
         }
+    }
+
+    fn is_for(&self, unit: &UnitView) -> bool {
+        self.side.is_none_or(|side| side == unit.team)
     }
 }
 
@@ -55,6 +69,8 @@ pub struct Forms {
     by_effect: BTreeMap<EffectId, Vec<Form>>,
     /// Whether it takes a night, and the form.
     by_ability: BTreeMap<AbilityId, Vec<(bool, Form)>>,
+    /// What units are by themselves.
+    by_unit: BTreeMap<UnitTemplateId, Vec<Form>>,
     /// Which of these abilities a hero is born with.
     innate: BTreeMap<HeroId, Vec<AbilityId>>,
     /// What moves the pose parameters of each.
@@ -85,6 +101,12 @@ impl Forms {
                     }
                     continue;
                 }
+                FormCause::Unit => {
+                    if let Some(unit) = UnitTemplateId::from_key(&binding.name) {
+                        forms.by_unit.entry(unit).or_default().push(form);
+                    }
+                    continue;
+                }
                 FormCause::Ability => false,
                 FormCause::AbilityAtNight => true,
             };
@@ -106,7 +128,7 @@ impl Forms {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.by_effect.is_empty() && self.by_ability.is_empty()
+        self.by_effect.is_empty() && self.by_ability.is_empty() && self.by_unit.is_empty()
     }
 
     /// What moves the pose parameters of the model of a form.
@@ -118,7 +140,9 @@ impl Forms {
     /// Every one of them.
     pub fn all(&self) -> impl Iterator<Item = Form> {
         let learned = self.by_ability.values().flatten().map(|&(_, form)| form);
-        self.by_effect.values().flatten().copied().chain(learned)
+        let born = self.by_unit.values().flatten().copied();
+        let given = self.by_effect.values().flatten().copied();
+        given.chain(learned).chain(born)
     }
 
     /// The form `unit` is in. What was put on it last is what shows, and over what it learned.
@@ -155,7 +179,10 @@ impl Forms {
     ) -> impl Iterator<Item = Form> {
         let worn = unit.effects.iter().rev();
         let given = worn.filter_map(move |worn| self.given(worn, unit, known, has_scepter));
-        given.chain(self.owned(unit, is_night))
+        let forms = given.chain(self.owned(unit, is_night));
+        let born = unit.template.and_then(|unit| self.by_unit.get(&unit));
+        let forms = forms.chain(born.into_iter().flatten().copied());
+        forms.filter(|form| form.is_for(unit))
     }
 
     /// The forms that come from the abilities of `unit` itself. The level of one that it was not
@@ -198,8 +225,9 @@ impl Forms {
         } else {
             level
         };
-        let reached = forms.iter().rev().find(|form| form.level <= level);
-        reached.or(forms.first()).copied()
+        let own = || forms.iter().filter(|form| form.is_for(unit));
+        let reached = own().rev().find(|form| form.level <= level);
+        reached.or(own().next()).copied()
     }
 
     fn of_ability(&self, ability: AbilityId, level: u8, is_night: bool) -> Option<Form> {

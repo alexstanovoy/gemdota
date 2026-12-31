@@ -2649,7 +2649,9 @@ fn drawn_form(presenter: &Presenter, unit: &UnitView) -> Option<String> {
     let app = presenter.client().session().app();
     let known = app.assets()?.match_descriptor(app.pack()?)?;
     let form = known.forms.iter().find(|form| form.appearance == drawn)?;
-    Some(format!("{}/{}", form.name, form.level))
+    let side = form.side.map(|side| format!("/{side:?}"));
+    let side = side.unwrap_or_default();
+    Some(format!("{}/{}{side}", form.name, form.level))
 }
 
 /// What a frame has of the world besides its units.

@@ -3,7 +3,7 @@
 //! their cameras come from the install.
 use super::catalog;
 use crate::{Error, Result};
-use gemdota_assets::{FormCause, PoseCue, Scale};
+use gemdota_assets::{FormCause, FormSide, PoseCue, Scale};
 
 const TABLE: &str = include_str!("../data/forms.tsv");
 
@@ -11,7 +11,7 @@ const TABLE: &str = include_str!("../data/forms.tsv");
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
     pub cause: FormCause,
-    /// The modifier or the ability, by its name in the game.
+    /// The modifier, the ability or the unit, by its name in the game.
     pub name: &'static str,
     /// The least level of the ability.
     pub level: u8,
@@ -20,6 +20,7 @@ pub struct Row {
     pub skin: u16,
     /// How many times as large it is as the unit is without it.
     pub scale: Scale,
+    pub side: Option<FormSide>,
     /// The radius of a ball that rolls, in world units.
     pub roll: Option<u16>,
     pub poses: Vec<PoseCue>,
@@ -57,7 +58,7 @@ fn read(table: &'static str) -> Result<Vec<Row>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let order = |row: &Row| (row.cause, row.name, row.level);
+    let order = |row: &Row| (row.cause, row.name, row.level, row.side);
     if !rows.is_sorted_by(|one, other| order(one) < order(other)) {
         return Err(Error::Invalid("order of forms"));
     }
@@ -70,6 +71,7 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         "modifier" => FormCause::Modifier,
         "ability" => FormCause::Ability,
         "at_night" => FormCause::AbilityAtNight,
+        "unit" => FormCause::Unit,
         _ => return None,
     };
     let is_known = match cause {
@@ -77,6 +79,7 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         FormCause::Ability | FormCause::AbilityAtNight => dotaoss_core::ABILITIES
             .iter()
             .any(|known| known.key == name),
+        FormCause::Unit => dotaoss_proto::UnitTemplateId::from_key(name).is_some(),
     };
     let mut row = Row {
         cause,
@@ -85,6 +88,7 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         model: Some(model).filter(|model| model.ends_with(".vmdl"))?,
         skin: skin.parse().ok()?,
         scale: catalog::scale(scale).ok()?,
+        side: None,
         roll: None,
         poses: Vec::new(),
         outlasts_death: false,
@@ -97,6 +101,8 @@ fn row(cells: &[&'static str]) -> Option<Row> {
     for cell in more {
         match cell.split_once('=').unwrap_or((cell, "")) {
             ("outlasts_death", "") => row.outlasts_death = true,
+            ("side", "radiant") => row.side = Some(FormSide::Radiant),
+            ("side", "dire") => row.side = Some(FormSide::Dire),
             ("roll", radius) => {
                 row.roll = Some(radius.parse().ok().filter(|&radius| radius > 0)?);
             }
@@ -174,6 +180,8 @@ mod tests {
             (1, "of_nobody"),
             (2, "0"),
             (3, "models/a"),
+            (0, "unit"),
+            (5, "1\tside=left"),
             (5, "1\troll=wide"),
             (5, "1\troll=0"),
             (5, "1\tpose=biting:of_nobody:1"),

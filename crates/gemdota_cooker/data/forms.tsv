@@ -1,4 +1,5 @@
-# What a modifier or an ability makes of whoever has it, in Dota 7.42a, build 7029.
+# What a modifier or an ability makes of whoever has it, in Dota 7.42a, build 7029, and what a unit is by
+# itself for one side.
 # Measured there: the model and the scale of a unit before it and once it has settled, whether the unit
 # still looks like this when it is dead, and which entry of portraits.txt lights the portrait where that
 # shows the unit itself, and in what pose.
@@ -11,10 +12,13 @@
 # which rolls once it is held up as far as visual_lift.tsv has it, pose= with a pose parameter of the
 # model, the modifier that moves it and where to, outlasts_death, portrait=, portrait_pose=,
 # portrait_effect=, items= with the number of the variant (model_player1, …) of the items of the hero that
-# it goes on wearing, and hero= with the folder of the one hero that has it, if the model is not in there.
+# it goes on wearing, hero= with the folder of the one hero that has it, if the model is not in there, and
+# side= with the only side whose units look so (that of the couriers is in items_game.txt, item 595).
 # Without either of a folder, every match has it. Tiny has such variants as well, and his bodies have
 # all of that on them.
 modifier	modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1	roll=130	pose=biting:modifier_bex_engorge:-1	pose=shriek:modifier_bex_shriek_radial:1	portrait=bex_ultimate_portrait	portrait_pose=howling_mass	portrait_effect=particles/units/heroes/hero_bex/bex_howling_mass_portrait.vpcf
+modifier	modifier_courier_flying	1	models/props_gameplay/donkey_wings.vmdl	0	1	side=radiant	outlasts_death
+modifier	modifier_courier_flying	1	models/props_gameplay/donkey_dire_wings.vmdl	0	1	side=dire	outlasts_death
 modifier	modifier_dragon_knight_dragon_form	1	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	0	1.1
 modifier	modifier_dragon_knight_dragon_form	2	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	1	1.15
 modifier	modifier_dragon_knight_dragon_form	3	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	2	1.2
@@ -37,3 +41,4 @@ ability	tiny_grow	1	models/heroes/tiny/tiny_02/tiny_02.vmdl	0	1
 ability	tiny_grow	2	models/heroes/tiny/tiny_03/tiny_03.vmdl	0	1
 ability	tiny_grow	3	models/heroes/tiny/tiny_04/tiny_04.vmdl	0	1
 at_night	night_stalker_hunter_in_the_night	1	models/heroes/nightstalker/nightstalker_night.vmdl	0	1	items=1
+unit	npc_dota_courier	1	models/props_gameplay/donkey_dire.vmdl	0	1	side=dire

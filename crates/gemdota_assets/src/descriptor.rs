@@ -291,21 +291,37 @@ pub enum FormCause {
     Ability,
     /// An ability it has, at night.
     AbilityAtNight,
+    /// That it is what it is.
+    Unit,
 }
 wire_enum!(FormCause {
     0 => Modifier,
     1 => Ability,
     2 => AbilityAtNight,
+    3 => Unit,
+});
+
+/// Whose units look so, where both sides have their own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FormSide {
+    Radiant,
+    Dire,
+}
+wire_enum!(FormSide {
+    0 => Radiant,
+    1 => Dire,
 });
 
 /// What a unit looks like for as long as something makes it so.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormBinding {
     pub cause: FormCause,
-    /// The modifier or the ability, by its name in the game.
+    /// The modifier, the ability or the unit, by its name in the game.
     pub name: String,
     /// The least level of the ability. The form of the highest level reached counts.
     pub level: u8,
+    /// None for both.
+    pub side: Option<FormSide>,
     /// How many times as large it is as the unit is without it.
     pub scale: Scale,
     /// The radius of a ball that rolls, in world units.
@@ -322,6 +338,7 @@ wire!(FormBinding {
     cause,
     name,
     level,
+    side,
     scale,
     roll,
     poses,
@@ -1082,10 +1099,11 @@ impl MatchDescriptor {
         for sel in &self.selection_particles {
             validate_path(&sel.path)?;
         }
-        let form_order = |one: &FormBinding, other: &FormBinding| {
-            (one.cause, &one.name, one.level) < (other.cause, &other.name, other.level)
-        };
-        if !self.forms.is_sorted_by(form_order) {
+        let order = |form: &FormBinding| (form.cause, form.name.clone(), form.level, form.side);
+        if !self
+            .forms
+            .is_sorted_by(|one, other| order(one) < order(other))
+        {
             return Err(Error::Invalid("form order"));
         }
         for ping in &self.pings {
