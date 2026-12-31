@@ -6015,17 +6015,19 @@ fn talent_texts(language: &str) -> Vec<(String, Vec<gemdota_ui::SpecialValue>)> 
 }
 
 /// A talent has a button of 47 pixels for a text 170 wide. The game breaks a long one into lines there,
-/// and writes it smaller only where it is still too high.
+/// and writes it smaller only where it is still too high. Russian has longer words than English, and
+/// one in ten of its texts would take three lines or has a word wider than the button.
 #[test]
 fn every_talent_is_told_whole_in_its_button_and_hardly_any_in_smaller_letters() {
     use gemdota_ui::hud::{TalentChoice, TalentTier, TalentTreeView};
-    for (language, least) in [("english", 1691), ("russian", 1691)] {
+    for (language, percent_smaller) in [("english", 2), ("russian", 11)] {
         let mut hud = Hud::mount(mount(61), 6).unwrap();
         hud.ui.set_locale(install().locale_of(language));
         let texts = talent_texts(language);
-        assert!(texts.len() >= least, "{} texts in {language}", texts.len());
+        assert!(texts.len() >= 1691, "{} texts in {language}", texts.len());
         let mut sizes = std::collections::BTreeMap::<(i32, usize), usize>::new();
         let mut wrong = Vec::new();
+        let mut foreign = 0;
         for (page, texts) in texts.chunks(8).enumerate() {
             let choice = |at: usize| {
                 let (key, specials) = texts.get(at).unwrap_or(&texts[0]);
@@ -6058,6 +6060,7 @@ fn every_talent_is_told_whole_in_its_button_and_hardly_any_in_smaller_letters() 
                 let text = row.text.clone().unwrap_or_default();
                 let shaped = row.label.as_ref().expect("a text");
                 let [across, down] = shaped.size.map(|length| length.raw() / 64);
+                foreign += usize::from(text.chars().any(|c| ('а'..='я').contains(&c)));
                 let letters = text.chars().filter(|c| !c.is_whitespace()).count();
                 let drawn = shaped.lines.iter().map(|line| line.glyphs.len());
                 let is_whole = drawn.sum::<usize>() >= letters && shaped.missing == 0;
@@ -6074,7 +6077,11 @@ fn every_talent_is_told_whole_in_its_button_and_hardly_any_in_smaller_letters() 
             of_size.map(|(_, count)| count).sum()
         };
         let [whole, all] = [told(|size| size == 15), told(|_| true)];
-        assert!(50 * whole >= 49 * all, "{language}: {sizes:?}");
+        assert_eq!(foreign * 10 > all * 9, language == "russian", "{foreign}");
+        assert!(
+            100 * (all - whole) <= percent_smaller * all,
+            "{language}: {sizes:?}"
+        );
         assert_eq!(told(|size| size < 13), 0, "{language}: {sizes:?}");
         assert!(sizes.keys().all(|&(_, lines)| lines <= 3), "{sizes:?}");
     }

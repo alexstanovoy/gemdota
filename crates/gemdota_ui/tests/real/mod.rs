@@ -82,17 +82,17 @@ pub fn install() -> &'static Install {
 fn locale(dota: &Vpk, game: &DirSource, language: &str) -> Arc<Locale> {
     let root = PathBuf::from(std::env::var_os("DOTA_DIR").expect("set DOTA_DIR to game/dota"));
     let mut locale = Locale::new("en");
+    // The table of another language is found by that of English.
+    let tables = dota
+        .entries()
+        .filter(|e| e.dir() == "resource/localization" && e.name().ends_with("_english"))
+        .map(|e| e.path());
+    locale
+        .load_tables(language, tables, |path| dota.read_file(game, path).ok())
+        .unwrap();
     let mut languages = vec!["english", language];
     languages.dedup();
     for language in languages {
-        let ending = format!("_{language}");
-        let tables = dota
-            .entries()
-            .filter(|e| e.dir() == "resource/localization" && e.name().ends_with(&ending))
-            .map(|e| e.path());
-        locale
-            .load_tables(language, tables, |path| dota.read_file(game, path).ok())
-            .unwrap();
         let shared = format!("../core/panorama/localization/panorama_{language}.txt");
         if let Ok(table) = std::fs::read(root.join(shared)) {
             locale.extend(&table).unwrap();
