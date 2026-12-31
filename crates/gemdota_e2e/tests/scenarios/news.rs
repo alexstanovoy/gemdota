@@ -126,8 +126,7 @@ fn aegis(play: &mut Play) {
     let units = play.view().units;
     let roshan = units.iter().find(|unit| unit.kind == UnitKind::Roshan);
     let target = Target::Unit(roshan.expect("Roshan in sight").id);
-    play.cheat(0, Cheat::Destroy { target });
-    play.pass(4);
+    play.deed("roshan", 0, Action::Setup(Cheat::Destroy { target }));
     let loot = play.view().loot;
     let aegis = loot.iter().find(|loot| loot.item == ItemId::AEGIS);
     let aegis = aegis.expect("the Aegis on the ground").id;
@@ -715,6 +714,7 @@ fn the_feed_tells_what_both_sides_do_besides_killing() {
         ("denied rune", "denied Regeneration rune"),
         ("fallen by itself", "Denied"),
         ("buyback", "bought back"),
+        ("roshan", "Roshan"),
         ("aegis", "Aegis of the Immortal"),
         ("denied tower", "Tower"),
         ("felled ward", "Observer Ward"),
