@@ -1576,6 +1576,7 @@ impl Tie {
                 body,
                 points,
             );
+            points.set_velocity(index, super::missile::pace_of(unit, figures.around.frame));
         } else if let Some(point) = self.parties.point.filter(|_| id.is_none()) {
             points.set_transform(index, point + lift, self.faced);
         } else {
@@ -2410,6 +2411,32 @@ mod tests {
         assert_eq!(told(&Amount::Progress(1.0), &half), Some(0.75));
         assert_eq!(told(&Amount::HalfSize, &half), Some(107.0));
         assert_eq!(told(&Amount::Countdown, &Parties::default()), None);
+    }
+
+    /// Public matches end a stomp that struck 4, 5 and 6 times 3.1, 4.1 and 5.1 seconds in.
+    #[test]
+    fn a_stomp_lasts_until_its_last_pulse() {
+        let of = AbilityId::from_key("largo_frogstomp").map(Inflictor::Ability);
+        let entries = include_str!("../../../../gemdota_cooker/data/effects.tsv");
+        let line = entries
+            .lines()
+            .find(|line| line.contains("/largo_frogstomp.vpcf\t"))
+            .expect("the row of the stomp");
+        let fields: Vec<_> = line.split('\t').collect();
+        let cue = gemdota_assets::parse_cue_row(&fields).expect("a row").cue;
+        let Until::After(lasts) = cue.until else {
+            panic!("it lasts for some time");
+        };
+        let seconds = [1, 2, 3].map(|level| {
+            let parties = Parties {
+                level: Some(level),
+                ..Parties::default()
+            };
+            amount_of(&lasts, of, &parties).expect("a time")
+        });
+        for (seconds, wanted) in seconds.into_iter().zip([3.1, 4.1, 5.1]) {
+            assert!((seconds - wanted).abs() < 0.001, "{seconds} for {wanted}");
+        }
     }
 
     #[test]

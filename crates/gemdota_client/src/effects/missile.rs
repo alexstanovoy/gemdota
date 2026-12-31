@@ -29,6 +29,13 @@ pub(super) fn snapshot_interval(frame: &WorldFrame<'_>) -> f32 {
     frame.snapshot_ticks() as f32 / f32::from(frame.rate().per_second())
 }
 
+/// Which way a unit goes over the ground, and how fast. A jump is no way that it went.
+pub(super) fn pace_of(unit: &UnitSample<'_>, frame: &WorldFrame<'_>) -> FxVec3 {
+    let [from, to] = unit.bracket().map(|end| end.xy);
+    let gone = [0, 1].map(|axis| to[axis].wrapping_sub(from[axis]) as f32 / 65536.0);
+    (Vec2::from_array(gone) / snapshot_interval(frame)).extend(0.0)
+}
+
 impl EffectStage {
     /// Start an effect for each missile that has come into view and move the rest along. Returns
     /// the missiles in view.

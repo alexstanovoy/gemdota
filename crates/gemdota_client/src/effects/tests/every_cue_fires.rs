@@ -1520,6 +1520,44 @@ impl<'a> Arena<'a> {
         }
     }
 
+    /// Ask for a Glyph with creeps about: it shows something else on what walks than on what is
+    /// built.
+    fn exercise_glyph(&mut self) {
+        self.cheat_step(Cheat::CreateCreeps {
+            enemy: false,
+            at: self.ally_pos,
+        });
+        self.step(4);
+        self.try_action(Action::Glyph);
+    }
+
+    /// Strike Wraith King down twice: the first time Reincarnation brings him back, and the second,
+    /// while it cools down, he fights on as a ghost for a while.
+    fn exercise_skeleton_king(&mut self, own: EntityId) {
+        self.ensure_actors_alive();
+        self.cheat_step(Cheat::Wtf { on: false });
+        let (Some(hp), Some(amount)) = (CheatHp::new(1), CheatDamage::new(1000)) else {
+            return;
+        };
+        // Nothing hurts whoever has just come back for three seconds.
+        self.step(100);
+        let target = Target::Unit(own);
+        for ticks in [120, 260] {
+            self.cheat_step(Cheat::SetVitals {
+                target,
+                vitals: dotaoss_proto::CheatVitals::Hp(hp),
+            });
+            self.cheat_step(Cheat::Damage {
+                target,
+                amount,
+                kind: DamageKind::Pure,
+            });
+            self.step(ticks);
+        }
+        self.cheat_step(Cheat::Wtf { on: true });
+        self.ensure_actors_alive();
+    }
+
     /// Cast Tether on `ally` and move across `enemy1` so the tether beam crosses `enemy1` cleanly,
     /// then break Tether and return to `stage_pos` so subsequent cast passes start cleanly.
     fn exercise_wisp(&mut self, own: EntityId, st: &mut CastState) {
@@ -1793,7 +1831,7 @@ fn exercise_neutrals_and_world(driver: &mut Driver) {
     // 1. World cheats: Glyph, Scan, DemoTowers, DemoCreeps, DemoDummy, Courier SpeedBurst/Shield.
     {
         let mut arena = Arena::open(axe, driver);
-        arena.try_action(Action::Glyph);
+        arena.exercise_glyph();
         arena.try_action(Action::Scan(arena.enemy1_pos));
         arena.cheat_step(Cheat::DemoTowers { on: true });
         arena.cheat_step(Cheat::DemoCreeps { on: true });
@@ -2007,6 +2045,8 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
             arena.exercise_ringmaster(own, &mut cast_state);
         } else if hero_def.key.ends_with("_earth_spirit") {
             arena.exercise_earth_spirit(own, &mut cast_state);
+        } else if hero_def.key.ends_with("_skeleton_king") {
+            arena.exercise_skeleton_king(own);
         }
         total_abilities_cast = cast_state.cast_count;
 

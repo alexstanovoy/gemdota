@@ -496,6 +496,12 @@ impl ControlPoints {
         self.mark_own(cp);
     }
 
+    /// Tells how fast the object at `cp` goes.
+    pub fn set_velocity(&mut self, cp: CpIndex, velocity: Vec3) {
+        self.points[cp.get()].entity_velocity = velocity;
+        self.mark_own(cp);
+    }
+
     /// Tells how large the object at `cp` is against its model, if that is known.
     pub fn set_object_scale(&mut self, cp: CpIndex, scale: Option<f32>) {
         self.points[cp.get()].object_scale = scale;
