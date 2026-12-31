@@ -7,13 +7,14 @@ use heatel::particle as source;
 
 use crate::{
     cp::{ControlPoints, CpIndex, CpMask, Skin},
+    emit::EventSource,
     geometry::{Fall, Ground, Projection, Trace},
     math::{
         SplitMix64, atan2, fraction, lattice_noise, length_squared, lerp, lerp_vec, nonnegative,
         normalize, particle_random, power, rotate, sample_box, sine_cycles, smoothstep, turn_about,
         turn_by, value_noise,
     },
-    pool::{Particle, ParticlePool},
+    pool::{Departure, Particle, ParticlePool},
     render::Pick,
     scalar::{Attributes, Bias, Place, ScalarContext, ScalarInput, SetMethod, VectorAttributes},
     vector::VectorInput,
@@ -272,6 +273,14 @@ pub enum PreEmission {
         play_end_cap: bool,
         destroy_immediately: bool,
     },
+    RepeatedTrigger(Box<crate::RepeatedTrigger>),
+    /// Begins the end cap once the system emits no more and what it emitted has lived, or only the
+    /// first where `on_emission_end`, for its children as well where `with_children`
+    /// (`C_OP_PlayEndCapWhenFinished`).
+    EndWhenFinished {
+        on_emission_end: bool,
+        with_children: bool,
+    },
     /// Turns `output`'s forward vector to face `input` (or away from it when `point_away`)
     /// (`C_OP_SetCPOrientationToPointAtCP`).
     SetCpOrientationToPointAtCp {
@@ -290,15 +299,20 @@ pub(crate) struct PreState {
     ran: bool,
     drawn: Option<Vec3>,
     /// How many times it was due to draw anew.
-    round: u64,
+    pub(crate) round: u64,
     /// The age of the system at which it looks again.
-    due: f32,
+    pub(crate) due: f32,
+    /// How many children were started in this cluster, and how many are to follow the first.
+    pub(crate) started: i32,
+    pub(crate) cluster: Option<i32>,
 }
 
 pub(crate) struct PreContext<'a> {
     pub(crate) system_age: f32,
     pub(crate) end_cap_age: f32,
     pub(crate) in_end_cap: bool,
+    /// Whether a function that waits for the system to finish has nothing more to wait for.
+    pub(crate) has_finished: bool,
     pub(crate) interval: f32,
     pub(crate) pool: &'a ParticlePool,
     pub(crate) strength: f32,
@@ -365,7 +379,9 @@ impl PreEmission {
             Self::StopAfter { duration, .. } => duration.reads(),
             Self::Center { .. }
             | Self::Average { .. }
+            | Self::EndWhenFinished { .. }
             | Self::SetParentControlPointsToChildCp { .. } => CpMask::EMPTY,
+            Self::RepeatedTrigger(trigger) => trigger.reads(),
             Self::SelectivelyEnableChildren { first, count, .. } => {
                 first.reads().union(count.reads())
             }
@@ -627,8 +643,16 @@ impl PreEmission {
             // Applied per-child in `SystemInstance::step_children` after all pre-emission ops run.
             Self::SetParentControlPointsToChildCp { .. } => {}
             // Read as each child is born, in `SystemInstance::step_children`.
-            Self::SelectivelyEnableChildren { .. } | Self::EnableChildrenFromParentCount { .. } => {
+            Self::EndWhenFinished { .. } if cx.has_finished => {
+                return Applied::Stop {
+                    destroy: false,
+                    play_end_cap: true,
+                };
             }
+            Self::SelectivelyEnableChildren { .. }
+            | Self::EnableChildrenFromParentCount { .. }
+            | Self::RepeatedTrigger(_)
+            | Self::EndWhenFinished { .. } => {}
             Self::SetCpOrientationToPointAtCp {
                 input,
                 output,
@@ -687,6 +711,8 @@ impl PreEmission {
             | Self::SetParentControlPointsToChildCp { .. }
             | Self::SelectivelyEnableChildren { .. }
             | Self::EnableChildrenFromParentCount { .. }
+            | Self::RepeatedTrigger(_)
+            | Self::EndWhenFinished { .. }
             | Self::SetCpOrientationToPointAtCp { .. } => false,
         }
     }
@@ -1227,8 +1253,10 @@ fn spiral_down(number: u64, density: f32) -> Vec3 {
     Vec3::new(across * cos, across * sin, height)
 }
 
-pub(crate) struct Birth {
+pub(crate) struct Birth<'a> {
     pub creation_time: f32,
+    /// What it is born of, if that is an event.
+    pub event: Option<EventSource<'a>>,
     pub batch_index: usize,
     /// How many are born with it.
     pub births: u64,
@@ -1400,11 +1428,12 @@ impl Initializer {
         points: &ControlPoints,
         parent: Option<&ParticlePool>,
         rng: &mut SplitMix64,
-        birth: Birth,
+        birth: Birth<'_>,
         strength: f32,
     ) {
         let Birth {
             creation_time,
+            event,
             batch_index,
             births,
             seed,
@@ -1534,12 +1563,9 @@ impl Initializer {
                 increment,
                 random,
             } => {
-                // A death-driven burst is already bound to its departing parent.
-                // Compaction must not reassign it to a survivor or strand it.
-                if let Some(parent) = parent
-                    && let Some(id) = particle.parent_index
-                    && let Some(sample) = parent.departed_parent(id)
-                {
+                // What an event brought forth is already bound to its parent. Compaction must not
+                // reassign it to a survivor or strand it.
+                if let Some(EventSource { origin: sample, .. }) = event {
                     particle.pos = if sub_frame {
                         sample.previous.lerp(sample.position, subframe)
                     } else {
@@ -1585,7 +1611,8 @@ impl Initializer {
                 lineage,
             } => {
                 if let Some(parent) = parent {
-                    inherit_at_birth(particle, parent, field, scale, lineage);
+                    let event = event.map(|event| event.model);
+                    inherit_at_birth(particle, parent, event, field, scale, lineage);
                 } else {
                     particle.missing_input = true;
                 }
@@ -2909,8 +2936,8 @@ pub enum Lineage {
     Bound,
     /// Every so many, by its own number.
     Stride(f32),
-    /// The one it is bound to if that has just died, and none otherwise.
-    Killed,
+    /// The one whose event it was born of, and none if it was of no event.
+    Event,
 }
 
 impl Lineage {
@@ -3300,6 +3327,7 @@ pub enum Operator {
         place: Option<u32>,
     },
     Relation(crate::Relation),
+    Signal(Box<crate::Signal>),
     Lights(Box<crate::PointLights>),
     Flock(crate::Flock),
     /// Shifts the hue in degrees, the saturation and the lightness of the colour a particle has
@@ -3813,6 +3841,7 @@ impl Operator {
                 | Self::ShiftColor { .. }
                 | Self::LockPath { .. }
                 | Self::Relation(_)
+                | Self::Signal(_)
                 | Self::Lights(_)
                 | Self::Flock(_)
         )
@@ -3905,6 +3934,7 @@ impl Operator {
             } => CpMask::of(*start).with(*end).union(reads_of(output)),
             Self::ControlDistance { start, end, .. } => CpMask::of(*start).with(*end),
             Self::Relation(relation) => relation.reads(),
+            Self::Signal(signal) => signal.reads(),
             // A point that nobody set is in the middle of the world, and reaches nobody from there.
             Self::Lights(_) | Self::Flock(_) => CpMask::EMPTY,
             Self::ShiftColor { by, .. } => reads_of(by.as_ref()),
@@ -4575,6 +4605,7 @@ impl Operator {
                 }
             }
             Self::Relation(relation) => relation.apply(particle, context),
+            Self::Signal(ref signal) => signal.apply(particle, context, ordinal),
             Self::Lights(ref lights) => lights.apply(particle, context),
             Self::Flock(_) => unreachable!("a flock moves as one"),
             Self::ShiftColor { ref by, is_given } => {
@@ -5096,6 +5127,7 @@ impl Operator {
             | Self::PreviousDistance { .. }
             | Self::PinToPoint { .. }
             | Self::Relation(_)
+            | Self::Signal(_)
             | Self::Lights(_)
             | Self::ShiftColor { .. }
             | Self::EndCapDecay
@@ -5410,6 +5442,7 @@ fn move_to_hitbox(
 fn inherit_at_birth(
     particle: &mut Particle,
     parent: &ParticlePool,
+    event: Option<&Departure>,
     field: ParticleField,
     scale: f32,
     lineage: Lineage,
@@ -5419,10 +5452,10 @@ fn inherit_at_birth(
         Lineage::Stride(_) => lineage
             .slot(particle.id, parent.len())
             .map(|slot| parent.parent_sample(slot)),
-        Lineage::Killed => match bound.and_then(|id| parent.departed_parent(id)) {
-            // What nothing died for keeps what it has.
+        Lineage::Event => match event {
+            // What nothing happened for keeps what it has.
             None => return,
-            departed => departed,
+            event => event.copied(),
         },
         Lineage::Bound => bound.and_then(|id| {
             let live = parent.id.binary_search(&id).ok();

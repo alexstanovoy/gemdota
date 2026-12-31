@@ -2,7 +2,7 @@
 //! A movement runs its own constraint passes before the next operator.
 
 use crate::{
-    ControlPoints, CpIndex, CpMask, ScalarInput, Vec3, VectorInput,
+    ControlPoints, CpIndex, CpMask, ParticleEvent, ScalarInput, Vec3, VectorInput,
     bridge::stages::{cp, scalar_input, vector_input},
     math::{SplitMix64, normalize, particle_random, sample_box},
     ops::{OperatorContext, ParticleStep},
@@ -671,7 +671,15 @@ impl Collision {
             pool.normal[i] = normal;
         }
         let speed = pool.vel[i].length();
-        pool.dead[i] |= self.kill || speed < self.minimum;
+        let kills = self.kill || speed < self.minimum;
+        pool.dead[i] |= kills;
+        pool.tell(ParticleEvent::Collision, i);
+        if !std::mem::replace(&mut pool.has_collided[i], true) {
+            pool.tell(ParticleEvent::FirstCollision, i);
+        }
+        if kills {
+            pool.tell(ParticleEvent::KilledOnCollision, i);
+        }
         if !pool.dead[i] || self.bounce_killed {
             let normal_part = normal * pool.vel[i].dot(normal);
             let tangent = pool.vel[i] - normal_part;

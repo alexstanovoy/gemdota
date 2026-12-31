@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 
 use crate::{
     cp::CpIndex,
+    events::ParticleEvent,
     geometry::Landing,
     ops::{SCRATCH_FIELDS, ScalarField, VectorField},
     scalar::{Attributes, Place, VectorAttributes},
@@ -89,7 +90,7 @@ macro_rules! columns {
         pub struct ParticlePool {
             limit: usize,
             next_id: ParticleId,
-            pub(crate) departed: Vec<Departure>,
+            pub(crate) heard: Vec<crate::events::Heard>,
             ground:Vec<(usize,Vec<Option<crate::geometry::GroundSample>>)>,
             landings: VecDeque<Landing>,
             pub(crate) exhausted: bool,
@@ -104,8 +105,7 @@ macro_rules! columns {
                 copy.landings.clone_from(&self.landings);
                 copy.next_id=self.next_id;
                 copy.exhausted=self.exhausted;
-                copy.departed=Vec::with_capacity(self.departed.capacity());
-                copy.departed.extend_from_slice(&self.departed);
+                copy.heard=self.heard.iter().map(crate::events::Heard::copy).collect();
                 $(copy.$public.extend_from_slice(&self.$public);)+
                 $(copy.$internal.extend_from_slice(&self.$internal);)+
                 copy
@@ -118,7 +118,7 @@ macro_rules! columns {
                 let limit = capacity;
                 Self {
                     limit,
-                    next_id: 0,ground:Vec::new(),landings:VecDeque::new(),departed:Vec::new(),exhausted:false,
+                    next_id: 0,ground:Vec::new(),landings:VecDeque::new(),heard:Vec::new(),exhausted:false,
                     $($public: Vec::with_capacity(limit),)+
                     $($internal: Vec::with_capacity(limit),)+
                 }
@@ -131,7 +131,7 @@ macro_rules! columns {
                 self.ground.capacity()*size_of::<(usize,Vec<Option<crate::geometry::GroundSample>>)>()+
                 self.ground.iter().map(|(_,v)|v.capacity()*size_of::<Option<crate::geometry::GroundSample>>()).sum::<usize>()+
                 self.landings.capacity()*size_of::<Landing>()+
-                self.departed.capacity()*size_of::<Departure>() $(+ self.$public.capacity() * size_of::<$public_type>())+
+                self.heard.iter().map(crate::events::Heard::storage_bytes).sum::<usize>() $(+ self.$public.capacity() * size_of::<$public_type>())+
                   $(+ self.$internal.capacity() * size_of::<$internal_type>())+
             }
 
@@ -153,14 +153,11 @@ macro_rules! columns {
             }
 
             pub(crate) fn retain_live(&mut self) -> usize {
-                self.departed.clear();
+                self.settle_events();
                 let Some(mut live)=self.dead.iter().position(|&d|d) else {return 0};
                 let mut index=live;
                 while index<self.len() {
                     if self.dead[index] {
-                        if self.departed.capacity()!=0 && !self.missing_input[index] && self.pos[index].is_finite() {
-                            self.departed.push(self.parent_sample(index));
-                        }
                         index+=1;
                         continue;
                     }
@@ -198,7 +195,7 @@ columns!(
     start_yaw: f32, start_pitch: f32,
     start_lifetime: f32, start_trail_length: f32, start_color: Vec3, unfaded_alpha: f32, faded_alpha: f32,
     start_alpha2: f32, previous_given: bool, previous_offset: Vec3, start_scratch: [f32; SCRATCH_FIELDS],
-    birth_place: Place, second_number: f32, start_second_number: f32,
+    birth_place: Place, is_past_edge: bool, has_collided: bool, second_number: f32, start_second_number: f32,
     scratch_vectors: [Vec3; crate::SCRATCH_VECTORS], start_scratch_vectors: [Vec3; crate::SCRATCH_VECTORS], start_pos: Vec3,
 );
 
@@ -374,11 +371,11 @@ impl ParticlePool {
     }
 
     pub(crate) fn departed_parent(&self, id: ParticleId) -> Option<Departure> {
-        let i = self
-            .departed
+        let departed = self.told_of(ParticleEvent::Killed);
+        let i = departed
             .binary_search_by_key(&id, |sample| sample.id)
             .ok()?;
-        Some(self.departed[i])
+        Some(departed[i])
     }
 
     pub fn len(&self) -> usize {

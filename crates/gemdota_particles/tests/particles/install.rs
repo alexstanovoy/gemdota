@@ -1518,27 +1518,40 @@ fn match_devices(
     place: impl Fn(i64, &mut ControlPoints),
     check: impl Fn(i64, gemdota_particles::gpu::compute::Stats),
 ) {
+    let archive = install();
+    let compile = |path: &String| bridge::compile(path, archive).unwrap().definition;
+    let definitions: Vec<_> = trees.iter().map(compile).collect();
+    match_definitions(&definitions, points, instants, actions, place, check);
+}
+
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+pub(crate) fn match_definitions(
+    trees: &[std::sync::Arc<bridge::SystemDefinition>],
+    points: &ControlPoints,
+    instants: &[i64],
+    actions: impl Fn(i64) -> Vec<(EffectId, Action)>,
+    place: impl Fn(i64, &mut ControlPoints),
+    check: impl Fn(i64, gemdota_particles::gpu::compute::Stats),
+) {
     use gemdota_particles::gpu::{
         self,
         compute::{Evaluator, Launch},
     };
-    let archive = install();
     let (device, queue) = device::device();
     let mut cp_samples = Vec::new();
     let mut reference = Vec::new();
     let mut launches = Vec::new();
-    for (i, path) in trees.iter().enumerate() {
-        let tree = bridge::compile(path, archive).unwrap();
+    for (i, tree) in trees.iter().enumerate() {
         let start = Start {
             at: GameTime::from_micros(0),
             id: EffectId::new(i as u64 + 1).unwrap(),
             variation: 21,
             held: true,
         };
-        reference.push(CpuParticleSim::new(tree.definition.clone(), start, points));
+        reference.push(CpuParticleSim::new(tree.clone(), start, points));
         cp_samples.push(points.clone());
         launches.push(Launch {
-            definition: tree.definition,
+            definition: tree.clone(),
             start,
             points,
         });

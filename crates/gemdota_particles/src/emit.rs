@@ -2,12 +2,13 @@
 //! credit, so changing a CP cannot retroactively change the count already born.
 
 use crate::{
-    CpIndex, CpMask, Gate, ScalarInput, ScalarSource, Vec3,
+    CpIndex, CpMask, Gate, ParticleEvent, ScalarInput, ScalarSource, Vec3,
     bridge::{
         Stage,
         stages::{cp, scalar_input},
     },
     math::{lattice_noise, particle_random},
+    pool::Departure,
     scalar::ScalarContext,
 };
 use heatel::particle as source;
@@ -34,10 +35,19 @@ pub enum Mode {
         rate: Option<ScalarInput>,
     },
     Noise(Box<Noise>),
-    /// A new burst at each departing parent particle.
-    ParentDeath {
-        count: u32,
-    },
+    /// Births at each particle of the system above that something happens to.
+    OnEvent(Box<EventBirths>),
+}
+
+#[derive(serde::Serialize, Debug)]
+pub struct EventBirths {
+    pub event: ParticleEvent,
+    /// How many for each event, told once.
+    pub count: ScalarInput,
+    /// How many of those come of an event.
+    pub share: f32,
+    /// Nothing is born while this is not above 0.
+    pub rate: ScalarInput,
 }
 
 #[derive(serde::Serialize, Debug)]
@@ -53,6 +63,19 @@ pub struct Noise {
     pub position_offset: Vec3,
     /// How far each millisecond of its age moves it on besides.
     pub per_millisecond: f32,
+}
+
+impl EventBirths {
+    /// Those of so many events at once, each of which would bring forth `each` particles. Of an
+    /// emitter that has ended they are as old as the end.
+    fn batch(&self, events: u64, each: u64, [now, end]: [f64; 2]) -> Batch {
+        let count = events as f64 * each as f64 * f64::from(self.share);
+        Batch {
+            event: Some(self.event),
+            late: (now - end).max(0.),
+            ..Batch::burst(count as u64, now)
+        }
+    }
 }
 
 fn input(value: &source::FloatInput) -> Option<ScalarInput> {
@@ -135,8 +158,29 @@ impl Emitter {
         })
     }
 
+    /// The same with its births where the particles of the system above meet `event`: so many of
+    /// its burst for each as `share` tells, or one for each while its rate is above 0.
+    pub(crate) fn at_events(self, event: ParticleEvent, share: Option<f32>) -> Option<Self> {
+        let one = ScalarInput::literal(1.);
+        let (count, rate) = match self.mode {
+            Mode::Burst { count, limit: None } => (count, one),
+            Mode::Continuous(rate) => (one, rate),
+            _ => return None,
+        };
+        let births = EventBirths {
+            event,
+            count,
+            share: share.unwrap_or(1.),
+            rate,
+        };
+        Some(Self {
+            mode: Mode::OnEvent(Box::new(births)),
+            ..self
+        })
+    }
+
     pub(crate) fn continuous(&self) -> bool {
-        !matches!(self.mode, Mode::Burst { .. } | Mode::ParentDeath { .. })
+        !matches!(self.mode, Mode::Burst { .. })
     }
 
     pub(crate) fn reads(&self) -> CpMask {
@@ -145,7 +189,7 @@ impl Emitter {
             .union(self.duration.reads())
             .union(match &self.mode {
                 Mode::Burst { count, .. } => count.reads(),
-                Mode::ParentDeath { .. } => CpMask::EMPTY,
+                Mode::OnEvent(births) => births.count.reads().union(births.rate.reads()),
                 Mode::Continuous(rate) => rate.reads(),
                 Mode::Maintain { count, scale, rate } => count
                     .reads()
@@ -176,7 +220,10 @@ pub(crate) struct EmitterState {
 #[derive(Default, Clone)]
 pub(crate) struct Batch {
     pub count: u64,
-    pub parent_stride: u32,
+    /// What it is about that is told of, one after another.
+    pub event: Option<ParticleEvent>,
+    /// How long ago the emitter ended, which its particles are older by.
+    pub late: f64,
     start: f64,
     end: f64,
     rate: f64,
@@ -184,7 +231,29 @@ pub(crate) struct Batch {
     gate: Gate,
 }
 
+/// The particles of the system above that one born at an event has to do with.
+#[derive(Clone, Copy)]
+pub(crate) struct EventSource<'a> {
+    /// The one it is bound to: those of one event are born together.
+    pub(crate) origin: &'a Departure,
+    /// The one whose values it copies: these the game deals out in turn.
+    pub(crate) model: &'a Departure,
+}
+
 impl Batch {
+    pub(crate) fn event_of<'a>(
+        &self,
+        offset: u64,
+        parent: Option<&'a crate::ParticlePool>,
+    ) -> Option<EventSource<'a>> {
+        let all = parent?.told_of(self.event?);
+        let count = all.len() as u64;
+        Some(EventSource {
+            origin: all.get((offset * count / self.count.max(1)) as usize)?,
+            model: all.get((offset % count.max(1)) as usize)?,
+        })
+    }
+
     pub fn burst(count: u64, start: f64) -> Self {
         Self {
             count,
@@ -259,19 +328,15 @@ impl EmitterState {
         let gate = &stage.gate;
         let mut limit = u64::MAX;
         let rate = match &stage.function.mode {
-            Mode::ParentDeath { count } => {
-                let Some(parent) = parent else {
-                    self.finished = true;
-                    return Batch::default();
-                };
-                self.finished |= parent.exhausted;
-                if !gate.is_open(to as f32) {
-                    return Batch::default();
-                }
-                return Batch {
-                    parent_stride: *count,
-                    ..Batch::burst(parent.departed.len() as u64 * u64::from(*count), to)
-                };
+            Mode::OnEvent(births) => {
+                let each = self
+                    .pending
+                    .get_or_insert_with(|| eval(&births.count) as u64);
+                let rate = eval(&births.rate) * gate.strength_at(to as f32, at.points);
+                self.finished = stage.once || parent.is_none_or(|parent| parent.exhausted);
+                let events = parent.map_or(0, |parent| parent.told_of(births.event).len());
+                let batch = births.batch(events as u64, *each, [to, end]);
+                return if rate > 0. { batch } else { Batch::default() };
             }
             Mode::Burst { count, limit } => {
                 let left = self.pending.get_or_insert_with(|| eval(count) as u64);
@@ -336,12 +401,12 @@ impl EmitterState {
         self.credit = integral % 1_000_000.;
         Batch {
             count: count.min(limit),
-            parent_stride: 0,
             start,
             end,
             rate,
             credit,
             gate: gate.clone(),
+            ..Batch::default()
         }
     }
 }

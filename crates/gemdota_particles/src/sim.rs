@@ -5,7 +5,8 @@ use crate::{
     Quat, Vec3,
     bridge::{Stage, SystemDefinition, Update},
     cp::*,
-    emit::{Batch, EmitterState},
+    emit::{Batch, EmitterState, EventSource, Mode},
+    events::ParticleEvent,
     math::particle_random,
     ops::*,
     pool::{Particle, ParticlePool},
@@ -286,6 +287,28 @@ impl<T> Stage<T> {
     }
 }
 
+impl SystemDefinition {
+    /// Whether the children of a group start when something other than their delay says so.
+    fn is_gated_group(&self, group: i32) -> bool {
+        let mut functions = self.pre_emission.iter();
+        functions.any(|stage| match &stage.function {
+            PreEmission::EnableChildrenFromParentCount {
+                group: selected, ..
+            } => *selected == group,
+            PreEmission::RepeatedTrigger(trigger) => trigger.group == group,
+            _ => false,
+        })
+    }
+
+    fn has_trigger(&self, group: i32) -> bool {
+        let mut functions = self.pre_emission.iter();
+        functions.any(|stage| match &stage.function {
+            PreEmission::RepeatedTrigger(trigger) => trigger.group == group,
+            _ => false,
+        })
+    }
+}
+
 impl SystemInstance {
     fn new(
         definition: Arc<SystemDefinition>,
@@ -304,12 +327,11 @@ impl SystemInstance {
             })
             .collect();
         let mut pool = ParticlePool::new(definition.room);
-        if definition.children.iter().any(|c| {
-            c.definition.emitters.iter().any(|emitter| {
-                matches!(emitter.function.mode, crate::emit::Mode::ParentDeath { .. })
-            })
-        }) {
-            pool.departed = Vec::with_capacity(definition.room);
+        let below = definition.children.iter();
+        for emitter in below.flat_map(|child| &child.definition.emitters) {
+            if let Mode::OnEvent(births) = &emitter.function.mode {
+                pool.listen(births.event);
+            }
         }
         Self {
             children,
@@ -506,16 +528,60 @@ impl SystemInstance {
             .any(|(state, stage)| !state.finished && self.emits(stage.phase, stopped))
     }
 
-    fn is_count_gated_group(&self, group: i32) -> bool {
-        self.definition.pre_emission.iter().any(|stage| {
-            matches!(
-                stage.function,
-                PreEmission::EnableChildrenFromParentCount {
-                    group: selected,
-                    ..
-                } if selected == group
-            )
-        })
+    /// Whether it emits no more, and what it emitted would be gone after another `step`.
+    fn has_finished(&self, on_emission_end: bool, with_children: bool, step: f32) -> bool {
+        let mut ages = self.pool.age.iter().zip(&self.pool.lifetime);
+        let mut children = self.children.iter().zip(&self.definition.children);
+        !self.pending_emission(false)
+            && (on_emission_end || ages.all(|(age, lifetime)| age + step > *lifetime))
+            && (!with_children
+                || children.all(|(child, spec)| match child.phase {
+                    Phase::Dead => true,
+                    Phase::Pending => spec.end_cap,
+                    _ => child.has_finished(on_emission_end, true, step),
+                }))
+    }
+
+    /// Wakes the children that a repeated trigger starts now, and tells which.
+    fn trigger_children(&mut self, first: bool) -> Vec<usize> {
+        let mut woken = Vec::new();
+        if self.phase != Phase::Running {
+            return woken;
+        }
+        let definition = self.definition.clone();
+        let (age, end) = (seconds(self.elapsed) as f32, self.end_age());
+        for (stage, state) in definition.pre_emission.iter().zip(&mut self.pre) {
+            let PreEmission::RepeatedTrigger(trigger) = &stage.function else {
+                continue;
+            };
+            if !stage.enabled(first, age, end.is_some())
+                || stage.gate.strength_at(age, &self.points) <= 0.
+                || !stage.gate.is_fed(&self.points)
+            {
+                continue;
+            }
+            let children = self.children.iter().zip(&definition.children).enumerate();
+            let asleep = children.filter(|(_, (child, spec))| {
+                let sleeps = matches!(child.phase, Phase::Pending | Phase::Dead);
+                sleeps && !spec.end_cap && child.definition.group == trigger.group
+            });
+            let most = if trigger.is_limited {
+                self.pool.len()
+            } else {
+                usize::MAX
+            };
+            let asleep: Vec<_> = asleep.map(|(index, _)| index).take(most).collect();
+            let at = ScalarContext::of_system(&self.points, age, end.unwrap_or_default());
+            let mut random = particle_random(self.seed ^ 0x54524947, state.round, stage.ordinal);
+            state.round += 1;
+            if let Some(child) = trigger.fire(state, &asleep, &at, &mut random) {
+                if self.children[child].phase == Phase::Dead {
+                    self.children[child].revive();
+                }
+                woken.push(child);
+            }
+        }
+        woken
     }
 
     fn finish(&mut self, parent: Option<&ParticlePool>) {
@@ -531,7 +597,7 @@ impl SystemInstance {
                     .any(|(c, s)| {
                         c.phase == Phase::Pending
                             && !s.end_cap
-                            && !self.is_count_gated_group(c.definition.group)
+                            && !self.definition.is_gated_group(c.definition.group)
                     })
             {
                 return;
@@ -673,6 +739,17 @@ impl SystemInstance {
         let age = seconds(self.elapsed) as f32;
         let end = self.end_age();
         let mut stop = None;
+        let has_finished = self.phase == Phase::Running
+            && self.definition.pre_emission.iter().any(|stage| {
+                let PreEmission::EndWhenFinished {
+                    on_emission_end,
+                    with_children,
+                } = stage.function
+                else {
+                    return false;
+                };
+                self.has_finished(on_emission_end, with_children, interval)
+            });
         for (stage, state) in self.definition.pre_emission.iter().zip(&mut self.pre) {
             if !stage.enabled(first, age, end.is_some()) {
                 continue;
@@ -693,6 +770,7 @@ impl SystemInstance {
                 system_age: age,
                 end_cap_age: end.unwrap_or_default(),
                 in_end_cap: end.is_some(),
+                has_finished,
                 rng: &mut particle_random(self.seed, 2, stage.ordinal),
             };
             match stage.function.apply(&mut self.points, state, &mut context) {
@@ -808,18 +886,18 @@ impl SystemInstance {
                 self.points[CpIndex::ORIGIN].pos,
                 id,
             );
-            if next.batch.parent_stride != 0 {
-                let source = parent.expect("departure batch has a parent").departed
-                    [(offset / u64::from(next.batch.parent_stride)) as usize];
-                particle.parent_index = Some(source.id);
-                particle.pos = source.position;
+            let event = next.batch.event_of(offset, parent);
+            if let Some(EventSource { origin, .. }) = event {
+                particle.parent_index = Some(origin.id);
+                particle.pos = origin.position;
+                particle.age = next.batch.late as f32;
             } else if let Some(parent) = parent.filter(|p| !p.is_empty()) {
                 particle.parent_index = Some(parent.id[(id % parent.len() as u64) as usize]);
             }
             particle.step_time = (end - birth).max(0.) as f32;
             particle.draw_key = draw_key;
             // The end cap counts its own time.
-            let clock = if stopped { birth } else { since + birth };
+            let clock = if stopped { birth } else { since + birth } - next.batch.late;
             particle.birth_place = Place {
                 slot: first as u32 + slot as u32,
                 count: first as u32 + births as u32,
@@ -844,6 +922,7 @@ impl SystemInstance {
                     &mut particle_random(self.seed ^ 0x494e4954, draw_key, stage.ordinal),
                     Birth {
                         creation_time: clock as f32,
+                        event,
                         batch_index: offset as usize,
                         births,
                         seed: self.seed,
@@ -855,7 +934,11 @@ impl SystemInstance {
             }
             particle.birth = since + birth;
             particle.record_birth(particle.step_time, flown);
+            let lives = particle.lifetime > 0.;
             self.pool.push(particle);
+            if lives {
+                self.pool.tell(ParticleEvent::Spawned, self.pool.len() - 1);
+            }
             self.counts.emitted += 1;
         }
         self.points.place_between_steps(&positions, 1.);
@@ -1142,6 +1225,7 @@ impl SystemInstance {
     fn step_children(&mut self, step: u64, parent_first: bool) {
         let end = self.end_age();
         let age = seconds(self.elapsed) as f32;
+        let woken = self.trigger_children(parent_first);
         let at = ScalarContext::of_system(&self.points, age, end.unwrap_or_default());
         let mut model_overrides = Vec::new();
         for stage in &self.definition.operators {
@@ -1280,6 +1364,11 @@ impl SystemInstance {
                         continue;
                     }
                 }
+            } else if first && !spec.end_cap && self.definition.has_trigger(group) {
+                if !woken.contains(&index) {
+                    continue;
+                }
+                interval = 0;
             } else if first {
                 let origin = if spec.end_cap {
                     let Some(origin) = self.end_time else {

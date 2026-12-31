@@ -409,13 +409,8 @@ impl<R: Resources> Compiler<'_, R> {
             },
         );
         let emitters = lower_emitters(&system.emitters, &mut missing, |index, class, _| {
-            let emitter = if let Some(&(count, start)) = decoded.parent_bursts.get(&index) {
-                Emitter {
-                    start: ScalarInput::literal(start),
-                    duration: ScalarInput::literal(0.),
-                    mode: crate::emit::Mode::ParentDeath { count },
-                    per_parent: 0.,
-                }
+            let emitter = if let Some(keys) = decoded.event_births.get(&index) {
+                Emitter::compile(&keys.steady)?.at_events(keys.event, keys.share)?
             } else if let Some(keys) = decoded.shared_rates.get(&index) {
                 Emitter {
                     per_parent: keys.1,

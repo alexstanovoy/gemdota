@@ -36,5 +36,9 @@ pub(crate) fn gpu_permit() -> GpuPermit {
 mod analytic;
 #[path = "particles/authored.rs"]
 mod authored;
+#[path = "particles/events.rs"]
+mod events;
 #[path = "particles/install.rs"]
 mod install;
+#[path = "particles/written.rs"]
+mod written;

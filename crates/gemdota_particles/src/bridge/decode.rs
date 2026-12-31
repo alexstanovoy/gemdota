@@ -21,7 +21,7 @@ const BASE_SPRITE: &str = "materials/particle/base_sprite.vtex";
 pub struct Decoded {
     pub system: source::System,
     pub(super) pre: BTreeMap<usize, PreEmission>,
-    pub(super) parent_bursts: BTreeMap<usize, (u32, f32)>,
+    pub(super) event_births: BTreeMap<usize, undecoded::EventBirths>,
     /// Steady emitters whose rate is for each particle of the system above, and for how many.
     pub(super) shared_rates: BTreeMap<usize, (source::Emitter, f32)>,
     pub(super) initializers: BTreeMap<usize, Initializer>,
@@ -114,7 +114,7 @@ impl From<source::System> for Decoded {
         Self {
             system,
             pre: BTreeMap::new(),
-            parent_bursts: BTreeMap::new(),
+            event_births: BTreeMap::new(),
             shared_rates: BTreeMap::new(),
             initializers: BTreeMap::new(),
             forces: BTreeMap::new(),
@@ -211,16 +211,8 @@ impl Decoded {
             .zip(raw("m_Emitters"))
             .enumerate()
         {
-            if let source::Emitter::Unsupported(name) = &stage.class
-                && name == "C_OP_InstantaneousEmitter"
-                && number(item, "m_flInitFromKilledParentParticles") == Some(1.)
-                && item.get("m_nMaxEmittedPerFrame").is_none()
-                && let Some(count) = literal_input(item, "m_nParticlesToEmit", 100.)
-                && (0.0..=u32::MAX as f32).contains(&count)
-                && count.fract() == 0.
-                && let Some(start) = literal_input(item, "m_flStartTime", 0.)
-            {
-                decoded.parent_bursts.insert(ordinal, (count as u32, start));
+            if let Some(births) = undecoded::event_births(&stage.class, item) {
+                decoded.event_births.insert(ordinal, births);
             }
             if let Some(shared) = undecoded::shared_rate(&stage.class, item) {
                 decoded.shared_rates.insert(ordinal, shared);
@@ -301,6 +293,12 @@ impl Decoded {
                 ground.stops_at_water = true;
                 decoded.operators.insert(ordinal, Operator::Ground(ground));
             }
+        }
+        let mut operators = decoded.operators.values_mut();
+        if let Some(Operator::Signal(first)) =
+            operators.find(|operator| matches!(operator, Operator::Signal(_)))
+        {
+            first.is_first = true;
         }
         for (ordinal, (stage, item)) in decoded
             .system
@@ -617,6 +615,13 @@ fn drop_previews(document: &mut Document) {
             (!is_tools_only(item)).then(|| item.clone())
         });
     }
+    // Without an attribute to copy it does nothing.
+    rewrite(document, "m_Initializers", |item| {
+        let class = item.get("_class").and_then(Value::as_str);
+        let is_idle = class == Some("C_INIT_InitFromParentKilled")
+            && item.get("m_nAttributeToCopy").is_none();
+        (!is_idle).then(|| item.clone())
+    });
 }
 
 pub(super) fn is_tools_only(item: &Value) -> bool {

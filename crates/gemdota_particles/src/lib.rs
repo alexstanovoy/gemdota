@@ -4,8 +4,10 @@
 
 pub mod binding;
 pub mod bridge;
+mod children;
 pub mod cp;
 pub mod emit;
+mod events;
 pub mod gate;
 pub mod geometry;
 pub mod gpu;
@@ -20,8 +22,10 @@ mod sim;
 mod status;
 pub mod vector;
 
+pub use children::RepeatedTrigger;
 pub use cp::*;
 pub use emit::Emitter;
+pub use events::*;
 pub use gate::*;
 pub use glam::{Quat, Vec3};
 pub use light::*;

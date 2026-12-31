@@ -94,7 +94,7 @@ impl Feedback {
             if child
                 .emitters
                 .iter()
-                .any(|s| matches!(s.function.mode, crate::emit::Mode::ParentDeath { .. }))
+                .any(|s| matches!(s.function.mode, crate::emit::Mode::OnEvent(_)))
             {
                 return None;
             }
@@ -227,6 +227,8 @@ fn supports(op: &Op) -> bool {
     match op {
         Op::BasicMovement { driven: None, .. }
         | Op::Decay
+        // The host tells the systems below, which take their births from it.
+        | Op::Signal(_)
         | Op::InheritFromParentParticlesV2 {
             field: crate::ParticleField::Scalar(ScalarField::Radius | ScalarField::AlphaAlternate),
             lineage: crate::Lineage::Bound,

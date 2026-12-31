@@ -5,9 +5,9 @@ use super::{Operator, PreEmission, attributes, decode, source, stages};
 use crate::geometry::Fall;
 use crate::{
     BirthRelation, CpIndex, Curve, Falloff, Flock, Force, Impact, Initializer, Lineage,
-    ModelPlacement, ModelSurface, PointLight, PointLights, PointVector, Relation, ScalarInput,
-    ScalarMapping, ScalarSource, SetMethod, SpiralSphere, Vec3, VectorCombination,
-    VectorExpression, VectorField, VectorInput, VectorMeasure,
+    ModelPlacement, ModelSurface, ParticleEvent, PointLight, PointLights, PointVector, Relation,
+    RepeatedTrigger, ScalarInput, ScalarMapping, ScalarSource, SetMethod, Signal, SpiralSphere,
+    Vec3, VectorCombination, VectorExpression, VectorField, VectorInput, VectorMeasure,
 };
 use decode::{ends, field, literal, literal_input, method, point, vector};
 use heatel::kv3::{Document, Object, Value};
@@ -234,6 +234,19 @@ pub(super) fn operator(name: &str, item: &Value) -> Option<Operator> {
             },
             share: whole,
         },
+        "C_OP_SetUserEvent" => {
+            let input = |key| scalar_input(item, key, 0.0);
+            let rising = event(item, "m_nRisingEventType", Some(ParticleEvent::User(1)))?;
+            Operator::Signal(Box::new(Signal {
+                input: input("m_flInput")?,
+                rising: (input("m_flRisingEdge")?, rising),
+                falling: (
+                    input("m_flFallingEdge")?,
+                    event(item, "m_nFallingEventType", None)?,
+                ),
+                is_first: false,
+            }))
+        }
         "C_OP_PercentageBetweenCPsVector" => Operator::Relation(Relation::Between {
             field: vector_field(item, "m_nFieldOutput", source::Field::COLOR)?,
             start: point(item, "m_nStartCP", 0)?,
@@ -569,13 +582,15 @@ pub(super) fn initializer(name: &str, item: &Value, version: i32) -> Option<Init
             ],
             on_normal: flag(item, "m_bUseNormal", false),
         },
-        "C_INIT_InitFromParentKilled" if item.get("m_nEventType").is_none() => {
+        // It copies from what its emitter was told of, whichever event it names itself.
+        "C_INIT_InitFromParentKilled" => {
+            let field = item
+                .get("m_nAttributeToCopy")
+                .map_or(Some(0), Value::as_i64)?;
             Initializer::InheritFromParent {
-                field: attributes::particle_field(source::Field::from_id(
-                    item.get("m_nAttributeToCopy")?.as_i64()?,
-                )?)?,
+                field: attributes::particle_field(source::Field::from_id(field)?)?,
                 scale: 1.0,
-                lineage: Lineage::Killed,
+                lineage: Lineage::Event,
             }
         }
         "C_INIT_SetHitboxToClosest" => nearest_hitbox(item)?,
@@ -675,17 +690,7 @@ pub(super) fn pre_emission(name: &str, item: &Value) -> Option<PreEmission> {
             }
         }
         "C_OP_EnableChildrenFromParentParticleCount" => {
-            let group = item
-                .get("m_nChildGroupID")
-                .map_or(Some(0), |value| {
-                    value.as_i64().or_else(|| {
-                        value
-                            .as_f64()
-                            .filter(|n| n.fract() == 0.0)
-                            .map(|n| n as i64)
-                    })
-                })
-                .and_then(|group| i32::try_from(group).ok())?;
+            let group = whole(item, "m_nChildGroupID", 0)?;
             let first = item
                 .get("m_nFirstChild")
                 .map_or(Some(0), Value::as_i64)
@@ -699,6 +704,20 @@ pub(super) fn pre_emission(name: &str, item: &Value) -> Option<PreEmission> {
                 destroy_immediately: flag(item, "m_bDestroyImmediately", false),
             }
         }
+        "C_OP_RepeatedTriggerChildGroup" => {
+            let input = |key| scalar_input(item, key, 0.0);
+            PreEmission::RepeatedTrigger(Box::new(RepeatedTrigger {
+                group: whole(item, "m_nChildGroupID", 1)?,
+                refire: input("m_flClusterRefireTime")?,
+                cluster: input("m_flClusterSize")?,
+                cooldown: input("m_flClusterCooldown")?,
+                is_limited: flag(item, "m_bLimitChildCount", false),
+            }))
+        }
+        "C_OP_PlayEndCapWhenFinished" => PreEmission::EndWhenFinished {
+            on_emission_end: flag(item, "m_bFireOnEmissionEnd", false),
+            with_children: flag(item, "m_bIncludeChildren", true),
+        },
         // The nearest surface all around is another question, which no stock system asks.
         "C_OP_SetControlPointToImpactPoint" if !flag(item, "m_bTraceToClosestSurface", false) => {
             let direction = constant(item, "m_vecTraceDir", Vec3::ZERO)?;
@@ -754,6 +773,71 @@ pub(super) fn force(name: &str, item: &Value) -> Option<Force> {
     })
 }
 
+/// An emitter whose particles are born where something happens to those of the system above.
+#[derive(Clone, Debug)]
+pub(super) struct EventBirths {
+    /// What it would be without them.
+    pub(super) steady: source::Emitter,
+    pub(super) event: ParticleEvent,
+    /// How many of its burst come of each event. None for the one of a steady rate.
+    pub(super) share: Option<f32>,
+}
+
+pub(super) fn event_births(class: &source::Emitter, item: &Value) -> Option<EventBirths> {
+    const SHARE: &str = "m_flInitFromKilledParentParticles";
+    const SWITCH: &str = "m_bInitFromKilledParentParticles";
+    let source::Emitter::Unsupported(name) = class else {
+        return None;
+    };
+    let (name, share) = match name.as_str() {
+        "C_OP_InstantaneousEmitter" if item.get("m_nMaxEmittedPerFrame").is_none() => {
+            let share = decode::number(item, SHARE).filter(|share| *share > 0.0)?;
+            ("C_OP_InstantaneousEmitter", Some(share))
+        }
+        "C_OP_ContinuousEmitter" if flag(item, SWITCH, false) => ("C_OP_ContinuousEmitter", None),
+        _ => return None,
+    };
+    let kept = without(
+        item,
+        &[SHARE, SWITCH, "m_nEventType", "m_flScalePerParentParticle"],
+    )?;
+    let steady = read("m_Emitters", name, kept)?.emitters.pop()?.class;
+    Some(EventBirths {
+        steady,
+        event: event(item, "m_nEventType", Some(ParticleEvent::Killed))??,
+        share,
+    })
+}
+
+fn whole(item: &Value, key: &str, absent: i32) -> Option<i32> {
+    let Some(value) = item.get(key) else {
+        return Some(absent);
+    };
+    let number = value.as_i64().or_else(|| {
+        let number = value.as_f64().filter(|number| number.fract() == 0.0);
+        number.map(|number| number as i64)
+    });
+    i32::try_from(number?).ok()
+}
+
+/// The event a key names, `absent` where it says nothing. None if it is one nobody tells of.
+fn event(item: &Value, key: &str, absent: Option<ParticleEvent>) -> Option<Option<ParticleEvent>> {
+    match item.get(key).map(Value::as_str) {
+        Some(Some("PARTICLE_EVENT_TYPE_MASK_NONE")) => Some(None),
+        Some(name) => ParticleEvent::named(name?).map(Some),
+        None => Some(absent),
+    }
+}
+
+fn without(item: &Value, left_out: &[&str]) -> Option<Object> {
+    let keys = item.as_object()?.iter();
+    let keys = keys.filter(|(key, _)| !left_out.contains(key));
+    Some(
+        keys.map(|(key, value)| (key.to_owned(), value.clone()))
+            .collect(),
+    )
+}
+
 /// A steady emitter that gives its rate for each particle of the system above, as the reader has
 /// one without that, and how much of it each gives.
 pub(super) fn shared_rate(class: &source::Emitter, item: &Value) -> Option<(source::Emitter, f32)> {
@@ -761,11 +845,7 @@ pub(super) fn shared_rate(class: &source::Emitter, item: &Value) -> Option<(sour
         return None;
     };
     let share = decode::number(item, "m_flScalePerParentParticle").filter(|share| *share > 0.0)?;
-    let keys = item.as_object()?.iter();
-    let keys = keys.filter(|(key, _)| *key != "m_flScalePerParentParticle");
-    let keys = keys
-        .map(|(key, value)| (key.to_owned(), value.clone()))
-        .collect();
+    let keys = without(item, &["m_flScalePerParentParticle"])?;
     let steady = (name == "C_OP_ContinuousEmitter").then_some("C_OP_ContinuousEmitter")?;
     let emitter = read("m_Emitters", steady, keys)?.emitters.pop()?.class;
     (!matches!(emitter, source::Emitter::Unsupported(_))).then_some((emitter, share))
