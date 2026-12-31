@@ -131,6 +131,7 @@ impl Client {
             } else if target_surface != ActiveSurface::Hud {
                 self.hovered_unit = None;
             }
+            let mut outcries = Vec::new();
             let (world_overlay_ready, world_overlay) = if matches!(
                 target_surface,
                 ActiveSurface::Hud | ActiveSurface::ModalOverHud
@@ -139,13 +140,15 @@ impl Client {
             {
                 let _span = tracing::trace_span!("unit_plates").entered();
                 let page_keys = self.overlay_pages.keys();
-                self.floaters.advance(&combat_floaters::Stage {
+                let stage = combat_floaters::Stage {
                     frame,
                     camera: &camera,
                     terrain: &self.terrain,
                     viewport: self.viewport,
                     combat_meta: &self.unit_combat_meta,
-                });
+                };
+                self.floaters.advance(&stage);
+                outcries = self.floaters.outcries(&stage);
                 self.world_overlay.show_floaters(self.floaters.shown())?;
                 let is_colorblind = self.menu.settings().on("dota_hud_colorblind");
                 self.world_overlay.set_colorblind(is_colorblind)?;
@@ -196,7 +199,8 @@ impl Client {
                 };
                 overlay.markers(frame, &self.terrain, viewer_team, looked_at, shown)
             });
-            let markers = markers.unwrap_or_default();
+            let mut markers = markers.unwrap_or_default();
+            markers.append(&mut outcries);
             let world_props = shown_match
                 .map(|frame| collect_world_prop_effects(&self.cast, frame, &self.terrain))
                 .unwrap_or_default();

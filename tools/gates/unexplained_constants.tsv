@@ -109,7 +109,6 @@ crates/gemdota_client/src/cast.rs	GESTURE_SLOT_ABSOLUTE
 crates/gemdota_client/src/cast.rs	GESTURE_SLOT_ATTACK
 crates/gemdota_client/src/combat_floaters.rs	ABOVE_BAR
 crates/gemdota_client/src/combat_floaters.rs	ENTER_RISE
-crates/gemdota_client/src/combat_floaters.rs	GOLD_RISE_MICROS
 crates/gemdota_client/src/combat_floaters.rs	HEAL_MICROS
 crates/gemdota_client/src/combat_floaters.rs	HEAL_WHOLE_MICROS
 crates/gemdota_client/src/combat_floaters.rs	LEAVE_RISE

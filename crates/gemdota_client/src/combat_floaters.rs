@@ -3,15 +3,18 @@
 //!
 //! Everything moves by the game time on screen, so a pause holds the numbers and a recording shows
 //! the ones of the match.
-use crate::world_overlay::health_bar_z_offset;
-use dotaoss_proto::{DamageKind, EntityId, EventKind, SlotId, Team};
+use crate::{effects::Marker, world_overlay::health_bar_z_offset};
+use dotaoss_proto::{DamageKind, EntityId, EventKind, PlayerView, SlotId, Team};
 use gemdota_assets::UnitCombatMeta;
 use gemdota_engine::api::{Camera, TerrainGrid, TickContext, UnitSample, WorldFrame, gold_earned};
 use gemdota_ui::{
     Ratio,
     hud::{Floater, FloaterKind, MAX_FLOATERS},
 };
+use outcry::Outcries;
 use std::collections::{BTreeMap, VecDeque};
+
+mod outcry;
 
 /// A hit this long after the last one still adds to its number.
 const STACK_MICROS: i64 = 900_000;
@@ -21,9 +24,19 @@ const LEAVE_MICROS: i64 = 500_000;
 const ENTER_MICROS: i64 = 200_000;
 /// How long a number is larger after a hit.
 const PUNCH_MICROS: i64 = 220_000;
-/// How long gold takes to grow to its full size, and to come to the top of its path. After that it
-/// shrinks for as long as it is shown.
-const GOLD_GROW_MICROS: i64 = 450_000;
+/// How long gold is shown to a hero of the first level, as filmed in the game.
+const GOLD_MICROS: i64 = 2_250_000;
+/// How much sooner it goes with each level more. Filmed in the game at eight levels.
+const GOLD_MICROS_A_LEVEL: i64 = 46_875;
+/// The levels over which it goes sooner and sooner, until it is shown for half as long.
+const LEVELS: std::ops::RangeInclusive<u8> = 1..=25;
+/// It grows for the first quarter of its time, fast at first. [source:
+/// vpk:particles/msg_fx/msg_gold.vpcf_c]
+const GOLD_GROW_BIAS: i64 = 55_706;
+/// It shrinks to nothing over the rest, slowly at first. [source:
+/// vpk:particles/msg_fx/msg_gold.vpcf_c]
+const GOLD_SHRINK_BIAS: i64 = 16_384;
+/// How long gold takes to come to the top of its path, where it stays.
 const GOLD_RISE_MICROS: i64 = 550_000;
 /// How fast a mend rises from the health bar, in pixels a second, and how long it is shown whole
 /// and in all.
@@ -42,6 +55,13 @@ const MAX_AHEAD: usize = 512;
 /// Distances on a screen 1080 pixels high.
 const SCREEN_HEIGHT: i64 = 1080;
 const ABOVE_BAR: i64 = 50;
+/// How high over the ground words are thrown up over a hero, in units of the world. Filmed in the
+/// game over heroes of three sizes, for which it differs by three.
+const HERO_WORD_HEIGHT: i64 = 109;
+/// The same over whatever is no hero. Filmed over creeps of four sizes.
+const WORD_HEIGHT: i64 = 129;
+/// How far before the middle of its unit a word is, in the same units and films.
+const WORD_BEFORE: i64 = 64;
 /// Each kind of damage is at least so far beside the white one. Large numbers push them farther.
 const KIND_APART: i64 = 54;
 /// The dark edge of a number, on each side of it.
@@ -79,6 +99,8 @@ struct Strike {
     critical: bool,
     /// Where the number goes if the target was never on screen.
     earner: Option<EntityId>,
+    /// The level of the hero that gold is paid to.
+    level: u8,
 }
 
 /// Where a number starts, and whether that is over a hero.
@@ -96,6 +118,8 @@ struct Body {
     team: Team,
     /// Its `head` is the point the health bar hangs from.
     spot: Spot,
+    /// Where words are thrown up over it.
+    word: [i64; 3],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -132,6 +156,7 @@ pub struct CombatFloaters {
     audience: Option<(bool, bool, Option<SlotId>)>,
     ahead: VecDeque<Strike>,
     numbers: Vec<Number>,
+    outcries: Outcries,
     /// The units of the last picture, and those a strike that is still ahead needs the place of.
     bodies: Vec<Body>,
     shown: Vec<Floater>,
@@ -165,6 +190,19 @@ fn share(part: i64, whole: i64) -> i64 {
 fn settle(share: i64) -> i64 {
     let left = 65536 - share;
     65536 - left * left / 65536
+}
+
+/// Slow at one end and fast at the other, as the particles of the game are biased: a half becomes
+/// `bias`.
+fn biased(share: i64, bias: i64) -> i64 {
+    let slope = 65536 * 65536 / bias - 2 * 65536;
+    share * 65536 / (65536 + slope * (65536 - share) / 65536)
+}
+
+/// Slow at both ends.
+fn eased(share: i64) -> i64 {
+    let square = share * share / 65536;
+    square * (3 * 65536 - 2 * share) / 65536
 }
 
 fn ratio(raw: i64) -> Ratio {
@@ -242,6 +280,48 @@ fn hit(
     shown.then_some((target, colour(kind), amount as u32, critical))
 }
 
+/// What `audience` is shown of an event at this time: a hit, what a mend gives, or gold that the
+/// hero of the `earner` gets.
+fn strikes(
+    event: &EventKind,
+    at: i64,
+    audience: Audience,
+    earner: Option<&PlayerView>,
+    known: impl Fn(EntityId) -> Option<(Option<SlotId>, Team)> + Copy,
+) -> Vec<Strike> {
+    let strike = |target, kind, amount| Strike {
+        at,
+        target,
+        kind,
+        amount,
+        critical: false,
+        earner: None,
+        level: 1,
+    };
+    let mut told = Vec::new();
+    if let Some((target, kind, amount, critical)) = hit(event, audience, known) {
+        told.push(Strike {
+            critical,
+            ..strike(target, kind, amount)
+        });
+    }
+    if let Some((target, given)) = mend(event, audience, known) {
+        let given = given.into_iter().filter(|&(_, amount)| amount > 0);
+        told.extend(given.map(|(kind, amount)| strike(target, kind, amount)));
+    }
+    if let Some(player) = earner
+        && let gold @ 1.. = gold_earned(event, (player.slot, player.team), known)
+        && let Some(target) = payer(event, player.unit)
+    {
+        told.push(Strike {
+            earner: player.unit,
+            level: player.level,
+            ..strike(target, FloaterKind::Gold, gold as u32)
+        });
+    }
+    told
+}
+
 /// The unit that gold rises over: the one that fell or was turned into it. A rune pays each hero
 /// of a side by itself, so that gold is over the player's `own`, whoever took the rune.
 fn payer(event: &EventKind, own: Option<EntityId>) -> Option<EntityId> {
@@ -262,6 +342,20 @@ impl Stage<'_> {
         [i64::from(at.x.raw), i64::from(at.y.raw), height]
     }
 
+    /// Where the game throws words up over `unit`: before it, at the height of its kind.
+    fn word(&self, unit: &UnitSample<'_>) -> [i64; 3] {
+        let at = unit.position();
+        let height = match unit.observation().hero {
+            Some(_) => HERO_WORD_HEIGHT,
+            None => WORD_HEIGHT,
+        };
+        [
+            i64::from(at.x.raw),
+            i64::from(at.y.raw) - (WORD_BEFORE << 16),
+            i64::from(unit.elevation(self.terrain).raw) + (height << 16),
+        ]
+    }
+
     fn spot(&self, unit: &UnitSample<'_>) -> Spot {
         Spot {
             head: self.head(unit),
@@ -277,9 +371,14 @@ impl Strike {
 }
 
 impl Number {
-    /// Whether nothing more can add to it. Each mend has a number of its own.
+    /// Whether nothing more can add to it. Each mend has a number of its own, and gold that is past
+    /// its largest is on its way out.
     fn closed(&self, now: i64) -> bool {
-        now - self.last.at > STACK_MICROS || self.is_mend()
+        now - self.last.at > STACK_MICROS || self.is_mend() || self.is_spent(now)
+    }
+
+    fn is_spent(&self, now: i64) -> bool {
+        self.last.kind == FloaterKind::Gold && now - self.born > self.stays() / 4
     }
 
     fn is_mend(&self) -> bool {
@@ -291,12 +390,20 @@ impl Number {
         match self.last.kind {
             FloaterKind::Heal => HEAL_MICROS,
             FloaterKind::Mana => MANA_MICROS,
+            FloaterKind::Gold => {
+                let level = self.last.level.clamp(*LEVELS.start(), *LEVELS.end());
+                GOLD_MICROS - GOLD_MICROS_A_LEVEL * i64::from(level - LEVELS.start())
+            }
             _ => STACK_MICROS + LEAVE_MICROS,
         }
     }
 
     fn gone(&self, now: i64) -> bool {
-        now - self.last.at >= self.stays()
+        let since = match self.last.kind {
+            FloaterKind::Gold => self.born,
+            _ => self.last.at,
+        };
+        now - since >= self.stays()
     }
 
     fn count(&mut self, strike: Strike) {
@@ -319,17 +426,20 @@ impl Number {
         [side(8, SPREAD[0]), side(32, SPREAD[1])]
     }
 
-    /// How much larger it is drawn than its type. Damage jumps at each strike; gold grows from half
-    /// its size and then shrinks to less than that, slowly at first.
+    /// How much larger it is drawn than its type. Damage jumps at each strike; gold grows from nothing
+    /// and shrinks to nothing, slowly at first.
     fn scale(&self, now: i64) -> i64 {
         if self.is_mend() {
             return 65536;
         }
         if self.last.kind == FloaterKind::Gold {
-            let grown = settle(share(now - self.born, GOLD_GROW_MICROS));
-            let spent = now - self.last.at - GOLD_RISE_MICROS;
-            let spent = share(spent, STACK_MICROS + LEAVE_MICROS - GOLD_RISE_MICROS);
-            return (65536 + grown) / 2 - spent * spent / 65536 * 7 / 10;
+            let (age, whole) = (now - self.born, self.stays());
+            let grows = whole / 4;
+            if age < grows {
+                return biased(share(age, grows), GOLD_GROW_BIAS);
+            }
+            let spent = share(age - grows, whole - grows);
+            return 65536 - biased(spent, GOLD_SHRINK_BIAS);
         }
         let peak = if self.last.critical { 65536 } else { 26214 };
         let since_hit = share(now - self.last.at, PUNCH_MICROS);
@@ -357,17 +467,19 @@ impl Number {
             let faded = now - self.last.at - HEAL_WHOLE_MICROS;
             return share(faded, self.stays() - HEAL_WHOLE_MICROS);
         }
+        if self.last.kind == FloaterKind::Gold {
+            return eased(share(now - self.born, self.stays()));
+        }
         share(now - self.last.at - STACK_MICROS, LEAVE_MICROS)
     }
 
     /// How far it has come up since it began, with nothing in its way.
     fn rise(&self, now: i64) -> i64 {
-        let (whole, time) = match self.last.kind {
-            FloaterKind::Gold => (GOLD_RISE, GOLD_RISE_MICROS),
-            _ => (ENTER_RISE, ENTER_MICROS),
-        };
-        let entered = settle(share(now - self.born, time));
-        (whole * entered + LEAVE_RISE * self.leaving(now)) / 65536
+        if self.last.kind == FloaterKind::Gold {
+            return GOLD_RISE * settle(share(now - self.born, GOLD_RISE_MICROS)) / 65536;
+        }
+        let entered = settle(share(now - self.born, ENTER_MICROS));
+        (ENTER_RISE * entered + LEAVE_RISE * self.leaving(now)) / 65536
     }
 
     /// How far damage reaches to each side of its column, and above the place it began at.
@@ -454,6 +566,7 @@ impl CombatFloaters {
         if self.audience != Some(key) {
             self.ahead.clear();
             self.numbers.clear();
+            self.outcries.clear();
             self.shown.clear();
             self.audience = Some(key);
         }
@@ -462,44 +575,17 @@ impl CombatFloaters {
             seen.or_else(|| self.body(id).map(|body| (body.owner, body.team)))
         };
         let earner = audience.earner.and_then(|seat| view.player(seat));
-        let mut told = Vec::new();
-        for fact in tick.facts() {
-            let event = fact.event();
-            if let Some((target, kind, amount, critical)) = hit(event, audience, known) {
-                told.push(Strike {
-                    at: at.micros(),
-                    target,
-                    kind,
-                    amount,
-                    critical,
-                    earner: None,
-                });
-            }
-            if let Some((target, given)) = mend(event, audience, known) {
-                let given = given.into_iter().filter(|&(_, amount)| amount > 0);
-                told.extend(given.map(|(kind, amount)| Strike {
-                    at: at.micros(),
-                    target,
-                    kind,
-                    amount,
-                    critical: false,
-                    earner: None,
-                }));
-            }
-            if let Some(player) = earner
-                && let gold @ 1.. = gold_earned(event, (player.slot, player.team), known)
-                && let Some(target) = payer(event, player.unit)
-            {
-                told.push(Strike {
-                    at: at.micros(),
-                    target,
-                    kind: FloaterKind::Gold,
-                    amount: gold as u32,
-                    critical: false,
-                    earner: player.unit,
-                });
-            }
-        }
+        let events = tick.facts().map(|fact| fact.event());
+        let told = events.flat_map(|event| strikes(event, at.micros(), audience, earner, known));
+        let told: Vec<_> = told.collect();
+        let own = |unit: EntityId| {
+            let owner = known(unit).and_then(|(owner, _)| owner);
+            audience.show_all || owner.is_some() && owner == audience.hitter
+        };
+        let events = tick.facts().filter(|_| audience.damage);
+        let cries = events.filter_map(|fact| outcry::told(fact.event(), own));
+        let cries: Vec<_> = cries.collect();
+        self.outcries.hear(at.micros(), cries);
         for strike in told {
             if self.ahead.len() == MAX_AHEAD {
                 self.ahead.pop_front();
@@ -519,6 +605,18 @@ impl CombatFloaters {
         self.lift();
         self.draw(stage);
         self.remember(stage);
+    }
+
+    /// What the blows of the picture throw up over whom they were struck at.
+    pub(crate) fn outcries(&mut self, stage: &Stage<'_>) -> Vec<Marker> {
+        let mut outcries = std::mem::take(&mut self.outcries);
+        let markers = outcries.aloft(self.now, |unit| {
+            let seen = stage.frame.unit(unit).map(|unit| stage.word(&unit));
+            let place = seen.or_else(|| self.body(unit).map(|body| body.word))?;
+            Some(place.map(|raw| raw as f32 / 65536.0))
+        });
+        self.outcries = outcries;
+        markers
     }
 
     /// The picture shows this moment of this match now.
@@ -677,11 +775,12 @@ impl CombatFloaters {
     fn remember(&mut self, stage: &Stage<'_>) {
         // The world lets go of a unit as soon as its fall is received, and the picture gets to
         // that fall a tick or two later.
-        let ahead = &self.ahead;
+        let (ahead, outcries) = (&self.ahead, &self.outcries);
         self.bodies.retain(|body| {
             let named =
                 |strike: &Strike| strike.target == body.id || strike.earner == Some(body.id);
-            ahead.iter().any(named) && stage.frame.unit(body.id).is_none()
+            let is_named = ahead.iter().any(named) || outcries.wait_for(body.id);
+            is_named && stage.frame.unit(body.id).is_none()
         });
         self.bodies.extend(stage.frame.units().map(|unit| {
             let seen = unit.observation();
@@ -690,6 +789,7 @@ impl CombatFloaters {
                 owner: seen.owner,
                 team: seen.team,
                 spot: stage.spot(&unit),
+                word: stage.word(&unit),
             }
         }));
     }
@@ -721,6 +821,7 @@ mod tests {
             amount,
             critical: false,
             earner: None,
+            level: 1,
         }
     }
 
@@ -735,6 +836,7 @@ mod tests {
                     owner: None,
                     team: Team::Dire,
                     spot: CREEP,
+                    word: CREEP.head,
                 }],
                 ..CombatFloaters::default()
             })
@@ -1104,7 +1206,11 @@ mod tests {
     #[test]
     fn gold_grows_rises_and_shrinks_as_a_recording_of_the_game_shows() {
         let mut bench = Bench::new();
-        bench.land(strike(0, FloaterKind::Gold, 35));
+        // Of a hero whose gold stays for as long as it did in that recording.
+        bench.land(Strike {
+            level: 11,
+            ..strike(0, FloaterKind::Gold, 35)
+        });
         let pose = |millis: i64| bench.0.numbers[0].pose(millis * 1000, None);
         let start = pose(0).offset[1];
         // Milliseconds and pixels up, measured in pictures of the game. There it falls after that,
@@ -1127,6 +1233,29 @@ mod tests {
         ] {
             let drawn = i64::from(pose(millis).scale.raw()) * 100 / 65536;
             assert!((drawn - size).abs() <= 3, "{millis}: {drawn}");
+        }
+    }
+
+    /// Milliseconds from its first picture to its last, filmed in the game.
+    #[test]
+    fn gold_goes_sooner_the_higher_the_level_of_the_hero_who_gets_it() {
+        let filmed = [
+            (1, 2240),
+            (2, 2180),
+            (3, 2160),
+            (6, 2000),
+            (18, 1420),
+            (25, 1110),
+            (30, 1110),
+        ];
+        for (level, millis) in filmed {
+            let mut bench = Bench::new();
+            bench.land(Strike {
+                level,
+                ..strike(0, FloaterKind::Gold, 35)
+            });
+            let is_shown = [millis - 5, millis + 45].map(|at| !bench.at(at).is_empty());
+            assert_eq!(is_shown, [true, false], "level {level}");
         }
     }
 

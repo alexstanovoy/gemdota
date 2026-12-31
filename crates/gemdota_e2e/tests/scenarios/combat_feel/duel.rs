@@ -113,12 +113,11 @@ fn moments() -> Vec<(&'static str, Vec<DuelStep>)> {
         vec![wait_for("gold", false), DuelStep::Wait(2)],
     ]
     .concat();
-    // The spells leave while the gold of the kill is still in the air.
-    let spells = [
+    // The number of the spell leaves while the gold of the kill is still in the air. That fades from the
+    // first, so the spell is cast as soon as it can be old enough by the next blow.
+    let spell = [
         first.clone(),
-        vec![DuelStep::Point(DuelPlace::Enemy)],
-        cast("KeyR").into(),
-        vec![wait_for("pure", false), DuelStep::Point(DuelPlace::Enemy)],
+        vec![DuelStep::Point(DuelPlace::Enemy), DuelStep::Wait(2)],
         cast("KeyX").into(),
         vec![wait_for("magical", false)],
         attack(DuelPlace::Enemy).into(),
@@ -128,7 +127,7 @@ fn moments() -> Vec<(&'static str, Vec<DuelStep>)> {
                 health: 2,
             },
             wait_for("gold", false),
-            DuelStep::Wait(20),
+            DuelStep::Wait(10),
         ],
     ]
     .concat();
@@ -161,7 +160,7 @@ fn moments() -> Vec<(&'static str, Vec<DuelStep>)> {
         ("dagon_aimed", aimed),
         ("dagon_called_off_in_a_pause", called_off),
         ("dagon_refused", refused),
-        ("spells_then_kill_and_gold", spells),
+        ("spell_then_kill_and_gold", spell),
     ]
 }
 
@@ -439,7 +438,7 @@ fn expect_sizes(frames: &[FrameCapture]) {
 /// The gold of a kill and the purple number of the spell before it, which is fading and on its way
 /// up, by the colours of the frame.
 fn expect_apart(frames: &[FrameCapture]) {
-    let frame = frame(frames, "spells_then_kill_and_gold");
+    let frame = frame(frames, "spell_then_kill_and_gold");
     let [gold, spell] = ["gold", "magical"].map(|kind| number(frame, kind));
     let rows = ink(frame, gold).into_iter().map(|[_, y]| y);
     let rows = rows.clone().min().zip(rows.max());

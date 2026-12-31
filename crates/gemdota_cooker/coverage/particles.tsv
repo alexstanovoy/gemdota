@@ -4,7 +4,7 @@
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
 # tracked_systems: 2622
 # max_unbound_needed: 492
-# max_unbound_open: 186
+# max_unbound_open: 184
 # max_deprecated: 128
 # max_seasonal: 26
 # max_missing_ops: 412
@@ -367,7 +367,7 @@ particles/models/heroes/terrorblade/demon_zeal.vpcf	bound	missing_ops:C_OP_Conti
 particles/msg_fx/msg_aggro.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_block.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_blocked.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
-particles/msg_fx/msg_crit.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
+particles/msg_fx/msg_crit.vpcf	bound	playable	client_constant
 particles/msg_fx/msg_damage.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_damage_numbers_incoming.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_damage_numbers_outgoing.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
@@ -383,7 +383,7 @@ particles/msg_fx/msg_heal.vpcf	unbound_open	playable	combat popup message partic
 particles/msg_fx/msg_lasthitcounter.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_mana_add.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_mana_loss.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
-particles/msg_fx/msg_miss.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
+particles/msg_fx/msg_miss.vpcf	bound	playable	client_constant
 particles/msg_fx/msg_poison.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_resist.vpcf	unbound_open	playable	combat popup message particle (libclient.so)
 particles/msg_fx/msg_spell.vpcf	unbound_open	playable	combat popup message particle (libclient.so)

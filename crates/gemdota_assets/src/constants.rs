@@ -547,6 +547,12 @@ pub const CAMP_BOX_COLOR: [f32; 3] = [1.0, 1.0, 0.0];
 /// How many texels of its picture the portrait of the HUD leaves out on the left, right, top and bottom. [source: binary:dota_hud_portrait_inset_left]
 pub const HUD_PORTRAIT_INSETS: [u8; 4] = [2, 2, 3, 0];
 
+/// The number a critical strike throws up. [source: vpk:particles/msg_fx/msg_crit.vpcf_c]
+pub const CRITICAL_STRIKE_PARTICLE: &str = "particles/msg_fx/msg_crit.vpcf";
+
+/// The word an attack that misses throws up. [source: vpk:particles/msg_fx/msg_miss.vpcf_c]
+pub const MISS_PARTICLE: &str = "particles/msg_fx/msg_miss.vpcf";
+
 /// The coins that fly up from a creep for its last hit, from CP1. [source: vpk:particles/generic_gameplay/lasthit_coins.vpcf_c]
 pub const LAST_HIT_COINS_PARTICLE: &str = "particles/generic_gameplay/lasthit_coins.vpcf";
 
@@ -714,11 +720,13 @@ pub const WORLD_PROP_APPEARANCES: &[(&str, &str, Option<&str>)] = &[
     (WORLD_LOTUS_ORB_APPEARANCE, LOTUS_ORB_MODEL, None),
 ];
 
-/// What Alt lays over the world and what the match itself throws up from it. [source: derived:TOWER_RANGE_PARTICLE, CAMP_BOX_PARTICLE, LAST_HIT_COINS_PARTICLE]
-pub const WORLD_PARTICLE_PATHS: [&str; 3] = [
+/// What Alt lays over the world and what the match itself throws up from it. [source: derived:TOWER_RANGE_PARTICLE, CAMP_BOX_PARTICLE, LAST_HIT_COINS_PARTICLE, CRITICAL_STRIKE_PARTICLE, MISS_PARTICLE]
+pub const WORLD_PARTICLE_PATHS: [&str; 5] = [
     TOWER_RANGE_PARTICLE,
     CAMP_BOX_PARTICLE,
     LAST_HIT_COINS_PARTICLE,
+    CRITICAL_STRIKE_PARTICLE,
+    MISS_PARTICLE,
 ];
 
 /// Ambient particles cooked on world-prop appearances (runes, dropped loot, Lotus Pools) and

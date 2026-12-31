@@ -129,6 +129,8 @@ mod scenarios {
     mod open_replay;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod order_marks;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod outcries;
     mod pack_cache;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod panorama_hud;

@@ -387,6 +387,7 @@ fn gold_is_one_text_that_flies_up_as_it_does_in_the_game() {
         },
         from: None,
     };
+    stage.view().players[0].level = 1;
     stage.raised([], 3);
     stage.tell([rune, rune_paid]);
     let mut texts = Vec::new();
@@ -399,8 +400,9 @@ fn gold_is_one_text_that_flies_up_as_it_does_in_the_game() {
     texts.dedup();
     let start = path[0][1];
     let full = path.iter().map(|[_, height]| *height).fold(0.0, f32::max);
-    // The game is at the top 550 ms after the gold is paid.
-    let top = &path[..path.len() * 550 / 1400];
+    // The game is at the top 550 ms after the gold is paid, of the 2250 that it stays for a hero of
+    // the first level.
+    let top = &path[..path.len() * 550 / 2250];
     let flown = top[0][0] - top[top.len() - 1][0];
     expect(
         (
