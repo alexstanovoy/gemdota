@@ -895,10 +895,11 @@ impl MenuStage {
         let running = self.ladder.avatar_retry_after.filter(|&due| at < due);
         let wait_nanos = match fault.retry_after {
             Some(wait) => u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX).max(1),
+            // Batches refused together are one refusal, which has its wait.
+            None if running.is_some() => 0,
             None => {
                 let doublings = self.ladder.avatar_refusals.min(MAX_AVATAR_RETRY_DOUBLINGS);
-                // Batches refused together are one refusal.
-                self.ladder.avatar_refusals = doublings + u32::from(running.is_none());
+                self.ladder.avatar_refusals = doublings + 1;
                 DEFAULT_AVATAR_RETRY_NANOS << doublings
             }
         };

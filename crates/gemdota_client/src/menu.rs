@@ -5224,8 +5224,9 @@ mod tests {
         assert_eq!(stage.avatar_sheet.rebuilds(), rebuilds_before);
     }
 
-    #[test]
-    fn avatar_refusals_without_retry_after_double_the_wait_up_to_a_minute() {
+    /// The seconds between the refusals of a service that gives no time to wait, which is asked for
+    /// the picture of a row and for as many others at once.
+    fn waits_between_refusals(others: u64) -> Vec<u64> {
         const STEP_MILLIS: u64 = 100;
         let (mut stage, handle, link) = scripted_league_stage();
         let mut t = 2_000_000_000u64;
@@ -5233,23 +5234,44 @@ mod tests {
         let decodes = gemdota_engine::api::Manual::instant(t);
         let _ = stage.step_coordinator(decodes, Phase::Offline, false);
         stage.ladder.avatars_checked.clear();
+        let service = stage.active_avatar_service_key().expect("service key");
+        let batches = (1 + others).div_ceil(avatar::MAX_AVATAR_BATCH as u64);
         t += 16_000_000;
         let mut asked_at = Vec::new();
         for step in 0..2_500u64 {
             let at = gemdota_engine::api::Manual::instant(t + step * STEP_MILLIS * 1_000_000);
+            for other in 0..others {
+                let player = gemdota_coordinator::PlayerId(500 + other);
+                stage.ladder.queue_avatar(&service, player);
+            }
             let _ = stage.step_coordinator(at, Phase::Offline, false);
-            for asked in handle.take_recorded() {
+            let asked = handle.take_recorded();
+            if asked.is_empty() {
+                continue;
+            }
+            assert_eq!(asked.len() as u64, batches, "all are refused together");
+            asked_at.push(step * STEP_MILLIS / 1_000);
+            for asked in asked {
                 assert!(matches!(asked.command, Command::Avatars(_)));
-                asked_at.push(step * STEP_MILLIS / 1_000);
                 handle.push_event(Event::Answered {
                     request: asked.request,
                     result: Err(FaultKind::NotAllowed.into()),
                 });
-                let _ = stage.on_coordinator_message(at, link, b"refused", false);
             }
+            let _ = stage.on_coordinator_message(at, link, b"refused", false);
         }
-        let waits: Vec<u64> = asked_at.windows(2).map(|pair| pair[1] - pair[0]).collect();
-        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+        asked_at.windows(2).map(|pair| pair[1] - pair[0]).collect()
+    }
+
+    #[test]
+    fn avatar_refusals_without_retry_after_double_the_wait_up_to_a_minute() {
+        let waits = [1, 2, 4, 8, 16, 32, 60, 60, 60];
+        assert_eq!(waits_between_refusals(0), waits);
+        assert_eq!(
+            waits_between_refusals(40),
+            waits,
+            "for batches together too"
+        );
     }
 
     #[test]
