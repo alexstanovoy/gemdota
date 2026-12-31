@@ -20,8 +20,8 @@ pub struct Row {
     pub skin: u16,
     /// How many times as large it is as the unit is without it.
     pub scale: Scale,
-    /// How far over the ground its model is held, in units of the model.
-    pub lift: u16,
+    /// The radius of a ball that rolls, in world units.
+    pub roll: Option<u16>,
     pub outlasts_death: bool,
     /// Which of the models of its own items the unit goes on wearing: that of `model_player1`, and
     /// so on. Most forms wear nothing.
@@ -89,7 +89,7 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         model: Some(model).filter(|model| model.ends_with(".vmdl"))?,
         skin: skin.parse().ok()?,
         scale: catalog::scale(scale).ok()?,
-        lift: 0,
+        roll: None,
         outlasts_death: false,
         items: None,
         hero: None,
@@ -100,7 +100,9 @@ fn row(cells: &[&'static str]) -> Option<Row> {
     for cell in more {
         match cell.split_once('=').unwrap_or((cell, "")) {
             ("outlasts_death", "") => row.outlasts_death = true,
-            ("lift", lift) => row.lift = lift.parse().ok()?,
+            ("roll", radius) => {
+                row.roll = Some(radius.parse().ok().filter(|&radius| radius > 0)?);
+            }
             ("items", variant) => {
                 row.items = Some(variant.parse().ok().filter(|&variant| variant > 0)?);
             }
@@ -142,7 +144,8 @@ mod tests {
             (1, "of_nobody"),
             (2, "0"),
             (3, "models/a"),
-            (5, "1\tlift=high"),
+            (5, "1\troll=wide"),
+            (5, "1\troll=0"),
             (5, "1\tportrait="),
             (5, "1\thero="),
             (5, "1\tunheard_of"),

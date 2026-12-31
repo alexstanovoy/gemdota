@@ -26,7 +26,7 @@ fn rig(rare: Option<(&'static str, &'static str, u32, bool)>) -> ActorRig {
         skin: 0,
         is_hero: true,
         scale: 1.0,
-        lift: 0.0,
+        roll: None,
         bounds_height: 100.0,
         bone_count: 1,
         activities: StandardActivities::resolve(&graph),

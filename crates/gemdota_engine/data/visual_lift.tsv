@@ -4,9 +4,12 @@
 # - Perch (192), Arctic Burn (128), Dark Ascension (75), and Mirana Leap peak (187; audit 186.7)
 #   match build 7029 captures / measurements; Flame Cloak (100) and Jetpack (250) come from
 #   build 7029 ability KV (`visualzdelta` / `height`), with `zchangespeed` ramp rates.
+# - The ball of Bex lies 20 units deep in the ground with a radius of 130 (`dota_hero_blob_ball_radius`,
+#   `dota_hero_blob_ball_vertical_offset`) and rises there over the half second in which it is made.
 modifier_monkey_king_bounce_perch	192	350
 modifier_winter_wyvern_arctic_burn_flight	128	350
 modifier_lina_flame_cloak	100	350
 modifier_night_stalker_darkness	75	350
 modifier_rattletrap_jetpack	250	600
 modifier_mirana_leap	187	arc
+modifier_bex_howling_mass	110	220

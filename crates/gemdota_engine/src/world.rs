@@ -752,8 +752,6 @@ impl World {
                 self.rate,
             );
         }
-        let before = self.records.back().map(|record| &*record.view);
-        Arc::make_mut(&mut self.moments).record(before, &view, events, now_us, self.rate);
         if self.unit_lifts.is_changed_by(&view, &self.visual_lifts) {
             let prev_view = self.records.back().map(|r| &*r.view);
             let step_ticks = prev_view
@@ -779,6 +777,12 @@ impl World {
                 &self.visual_lifts,
             );
         }
+        let before = self.records.back().map(|record| &*record.view);
+        let moments = Arc::make_mut(&mut self.moments);
+        moments.record(before, &view, events, now_us, self.rate);
+        moments.follow(&view, |unit| {
+            self.unit_lifts.is_all_up(unit, &self.visual_lifts)
+        });
         self.bosses.record(view.game_tick(pregame).index(), events);
         self.bosses.read(self.map, &view);
         self.record_knowledge(&view, events);
@@ -1175,6 +1179,11 @@ impl<'a> WorldFrame<'a> {
         self.moments.of(id)
     }
 
+    /// Where `id` has been since it was held up all the way over the ground.
+    pub fn way(&self, id: EntityId) -> &'a [Transform] {
+        self.moments.way(id)
+    }
+
     pub fn unit(&self, id: EntityId) -> Option<UnitSample<'a>> {
         self.sample(self.earlier.unit(id)?)
     }
@@ -1461,6 +1470,10 @@ fn ramp_target(unit: &UnitView, table: &[(EffectId, i32, LiftProfile)]) -> Optio
 impl UnitLifts {
     fn height(&self, id: EntityId) -> Option<Fixed> {
         self.entries.get(&id).map(|&(h, _)| h)
+    }
+
+    fn is_all_up(&self, unit: &UnitView, table: &[(EffectId, i32, LiftProfile)]) -> bool {
+        ramp_target(unit, table).is_some_and(|(full, _)| self.height(unit.id) == Some(full))
     }
 
     fn is_changed_by(&self, view: &WorldView, table: &[(EffectId, i32, LiftProfile)]) -> bool {

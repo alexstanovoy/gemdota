@@ -1,0 +1,155 @@
+//! Bex as a ball: how high it lies and how it rolls.
+use super::*;
+use std::f64::consts::{PI, TAU};
+
+const BEX: &str = "npc_dota_hero_bex";
+/// `dota_hero_blob_ball_radius`, in world units.
+const RADIUS: f64 = 130.0;
+
+/// She becomes a ball and rolls more than once around, away from the other hero.
+fn rolling() -> &'static Recording {
+    static RECORDING: OnceLock<Recording> = OnceLock::new();
+    RECORDING.get_or_init(|| {
+        Played::record([HeroId::BEX, HeroId::AXE], 300, |played| {
+            played.cast("bex_howling_mass", Target::None);
+            played.until("a ball", |unit| wears(unit, "modifier_bex_howling_mass"));
+            played.step(7);
+            played.mark("rises");
+            played.step(23);
+            played.mark("rests");
+            let from = played.first_hero().pos;
+            let away = dotaoss_proto::Vec2::from_ints((from.x.raw >> 16) - 1_600, from.y.raw >> 16);
+            order(&mut played.first, Action::Move(away));
+            // It still goes on a little the way it went before.
+            played.until("the way back", |unit| {
+                unit.pos.x.raw < from.x.raw - (40 << 16)
+            });
+            played.mark("sets_out");
+            let from = played.first_hero().pos;
+            for (name, turns) in [("quarter", 0.25), ("half", 0.5), ("whole", 1.0)] {
+                let far = TAU * RADIUS * turns;
+                played.until(name, |unit| {
+                    let way = [unit.pos.x.raw - from.x.raw, unit.pos.y.raw - from.y.raw];
+                    let [x, y] = way.map(|v| f64::from(v) / 65536.0);
+                    x.hypot(y) >= far
+                });
+                played.mark(name);
+            }
+            played.step(10);
+        })
+    })
+}
+
+/// How far the first hero went between these moments, in world units.
+fn way(recording: &Recording, from: u32, to: u32) -> f64 {
+    let spots: Vec<_> = recording.path.range(from..=to).map(|(_, at)| *at).collect();
+    let steps = spots.windows(2);
+    steps
+        .map(|pair| (pair[1][0] - pair[0][0]).hypot(pair[1][1] - pair[0][1]))
+        .sum()
+}
+
+fn turn(frame: &FrameCapture) -> [f64; 4] {
+    let turn = unit(frame, BEX).turn_q16.expect("a ball that rolls");
+    turn.map(|part| f64::from(part) / 65536.0)
+}
+
+/// By how much one turn differs from another, from none to half a turn.
+fn between(one: [f64; 4], other: [f64; 4]) -> f64 {
+    let dot: f64 = one.iter().zip(other).map(|(one, other)| one * other).sum();
+    2.0 * dot.abs().min(1.0).acos()
+}
+
+/// How a ball that went this far is turned against how it set out, from none to half a turn.
+fn turned_by(way: f64) -> f64 {
+    let turned = (way / RADIUS).rem_euclid(TAU);
+    turned.min(TAU - turned)
+}
+
+#[test]
+fn a_ball_goes_once_around_on_a_way_as_long_as_its_girth() {
+    let recording = rolling();
+    let shots = [
+        recording.shot("ball_sets_out", "sets_out", None),
+        recording.shot("ball_quarter", "quarter", Some(20)),
+        recording.shot("ball_half", "half", Some(20)),
+        recording.shot("ball_whole", "whole", Some(20)),
+    ];
+    let frames = shoot(recording, &shots);
+    let first = turn(&frames["ball_sets_out"]);
+    let set_out = recording.marks["sets_out"].tick;
+    for (name, mark, wanted) in [
+        ("ball_quarter", "quarter", PI / 2.0),
+        ("ball_half", "half", PI),
+        ("ball_whole", "whole", 0.0),
+    ] {
+        let way = way(recording, set_out, recording.marks[mark].tick);
+        let turned = between(first, turn(&frames[name]));
+        let is_right = (turned - turned_by(way)).abs() < 0.06;
+        hold("by its way over its radius", is_right, (name, turned, way));
+        // It goes on for less than two ticks past each mark.
+        let is_there = (turned - wanted).abs() < 0.3;
+        hold("817 units are one turn", is_there, (name, turned));
+    }
+}
+
+/// It is held as high over the ground as it is wide, but for what sinks into it, in world units.
+#[test]
+fn a_ball_rises_to_where_it_lies_in_half_a_second() {
+    let recording = rolling();
+    let shots = [
+        recording.shot("ball_rises", "rises", Some(7)),
+        recording.shot("ball_rests", "rests", Some(30)),
+        recording.shot("ball_rises_after_jump", "rises", None),
+    ];
+    let frames = shoot(recording, &shots);
+    let height = |name: &str| f64::from(unit(&frames[name], BEX).lift_q16) / 65536.0;
+    let rising = height("ball_rises");
+    hold(
+        "220 units a second for seven or eight ticks",
+        (50.0..60.0).contains(&rising),
+        rising,
+    );
+    expect(
+        height("ball_rises_after_jump"),
+        Expected::self_check("a jump shows what watching does", rising),
+    );
+    expect(
+        height("ball_rests"),
+        Expected::contract(
+            "dota_hero_blob_ball_radius and dota_hero_blob_ball_vertical_offset",
+            110.0,
+        ),
+    );
+}
+
+/// How the ball is turned follows from all of its way, so it is no matter from where a viewer comes to
+/// a moment of it.
+#[test]
+fn a_ball_is_turned_the_same_after_any_jump_and_when_watched_all_the_way() {
+    let recording = rolling();
+    let from_start = recording.marks["whole"].tick - recording.marks["rests"].tick;
+    let shots = [
+        recording.shot("ball_watched", "whole", Some(from_start)),
+        recording.shot("ball_jumped", "whole", None),
+        recording.shot("ball_jumped_back", "quarter", None),
+        recording.shot("ball_rolled_on", "whole", Some(10)),
+        recording.shot("ball_jumped_again", "whole", None),
+    ];
+    let frames = shoot(recording, &shots);
+    let watched = turn(&frames["ball_watched"]);
+    for name in ["ball_jumped", "ball_rolled_on", "ball_jumped_again"] {
+        expect(
+            turn(&frames[name]),
+            Expected::self_check("a jump shows what watching does", watched),
+        );
+    }
+    let is_elsewhere = between(watched, turn(&frames["ball_jumped_back"])) > 1.0;
+    hold("a quarter is not a whole", is_elsewhere, watched);
+    let [jumped, again] = ["ball_jumped", "ball_jumped_again"].map(|name| &frames[name]);
+    let picture = [0, 0, VIEWPORT[0], VIEWPORT[1]];
+    expect(
+        changed(jumped, again, picture),
+        Expected::self_check("the same moment is the same picture", 0),
+    );
+}

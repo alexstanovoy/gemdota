@@ -55,8 +55,10 @@ use std::{
 };
 
 mod gestures;
+mod roll;
 mod stage;
 use gestures::{Gestures, Gesturing, Given, ModelGestures, Seen};
+use roll::Rolled;
 
 /// Fixed per-model GPU instance pool capacity for heroes (including illusions/clones).
 pub const HERO_MODEL_POOL_CAPACITY: usize = 8;
@@ -246,8 +248,8 @@ pub struct ActorRig {
     pub skin: u16,
     pub is_hero: bool,
     pub scale: f32,
-    /// How far over the ground it is held, scaled as it is drawn.
-    pub lift: f32,
+    /// The radius of a ball that rolls, in world units.
+    pub roll: Option<u16>,
     /// Scaled world-space upper Z extent derived from `.vmdl_c` geometry/hitboxes for terrain sink.
     pub bounds_height: f32,
     pub graph: Arc<SequenceGraph>,
@@ -271,20 +273,6 @@ pub struct ActorRig {
     pub portrait: Option<PortraitSpec>,
     /// Authored bind-pose local `[x, y, z]` offsets of Lotus Pool `mango1..mango6` flower slots.
     pub lotus_orb_slots: Vec<[f32; 3]>,
-}
-
-impl ActorRig {
-    fn lift_q16(&self) -> i32 {
-        libm::roundf(self.lift * 65536.0) as i32
-    }
-
-    /// Where its model is, of a unit that stands here.
-    fn held(&self, root: AttachmentPose) -> AttachmentPose {
-        AttachmentPose {
-            position: root.position + Vec3::Z * self.lift,
-            ..root
-        }
-    }
 }
 
 /// How a unit stands and runs.
@@ -518,6 +506,8 @@ pub struct ActorAnim {
     /// The animation of that swing as it is seen, once it has let go.
     throw: Option<Timing>,
     gesturing: Gesturing,
+    /// How it has turned, of a ball that rolls.
+    rolled: Option<Rolled>,
 }
 
 /// Reference to one live animated actor and its staged wearable merge links for GPU submission.
@@ -560,6 +550,7 @@ impl ActorAnim {
             attack_attachment: ATTACK_ATTACHMENT,
             throw: None,
             gesturing: Gesturing::default(),
+            rolled: None,
         }
     }
 
@@ -2551,6 +2542,13 @@ impl Cast {
         Some(anim.animator.current(Slot::Base)?.timing.rate)
     }
 
+    /// How the body of a unit is turned in the world as it rolls. None for one that does not.
+    #[must_use]
+    pub fn turn(&self, unit: &UnitSample<'_>) -> Option<Quat> {
+        let anim = self.anims.get(&unit.observation().id)?;
+        Some(anim.rolled?.turn_at(unit.transform()))
+    }
+
     /// How many times the size of its model the body of a unit is drawn.
     #[must_use]
     pub fn drawn_scale(&self, unit: EntityId) -> Option<f32> {
@@ -2917,7 +2915,7 @@ impl Cast {
             appearance,
             key,
             scale: times(own, form.scale),
-            lift: form.lift,
+            roll: form.roll,
         };
         self.try_build_and_insert_rig(hydrated, pack, assets, look, art)
     }
@@ -3119,30 +3117,25 @@ impl Cast {
             let mut picked_with_mesh = false;
             if let Some(look) = look
                 && let Some(rig) = rigs.get_mut(&look)
+                && let Some(mesh) = &mut rig.pick_mesh
             {
-                let lift_q16 = rig.lift_q16();
-                if let Some(mesh) = &mut rig.pick_mesh {
-                    let mut sampler = PoseSampler::new(&rig.graph);
-                    if let Some(anim) = anims.get(&obs.id)
-                        && anim.look == look
-                        && let Some(state) = anim.animator.state(at)
-                        && sampler.sample(state).is_err()
-                    {
-                        *pose_errors = pose_errors.saturating_add(1);
-                    }
-                    let mesh_z = Fixed {
-                        raw: z.raw.saturating_add(lift_q16),
-                    };
-                    let pick_result = if Some(look.template) == obs.template {
-                        picker.consider(obs.id, mesh, sampler.local(), mesh_z)
-                    } else {
-                        picker.consider_form(obs.id, mesh, sampler.local(), mesh_z)
-                    };
-                    if pick_result.is_err() {
-                        *pick_errors = pick_errors.saturating_add(1);
-                    } else {
-                        picked_with_mesh = true;
-                    }
+                let mut sampler = PoseSampler::new(&rig.graph);
+                if let Some(anim) = anims.get(&obs.id)
+                    && anim.look == look
+                    && let Some(state) = anim.animator.state(at)
+                    && sampler.sample(state).is_err()
+                {
+                    *pose_errors = pose_errors.saturating_add(1);
+                }
+                let pick_result = if Some(look.template) == obs.template {
+                    picker.consider(obs.id, mesh, sampler.local(), z)
+                } else {
+                    picker.consider_form(obs.id, mesh, sampler.local(), z)
+                };
+                if pick_result.is_err() {
+                    *pick_errors = pick_errors.saturating_add(1);
+                } else {
+                    picked_with_mesh = true;
                 }
             }
             if !picked_with_mesh {
@@ -3236,9 +3229,9 @@ impl<'a> ActorPoses<'a> {
         terrain: &TerrainGrid,
         name: &str,
     ) -> Option<AttachmentPose> {
-        let root = root_of(unit, terrain);
+        let root = self.root(unit, terrain);
         self.posed(unit, false, |rig, bones| {
-            attachment_of(rig, bones, rig.held(root), name)
+            attachment_of(rig, bones, root, name)
         })
     }
 
@@ -3250,9 +3243,9 @@ impl<'a> ActorPoses<'a> {
         terrain: &TerrainGrid,
         name: &str,
     ) -> Option<AttachmentPose> {
-        let root = root_of(unit, terrain);
+        let root = self.root(unit, terrain);
         self.posed(unit, false, |rig, bones| {
-            let place = model_to_world(rig, rig.held(root)) * bone_of(&rig.graph, bones, name)?;
+            let place = model_to_world(rig, root) * bone_of(&rig.graph, bones, name)?;
             let (_, rotation, position) = place.to_scale_rotation_translation();
             Some(AttachmentPose { position, rotation })
         })
@@ -3267,9 +3260,9 @@ impl<'a> ActorPoses<'a> {
         terrain: &TerrainGrid,
         name: &str,
     ) -> Option<AttachmentPose> {
-        let root = root_of(unit, terrain);
+        let root = self.root(unit, terrain);
         self.posed(unit, true, |rig, bones| {
-            attachment_of(rig, bones, rig.held(root), name)
+            attachment_of(rig, bones, root, name)
         })
     }
 
@@ -3294,9 +3287,18 @@ impl<'a> ActorPoses<'a> {
             Some(Body {
                 hitboxes: Arc::clone(rig.hitboxes.as_ref()?),
                 joints: joints.collect(),
-                root: rig.held(root_of(unit, terrain)),
+                root: self.root(unit, terrain),
             })
         })
+    }
+
+    /// Where the body of `unit` is, turned as it has rolled if it is a ball.
+    fn root(&self, unit: &UnitSample<'_>, terrain: &TerrainGrid) -> AttachmentPose {
+        let root = root_of(unit, terrain);
+        AttachmentPose {
+            rotation: self.cast.turn(unit).unwrap_or(root.rotation),
+            ..root
+        }
     }
 
     fn posed<T>(
@@ -3379,8 +3381,8 @@ struct Art<'a> {
     appearance: &'a Appearance,
     key: Option<AssetKey<Appearance>>,
     scale: Scale,
-    /// How far over the ground it is held, in units of its model.
-    lift: u16,
+    /// The radius of a ball that rolls.
+    roll: Option<u16>,
 }
 
 impl<'a> Art<'a> {
@@ -3389,7 +3391,7 @@ impl<'a> Art<'a> {
             appearance,
             key,
             scale: appearance.scale,
-            lift: 0,
+            roll: None,
         }
     }
 }
@@ -4213,7 +4215,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         appearance,
         key: appearance_key,
         scale,
-        lift,
+        roll,
     } = art;
     let model_key = pack.key(appearance.base.model)?;
     let AssetState::Ready(model) = assets.get(model_key) else {
@@ -4251,7 +4253,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         skin: appearance.base.skin,
         is_hero: appearance.hero.is_some(),
         scale,
-        lift: f32::from(lift) * scale,
+        roll,
         bounds_height,
         graph,
         bone_count: model.bones.len(),
@@ -4337,7 +4339,7 @@ fn build_prop_rig(
         skin: appearance.base.skin,
         is_hero: false,
         scale,
-        lift: 0.0,
+        roll: None,
         bounds_height,
         graph,
         bone_count: model.bones.len(),
@@ -4672,7 +4674,7 @@ mod bonemerge_tests {
             skin: 0,
             is_hero: true,
             scale: 1.0,
-            lift: 0.0,
+            roll: None,
             bounds_height: 100.0,
             bone_count: 1,
             activities: StandardActivities::resolve(&graph),

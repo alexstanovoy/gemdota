@@ -115,7 +115,7 @@ fn row(cause: FormCause, name: &str, level: u8, appearance: u8) -> FormBinding {
         name: name.to_owned(),
         level,
         scale: Scale::ONE,
-        lift: 0,
+        roll: None,
         outlasts_death: false,
         shows_own_face: false,
         appearance: looks(appearance),

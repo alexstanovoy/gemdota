@@ -134,7 +134,7 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         skin: 0,
         is_hero: true,
         scale: 1.0,
-        lift: 0.0,
+        roll: None,
         bounds_height: 100.0,
         bone_count: 1,
         activities: StandardActivities::resolve(&graph),

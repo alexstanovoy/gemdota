@@ -21,7 +21,7 @@ use gemdota_client::{
 use gemdota_draw::{AmbientDraw, AmbientKind};
 use gemdota_engine::api::{
     AllyClick, CameraRig, Control, Duration, FrameHeader, Gesture, Input, Instant, Perspective,
-    Tick,
+    Tick, UnitSample,
 };
 use gemdota_render::{
     Batching, Bone, Environment, FrameStats, RenderDevice, View,
@@ -720,6 +720,9 @@ pub struct UnitSnapshot {
     /// The sequence of the gesture that the code of the game has it make on top of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gesture: Option<String>,
+    /// How its body is turned in the world in Q16.16, for one that rolls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_q16: Option<[i32; 4]>,
     /// The modifier or the ability whose form its body is drawn in, with the level of that.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub form: Option<String>,
@@ -2179,6 +2182,7 @@ async fn execute_capture_from_prepared(
                     sequence: presenter.client().cast().sequence(unit.id),
                     sequence_rate_bp: sequence_rate_bp(presenter, unit),
                     gesture: presenter.client().cast().gesture(unit.id),
+                    turn: turn_of(presenter, &sample),
                     form: drawn_form(presenter, unit),
                     paint: paints.get(&sample.key()).map(|&effect| effect.to_owned()),
                 })
@@ -2619,6 +2623,7 @@ struct Standing<'a> {
     sequence: Option<&'a str>,
     sequence_rate_bp: Option<u32>,
     gesture: Option<&'a str>,
+    turn: Option<[i32; 4]>,
     form: Option<String>,
     paint: Option<String>,
 }
@@ -2627,6 +2632,11 @@ fn sequence_rate_bp(presenter: &Presenter, unit: &UnitView) -> Option<u32> {
     let rate = presenter.client().cast().sequence_rate(unit.id)?;
     let rate = u64::from(rate.clip) * 10_000 / u64::from(rate.game.get());
     u32::try_from(rate).ok()
+}
+
+fn turn_of(presenter: &Presenter, unit: &UnitSample<'_>) -> Option<[i32; 4]> {
+    let turn = presenter.client().cast().turn(unit)?.to_array();
+    Some(turn.map(|part| (part * 65536.0).round() as i32))
 }
 
 fn drawn_form(presenter: &Presenter, unit: &UnitView) -> Option<String> {
@@ -2736,6 +2746,7 @@ fn snapshot_world<'a>(
                 sequence,
                 sequence_rate_bp,
                 gesture,
+                turn,
                 form,
                 paint,
             } = standing(u).unwrap_or_default();
@@ -2762,6 +2773,7 @@ fn snapshot_world<'a>(
                 sequence: sequence.map(str::to_owned),
                 sequence_rate_bp,
                 gesture: gesture.map(str::to_owned),
+                turn_q16: turn,
                 form,
                 paint,
             }

@@ -1,11 +1,12 @@
 //! What units have just done and what has just left them, kept for as long as a gesture that it
 //! starts goes on. A jump in a recording takes in what led up to the tick it goes to, so whoever
 //! looks at a moment from there sees the same as who has watched it come.
-use alloc::vec::Vec;
+use alloc::{collections::BTreeMap, vec::Vec};
 use dotaoss_proto::{
     ActionPhase, Beat, EffectId, EntityId, EventKind, Inflictor, TickRate, UnitActionView,
     UnitView, WorldView,
 };
+use gemdota_gpu_types::Transform;
 
 /// How long one is kept, in microseconds: no longer than what a jump takes in.
 const KEPT_MICROS: i64 = 2_000_000;
@@ -42,15 +43,47 @@ struct Entry {
     told: i64,
 }
 
-/// In the order they came in.
+/// A ball rolls for twenty seconds at the most, and all else that is held up may stay there.
+const MAX_WAY: usize = 1_024;
+
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Moments(Vec<Entry>);
+pub(crate) struct Moments {
+    /// In the order they came in.
+    acts: Vec<Entry>,
+    /// Where each unit that is held up over the ground has been since it was all the way up.
+    ways: BTreeMap<EntityId, Vec<Transform>>,
+}
 
 impl Moments {
     /// What has just happened to `unit` and when, the oldest first.
     pub fn of(&self, unit: EntityId) -> impl Iterator<Item = (Moment, i64)> + '_ {
-        let own = self.0.iter().filter(move |entry| entry.unit == unit);
+        let own = self.acts.iter().filter(move |entry| entry.unit == unit);
         own.map(|entry| (entry.moment, entry.at))
+    }
+
+    /// Where `unit` has been since it was held up all the way over the ground.
+    pub fn way(&self, unit: EntityId) -> &[Transform] {
+        self.ways.get(&unit).map_or(&[], Vec::as_slice)
+    }
+
+    /// Take in where the units are that `is_up` finds held up all the way.
+    pub fn follow(&mut self, view: &WorldView, is_up: impl Fn(&UnitView) -> bool) {
+        let mut ways = BTreeMap::new();
+        for unit in view.units.iter().filter(|unit| is_up(unit)) {
+            let mut way = self.ways.remove(&unit.id).unwrap_or_default();
+            let xy = [unit.pos.x.raw, unit.pos.y.raw];
+            if way.last().is_none_or(|last| last.xy != xy) {
+                if way.len() == MAX_WAY {
+                    way.drain(..MAX_WAY / 2);
+                }
+                way.push(Transform {
+                    xy,
+                    facing: unit.facing.brads,
+                });
+            }
+            ways.insert(unit.id, way);
+        }
+        self.ways = ways;
     }
 
     /// Take in the tick at `now` that shows `view`, after the one that showed `before`.
@@ -62,7 +95,7 @@ impl Moments {
         now: i64,
         rate: TickRate,
     ) {
-        self.0
+        self.acts
             .retain(|entry| (0..=KEPT_MICROS).contains(&now.saturating_sub(entry.told)));
         for event in events {
             if let Some((unit, inflictor)) = took_effect(event) {
@@ -108,10 +141,10 @@ impl Moments {
     }
 
     fn keep(&mut self, entry: Entry) {
-        if self.0.len() == MAX_MOMENTS {
-            self.0.remove(0);
+        if self.acts.len() == MAX_MOMENTS {
+            self.acts.remove(0);
         }
-        self.0.push(entry);
+        self.acts.push(entry);
     }
 
     fn compare(&mut self, last: &UnitView, unit: &UnitView, events: &[EventKind], now: i64) {
@@ -154,7 +187,7 @@ impl Moments {
         let gained = untimed.filter_map(|worn| Some((worn.inflictor?, Moment::Gained(worn.id))));
         let has_cast = |by| {
             let cast = Moment::Cast(by);
-            self.0.iter().any(|entry| entry.moment == cast)
+            self.acts.iter().any(|entry| entry.moment == cast)
         };
         let new = summoned.into_iter().chain(gained);
         let new: Vec<_> = new.filter(|&(by, _)| has_cast(by)).collect();

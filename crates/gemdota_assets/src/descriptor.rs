@@ -308,8 +308,8 @@ pub struct FormBinding {
     pub level: u8,
     /// How many times as large it is as the unit is without it.
     pub scale: Scale,
-    /// How far over the ground its model is held, in units of the model.
-    pub lift: u16,
+    /// The radius of a ball that rolls, in world units.
+    pub roll: Option<u16>,
     /// Whether the unit still looks this way when it is dead.
     pub outlasts_death: bool,
     /// Whether the portrait shows the unit itself, as the portrait of the form lights it, in the
@@ -322,7 +322,7 @@ wire!(FormBinding {
     name,
     level,
     scale,
-    lift,
+    roll,
     outlasts_death,
     shows_own_face,
     appearance

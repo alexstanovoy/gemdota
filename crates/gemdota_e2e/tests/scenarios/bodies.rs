@@ -22,6 +22,7 @@ use gemdota_testkit::{
 };
 use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, sync::OnceLock};
 
+mod ball;
 mod gestures;
 
 const VIEWPORT: [u32; 2] = [1280, 720];
@@ -47,6 +48,8 @@ struct Mark {
 struct Recording {
     replay: Vec<u8>,
     marks: BTreeMap<&'static str, Mark>,
+    /// Where the first hero was on each tick, in world units.
+    path: BTreeMap<u32, [f64; 2]>,
 }
 
 impl Recording {
@@ -68,6 +71,7 @@ struct Played {
     first: Client,
     second: Client,
     marks: BTreeMap<&'static str, Mark>,
+    path: BTreeMap<u32, [f64; 2]>,
 }
 
 impl Played {
@@ -83,6 +87,7 @@ impl Played {
         Recording {
             replay: fs::read(&path).expect("read the recorded match"),
             marks: played.marks,
+            path: played.path,
         }
     }
 
@@ -94,6 +99,7 @@ impl Played {
             first,
             second,
             marks: BTreeMap::new(),
+            path: BTreeMap::new(),
         };
         for cheat in [
             Cheat::AllVision { on: true },
@@ -131,6 +137,10 @@ impl Played {
     fn step(&mut self, ticks: usize) {
         for _ in 0..ticks {
             Client::step(&mut self.first, &mut self.second);
+            let tick = self.first.frame().header().tick;
+            let spot = self.first_hero().pos;
+            let spot = [spot.x, spot.y].map(|v| f64::from(v.raw) / 65536.0);
+            self.path.insert(tick, spot);
         }
     }
 

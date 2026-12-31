@@ -53,6 +53,33 @@ impl Stage<'_> {
         true
     }
 
+    /// Draw a unit in its pose, and turned as it has rolled.
+    fn draw_unit(&mut self, rig: &ActorRig, anim: &mut ActorAnim, unit: &UnitSample<'_>) {
+        let [mut from, mut to] = unit
+            .elevation_bracket(self.terrain)
+            .map(|z| at_height(z.raw, rig.scale));
+        if let Some(rolled) = &anim.rolled {
+            [from.rotation, to.rotation] = rolled.over(unit.bracket()).map(|turn| turn.to_array());
+        }
+        let [red, green, blue] = unit.placed().map_or([1.0; 3], |placed| {
+            let parts = placed.colour;
+            parts.map(|part| srgb_to_linear(f32::from(part) / 255.0))
+        });
+        self.draw(StagedActor {
+            rig,
+            anim,
+            key: unit.key(),
+            bracket: unit.bracket(),
+            instance: Instance {
+                from,
+                to,
+                radius: UNIT_RADIUS,
+                tint: [red, green, blue, 1.0],
+                cut: None,
+            },
+        });
+    }
+
     fn draw(&mut self, staged: StagedActor<'_>) {
         let StagedActor {
             rig,
@@ -187,30 +214,12 @@ impl Cast {
             given,
         };
         anim.drive(&scene, &mut self.pose_errors, reached);
-        if !has_body(obs) {
-            return true;
+        anim.rolled = rig
+            .roll
+            .and_then(|radius| Rolled::along(frame.way(obs.id), f32::from(radius)));
+        if has_body(obs) {
+            stage.draw_unit(rig, anim, unit);
         }
-        let lift = rig.lift_q16();
-        let [from, to] = unit
-            .elevation_bracket(stage.terrain)
-            .map(|z| at_height(z.raw.saturating_add(lift), rig.scale));
-        let [red, green, blue] = unit.placed().map_or([1.0; 3], |placed| {
-            let parts = placed.colour;
-            parts.map(|part| srgb_to_linear(f32::from(part) / 255.0))
-        });
-        stage.draw(StagedActor {
-            rig,
-            anim,
-            key,
-            bracket: unit.bracket(),
-            instance: Instance {
-                from,
-                to,
-                radius: UNIT_RADIUS,
-                tint: [red, green, blue, 1.0],
-                cut: None,
-            },
-        });
         true
     }
 
@@ -490,7 +499,7 @@ impl CorpseState {
         anim.last_time = at;
         let ground = stage.terrain.height_at(self.pos).raw;
         let z = ground.saturating_sub(libm::roundf(sunk * 65536.0) as i32);
-        let transform = at_height(z.saturating_add(rig.lift_q16()), rig.scale);
+        let transform = at_height(z, rig.scale);
         stage.draw(StagedActor {
             rig,
             anim,

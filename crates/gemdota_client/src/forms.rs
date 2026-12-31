@@ -27,8 +27,8 @@ pub struct Form {
     /// The least level of the ability it comes from.
     level: u8,
     pub scale: Scale,
-    /// How far over the ground the model is held, in units of the model.
-    pub lift: u16,
+    /// The radius of a ball that rolls, in world units.
+    pub roll: Option<u16>,
     /// Whether the portrait shows the unit itself, as the portrait of the form lights it.
     pub shows_own_face: bool,
     outlasts_death: bool,
@@ -40,7 +40,7 @@ impl Form {
         Self {
             level: binding.level,
             scale: binding.scale,
-            lift: binding.lift,
+            roll: binding.roll,
             shows_own_face: binding.shows_own_face,
             // What was learned stays learned.
             outlasts_death: binding.outlasts_death || binding.cause != FormCause::Modifier,

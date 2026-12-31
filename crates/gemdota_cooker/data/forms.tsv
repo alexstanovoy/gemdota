@@ -1,18 +1,20 @@
 # What a modifier or an ability makes of whoever has it, in Dota 7.42a, build 7029.
-# Measured there: the model and the scale of a unit before it and once it has settled, how far over
-# the ground its model is held, whether the unit still looks like this when it is dead, and which
-# entry of portraits.txt lights the portrait where that shows the unit itself, and in what pose.
+# Measured there: the model and the scale of a unit before it and once it has settled, whether the unit
+# still looks like this when it is dead, and which entry of portraits.txt lights the portrait where that
+# shows the unit itself, and in what pose.
 #
 # Left out, for one look cannot say it: a unit that takes the looks of another one it copies, and
 # what hides among trees, runes or towers as one of these (a banana peel is what it is in the open).
 #
 # cause, its name, the least level of the ability, model, skin, how many times as large as without it
-# and then, where it applies: lift=, outlasts_death, portrait=, portrait_pose=, portrait_effect=,
-# items= with the number of the variant (model_player1, …) of the items of the hero that it goes on
-# wearing, and hero= with the folder of the one hero that has it, if the model is not in there.
+# and then, where it applies: roll= with the radius of a ball in world units (dota_hero_blob_ball_radius),
+# which rolls once it is held up as far as visual_lift.tsv has it, outlasts_death, portrait=,
+# portrait_pose=, portrait_effect=, items= with the number of the variant (model_player1, …) of the items
+# of the hero that it goes on wearing, and hero= with the folder of the one hero that has it, if the model
+# is not in there.
 # Without either of a folder, every match has it. Tiny has such variants as well, and his bodies have
 # all of that on them.
-modifier	modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1	lift=120	portrait=bex_ultimate_portrait	portrait_pose=howling_mass	portrait_effect=particles/units/heroes/hero_bex/bex_howling_mass_portrait.vpcf
+modifier	modifier_bex_howling_mass	1	models/heroes/bex/bex_ultimate.vmdl	0	1	roll=130	portrait=bex_ultimate_portrait	portrait_pose=howling_mass	portrait_effect=particles/units/heroes/hero_bex/bex_howling_mass_portrait.vpcf
 modifier	modifier_dragon_knight_dragon_form	1	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	0	1.1
 modifier	modifier_dragon_knight_dragon_form	2	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	1	1.15
 modifier	modifier_dragon_knight_dragon_form	3	models/heroes/dragon_knight/dragon_knight_dragon.vmdl	2	1.2

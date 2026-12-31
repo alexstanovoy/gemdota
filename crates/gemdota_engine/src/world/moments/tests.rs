@@ -2,8 +2,8 @@ use super::*;
 use crate::world::tests::test_unit;
 use alloc::vec;
 use dotaoss_proto::{
-    AbilityId, CooldownView, EffectView, Fixed, ForcedPhase, ForcedView, SlotId, Team, Tick, Ticks,
-    UnitKind,
+    AbilityId, Angle, CooldownView, EffectView, Fixed, ForcedPhase, ForcedView, SlotId, Team, Tick,
+    Ticks, UnitKind,
 };
 
 const TICK_MICROS: i64 = 100_000;
@@ -214,4 +214,37 @@ fn a_moment_is_kept_for_two_seconds() {
         own.len()
     };
     assert_eq!([after(20), after(21)], [1, 0]);
+}
+
+/// Unit 1 on ticks on which it is up or not, by its place along an axis.
+fn way(ticks: &[(i32, bool)]) -> Vec<(i32, u16)> {
+    let mut moments = Moments::default();
+    for (tick, &(x, is_up)) in ticks.iter().enumerate() {
+        let mut unit = unit(1);
+        unit.pos.x = Fixed { raw: x };
+        unit.facing = Angle { brads: tick as u16 };
+        let view = WorldView {
+            units: vec![unit],
+            ..WorldView::default()
+        };
+        moments.follow(&view, |_| is_up);
+    }
+    let way = moments.way(id(1)).iter();
+    way.map(|spot| (spot.xy[0], spot.facing)).collect()
+}
+
+#[test]
+fn the_way_of_a_unit_begins_once_it_is_up_and_goes_on_as_it_moves() {
+    let ticks = [(1, false), (2, true), (2, true), (5, true), (7, true)];
+    assert_eq!(way(&ticks), [(2, 1), (5, 3), (7, 4)]);
+    assert_eq!(way(&[(1, true), (2, false)]), []);
+}
+
+#[test]
+fn a_way_without_an_end_leaves_out_how_it_began() {
+    let last = MAX_WAY as i32 * 3;
+    let ticks: Vec<_> = (0..=last).map(|x| (x, true)).collect();
+    let way = way(&ticks);
+    assert!(way.len() <= MAX_WAY);
+    assert_eq!(way.last().map(|&(x, _)| x), Some(last));
 }
