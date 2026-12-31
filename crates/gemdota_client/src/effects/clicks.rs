@@ -1,26 +1,20 @@
 //! What answers the clicks of whoever plays: rings about units, arrows and flags on the ground.
 use super::{
-    CUT, ControlPoints, CpIndex, EffectBinding, EffectStage, FADE, FxEffectId, FxStart, FxVec3,
-    LiveEffect, Quat, Run, SelectionRingInputs, is_unit_friendly, missile::pace_of, root_of,
-    set_points, world_pos,
+    CUT, ControlPoints, CpIndex, EffectBinding, EffectStage, FxEffectId, FxStart, FxVec3,
+    LiveEffect, Quat, Run, SelectionRingInputs, is_unit_friendly, root_of, set_points, world_pos,
 };
 use crate::{cast::AttachmentPose, world_overlay};
 use dotaoss_core::{CastFlags, OrderClass};
-use dotaoss_proto::{
-    AttackTarget, EntityId, NavTarget, Order, RecordedOrder, Target, UnitView, Vec2,
-};
+use dotaoss_proto::{EntityId, RecordedOrder, Target, UnitKind, UnitView, Vec2};
 use gemdota_assets::constants::{
     CLICK_ATTACK_CP1, CLICK_ATTACK_PARTICLE, CLICK_DIRECTION_PARTICLE, CLICK_HEAD_START,
-    CLICK_MOVE_CP1, CLICK_MOVE_PARTICLE, CLICK_WAYPOINT_PARTICLE, SELECTION_CLICKED_UNIT_PARTICLE,
-    SELECTION_RING_CP2_ALPHA, SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HIT_PARTICLE,
-    SELECTION_RING_HOVER_ALLY_CP1, SELECTION_RING_HOVER_ENEMY_CP1, SELECTION_UNIT_PARTICLE,
+    CLICK_MOVE_CP1, CLICK_MOVE_PARTICLE, SELECTION_CLICKED_UNIT_PARTICLE, SELECTION_RING_CP2_ALPHA,
+    SELECTION_RING_CP2_NON_HERO_FLAG, SELECTION_RING_HIT_PARTICLE, SELECTION_RING_HOVER_ALLY_CP1,
+    SELECTION_RING_HOVER_ENEMY_CP1, SELECTION_UNIT_PARTICLE,
 };
-use gemdota_engine::api::{Action, GameTime, Input, TerrainGrid, WorldFrame, WorldPoint};
-
-/// How long a flag takes to come up in full. The game has it fade from there on.
-pub(super) const FLAG_RISES_MICROS: i64 = 1_000_000;
-/// How near its flag a unit has come to where it was sent, along an axis.
-const REACHED: f32 = 64.0;
+use gemdota_engine::api::{
+    Action, GameTime, Input, MatchSnapshot, OrderRules, TerrainGrid, WorldFrame, WorldPoint,
+};
 
 /// What a click is answered with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,8 +29,6 @@ pub(crate) enum ClickFlashKind {
     Direction,
     /// Somewhere to go and attack on the way.
     Attack,
-    /// Where an order that waits for those before it leads this unit.
-    Waypoint(EntityId),
 }
 
 impl ClickFlashKind {
@@ -47,7 +39,6 @@ impl ClickFlashKind {
             Self::Move => &[CLICK_MOVE_PARTICLE],
             Self::Direction => &[CLICK_DIRECTION_PARTICLE],
             Self::Attack => &[CLICK_ATTACK_PARTICLE],
-            Self::Waypoint(_) => &[CLICK_WAYPOINT_PARTICLE],
         }
     }
 }
@@ -87,13 +78,13 @@ impl Turn {
 }
 
 /// A click that is yet to be answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ClickFlash {
     /// What is shown and where, if it points at anything.
     mark: Option<(ClickFlashKind, Spot)>,
     turn: Turn,
-    /// Who is selected, or does as told.
-    unit: EntityId,
+    /// Who does as told.
+    units: Vec<EntityId>,
 }
 
 impl ClickFlash {
@@ -101,15 +92,16 @@ impl ClickFlash {
         Self {
             mark: Some((ClickFlashKind::Select, Spot::Unit(unit))),
             turn: Turn::Beside,
-            unit,
+            units: Vec::new(),
         }
     }
 
-    /// The answer to an order that `unit` obeys.
-    pub fn order(input: &Input, unit: &UnitView) -> Option<Self> {
-        let (action, is_queued) = match input {
-            Input::Play(_, action) | Input::PlayByAll(_, action) => (*action, false),
-            Input::QueueOrder(_, action) => (*action, true),
+    /// The answer to an order, by whom it goes to.
+    pub fn order(input: &Input, snapshot: &MatchSnapshot<'_>, rules: OrderRules) -> Option<Self> {
+        let (action, is_queued, is_for_all) = match input {
+            Input::Play(_, action) => (*action, false, false),
+            Input::PlayByAll(_, action) => (*action, false, true),
+            Input::QueueOrder(_, action) => (*action, true, false),
             _ => return None,
         };
         let mark = match action {
@@ -125,12 +117,41 @@ impl ClickFlash {
             Action::Attack(Target::Pos(at)) => Some((ClickFlashKind::Attack, Spot::Ground(at))),
             _ => None,
         };
+        let units = whom(action, is_for_all, snapshot);
+        let turn = Turn::of(action, is_queued, units.first()?);
+        let is_kept = |unit: &UnitView| !is_queued && rules.hold_back(action, unit);
+        let units = units.into_iter().filter(|unit| !is_kept(unit));
         Some(Self {
             mark,
-            turn: Turn::of(action, is_queued, unit),
-            unit: unit.id,
+            turn,
+            units: units.map(|unit| unit.id).collect(),
         })
     }
+}
+
+/// Whom an order is given to, as the session has it.
+fn whom<'a>(action: Action, is_for_all: bool, snapshot: &MatchSnapshot<'a>) -> Vec<&'a UnitView> {
+    let (Some(frame), Some(seat)) = (&snapshot.frame, snapshot.authority.seat) else {
+        return Vec::new();
+    };
+    let seen = |id: EntityId| Some(frame.unit(id)?.observation());
+    let in_hand = if action.is_for_group() {
+        snapshot.selected_units
+    } else {
+        snapshot.selected_unit.as_slice()
+    };
+    let is_told = |unit: &UnitView| {
+        let is_own = unit.owner == Some(seat) && unit.kind != UnitKind::Courier;
+        in_hand.contains(&unit.id) || is_for_all && action.is_for_group() && is_own
+    };
+    let units = frame.units().map(|unit| unit.observation());
+    let units = units.filter(|unit| is_told(unit) && frame.unit_controllable_by(unit, seat));
+    let units: Vec<_> = units.collect();
+    if units.is_empty() {
+        let hero = frame.own_hero_entity(seat).and_then(seen);
+        return hero.into_iter().collect();
+    }
+    units
 }
 
 /// What clicks are answered in.
@@ -152,18 +173,13 @@ impl EffectStage {
 
     /// Shows what was clicked since the last frame, and keeps the flags of orders that still wait.
     pub(super) fn answer_clicks(&mut self, flashes: &[ClickFlash], scene: ClickScene<'_>) {
-        for effect in &mut self.active {
-            if let EffectBinding::GroundFlash(ClickFlashKind::Waypoint(unit)) = effect.binding {
-                effect.keep_flag(unit, scene.frame, scene.micros);
-            }
-        }
-        let is_flag = |kind| matches!(kind, ClickFlashKind::Waypoint(_));
+        self.keep_flags(scene.frame, scene.micros);
         for flash in flashes {
             if flash.turn == Turn::Instead {
-                self.let_go_of_marks(FADE, scene.micros, is_flag);
+                self.call_off(&flash.units, scene.micros);
             }
             if flash.turn != Turn::Beside {
-                self.let_go_of_marks(CUT, scene.micros, |kind| !is_flag(kind));
+                self.cut_arrows(scene.micros);
             }
             match flash.mark {
                 Some((kind, Spot::Unit(unit))) => self.ring_unit(unit, kind, scene),
@@ -171,20 +187,15 @@ impl EffectStage {
                 None => {}
             }
             if let (Turn::After, Some((_, Spot::Ground(at)))) = (flash.turn, flash.mark) {
-                self.mark_ground(at, ClickFlashKind::Waypoint(flash.unit), scene);
+                self.raise_flag(at, &flash.units, scene);
             }
         }
     }
 
-    fn let_go_of_marks(
-        &mut self,
-        actions: [super::FxAction; 2],
-        micros: i64,
-        is_one: impl Fn(ClickFlashKind) -> bool,
-    ) {
+    fn cut_arrows(&mut self, micros: i64) {
         for effect in &mut self.active {
-            if matches!(effect.binding, EffectBinding::GroundFlash(kind) if is_one(kind)) {
-                effect.run.let_go(actions, micros);
+            if matches!(effect.binding, EffectBinding::GroundFlash) {
+                effect.run.let_go(CUT, micros);
             }
         }
     }
@@ -228,28 +239,22 @@ impl EffectStage {
         }
     }
 
-    /// Puts an arrow or a flag where an order leads.
+    /// Puts an arrow where an order leads.
     fn mark_ground(&mut self, at: Vec2, kind: ClickFlashKind, scene: ClickScene<'_>) {
-        let height = scene.terrain.height_at(at);
-        let place: FxVec3 = world_pos(WorldPoint::at(at, height));
-        // The flag of an attack is as green as any.
         let color = if kind == ClickFlashKind::Attack {
             CLICK_ATTACK_CP1
         } else {
             CLICK_MOVE_CP1
         };
-        let mut points = ControlPoints::default();
-        points.set_transform(CpIndex::ORIGIN, place, Quat::IDENTITY);
-        set_points(&mut points, &[(1, color)]);
-        let began = scene.micros - CLICK_HEAD_START.as_micros() as i64;
+        let (began, points) = ground_points(at, color, scene);
         let variation = self.next_selection_id;
         for &system in kind.systems() {
-            let binding = EffectBinding::GroundFlash(kind);
+            let binding = EffectBinding::GroundFlash;
             self.start_click_flash(system, began, variation, points.clone(), binding);
         }
     }
 
-    fn start_click_flash(
+    pub(super) fn start_click_flash(
         &mut self,
         system: &'static str,
         micros: i64,
@@ -264,10 +269,6 @@ impl EffectStage {
         let Some(id) = FxEffectId::new((1_u64 << 61) | self.next_selection_id) else {
             return;
         };
-        let is_flag = matches!(
-            binding,
-            EffectBinding::GroundFlash(ClickFlashKind::Waypoint(_))
-        );
         self.push_live_effect(LiveEffect {
             ability: None,
             template: Some(system),
@@ -275,7 +276,7 @@ impl EffectStage {
                 at: GameTime::from_micros(micros),
                 id,
                 variation,
-                held: is_flag,
+                held: matches!(binding, EffectBinding::Flag(_)),
             },
             tree,
             launch: None,
@@ -287,89 +288,30 @@ impl EffectStage {
     }
 }
 
-impl LiveEffect {
-    #[must_use]
-    pub(super) fn is_flag(&self) -> bool {
-        matches!(
-            self.binding,
-            EffectBinding::GroundFlash(ClickFlashKind::Waypoint(_))
-        )
-    }
-
-    /// Has a flag that is up stand as it is until its order is over, and only then fade. In the game
-    /// it fades at once, and nothing tells where a long way leads.
-    fn keep_flag(&mut self, id: EntityId, frame: &WorldFrame<'_>, micros: i64) {
-        let place = self.points[CpIndex::ORIGIN].pos;
-        let is_up = micros - self.start.at.micros() >= FLAG_RISES_MICROS;
-        // It may pass by its flag before that is up.
-        self.start.held &= match errand(id, place, frame) {
-            Errand::Ahead => true,
-            // The match may not have heard of it yet.
-            Errand::Idle => !is_up,
-            Errand::Over => false,
-        };
-        if !is_up {
-            return;
-        }
-        if self.start.held {
-            let came_up = self.start.at.micros() + FLAG_RISES_MICROS;
-            self.run.freeze(came_up);
-        } else {
-            self.run.let_go(FADE, micros);
-        }
-    }
-}
-
-/// How it stands with an order to go somewhere.
-enum Errand {
-    Ahead,
-    /// Its unit does nothing at all.
-    Idle,
-    Over,
-}
-
-fn errand(id: EntityId, place: FxVec3, frame: &WorldFrame<'_>) -> Errand {
-    let unit = frame.unit(id).filter(|unit| unit.observation().hp > 0);
-    let Some(unit) = unit else {
-        return Errand::Over;
-    };
-    let is_within = |at: Vec2, reach: f32| {
-        let aside = [at.x.to_f32() - place.x, at.y.to_f32() - place.y];
-        aside.iter().all(|aside| aside.abs() <= reach)
-    };
-    let seen = unit.observation();
-    let queue = seen.own.iter().flat_map(|own| &own.queue);
-    let mut spots = queue.clone().filter_map(spot_of);
-    if spots.any(|at| is_within(at, 1.0)) {
-        Errand::Ahead
-    } else if is_within(unit.position(), REACHED) {
-        Errand::Over
-    } else if queue.count() == 0 && seen.action.is_none() && pace_of(&unit, frame) == FxVec3::ZERO {
-        Errand::Idle
-    } else {
-        Errand::Ahead
-    }
-}
-
-/// Where on the ground an order leads.
-fn spot_of(order: &Order) -> Option<Vec2> {
-    match *order {
-        Order::Move {
-            target: NavTarget::Pos(at),
-        }
-        | Order::Attack {
-            target: AttackTarget::Pos(at),
-        }
-        | Order::MoveDirection { toward: at }
-        | Order::Patrol { to: at } => Some(at),
-        _ => None,
-    }
+/// The points of a mark on the ground, and since when it plays.
+pub(super) fn ground_points(
+    at: Vec2,
+    color: [f32; 3],
+    scene: ClickScene<'_>,
+) -> (i64, ControlPoints) {
+    let place = WorldPoint::at(at, scene.terrain.height_at(at));
+    let place: FxVec3 = world_pos(place);
+    let mut points = ControlPoints::default();
+    points.set_transform(CpIndex::ORIGIN, place, Quat::IDENTITY);
+    set_points(&mut points, &[(1, color)]);
+    (scene.micros - CLICK_HEAD_START.as_micros() as i64, points)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use dotaoss_proto::{AbilitySlot, ItemSlot, ItemView, SlotId};
+    use super::{
+        super::rehearsal::{self, Rehearsal},
+        *,
+    };
+    use dotaoss_proto::{
+        AbilitySlot, ItemSlot, ItemView, OwnUnitView, SlotId, StatusFlags, UnitKind,
+    };
+    use gemdota_engine::api::Presented;
 
     /// Who holds a Black King Bar and a Blink Dagger.
     fn holder() -> UnitView {
@@ -425,5 +367,88 @@ mod tests {
             let turns = [false, true].map(|is_queued| Turn::of(action, is_queued, &holder));
             assert_eq!(turns, [Turn::Beside; 2], "{action:?}");
         }
+    }
+    const HERO: EntityId = rehearsal::HERO;
+    const WOLF: EntityId = EntityId::new(11, 0);
+    const COURIER: EntityId = EntityId::new(12, 0);
+    const ALLY: EntityId = EntityId::new(13, 0);
+
+    /// A hero, what he calls, his courier and an ally.
+    fn party() -> Vec<UnitView> {
+        let own = SlotId::new(0);
+        let unit = |id: EntityId, owner, kind| UnitView {
+            id,
+            owner,
+            kind,
+            own: Some(OwnUnitView::default()),
+            ..crate::forms::tests::unit(id.index(), Vec::new(), Vec::new())
+        };
+        vec![
+            unit(HERO, own, UnitKind::Hero),
+            unit(WOLF, own, UnitKind::Summon),
+            unit(COURIER, own, UnitKind::Courier),
+            unit(ALLY, SlotId::new(1), UnitKind::Hero),
+        ]
+    }
+
+    /// Whom an order that is given with some units in hand is taken to go to.
+    fn told(
+        party: Vec<UnitView>,
+        in_hand: &[EntityId],
+        order: impl Fn(Presented) -> Input,
+    ) -> Vec<EntityId> {
+        let mut world = Rehearsal::played();
+        for _ in 0..2 {
+            world.tick(party.clone(), Vec::new(), false);
+        }
+        let now = Rehearsal::time_of(2);
+        let stamp = world.app.sample(now).expect("a frame").presented();
+        let taken = Input::SelectGroup(stamp, in_hand.to_vec());
+        world.app.push_input(now, taken).expect("units in hand");
+        world.app.advance_to(now, |_| {}).expect("units in hand");
+        // As players have it who changed nothing.
+        let rules = OrderRules {
+            keeps_teleport: true,
+            ..OrderRules::default()
+        };
+        let flash = ClickFlash::order(&order(stamp), &world.app.snapshot(now), rules);
+        flash.expect("an answer").units
+    }
+
+    #[test]
+    fn an_order_goes_to_those_in_hand_and_with_control_to_all_but_the_courier() {
+        let go = Action::Move(Vec2::from_ints(100, 0));
+        let cast = Action::Cast(AbilitySlot::new(0).expect("a slot"), Target::None);
+        let play = |action| move |stamp| Input::Play(stamp, action);
+        let by_all = |action| move |stamp| Input::PlayByAll(stamp, action);
+        let both = [HERO, WOLF];
+        assert_eq!(told(party(), &both, play(go)), both);
+        assert_eq!(told(party(), &both, play(cast)), [HERO]);
+        assert_eq!(
+            told(party(), &both, |stamp| Input::QueueOrder(stamp, go)),
+            both
+        );
+        assert_eq!(told(party(), &[COURIER], play(go)), [COURIER]);
+        assert_eq!(told(party(), &[COURIER], play(Action::Stop)), [COURIER]);
+        // Nobody obeys who is not one's own.
+        assert_eq!(told(party(), &[ALLY], play(go)), [HERO]);
+        assert_eq!(told(party(), &[HERO], by_all(go)), both);
+        assert_eq!(told(party(), &[COURIER], by_all(go)), [HERO, WOLF, COURIER]);
+        assert_eq!(told(party(), &[WOLF], by_all(cast)), [WOLF]);
+    }
+
+    /// The session gives it no order then but Stop and Hold, unless that waits.
+    #[test]
+    fn who_teleports_on_is_not_told_to_go() {
+        let go = Action::Move(Vec2::from_ints(100, 0));
+        let mut party = party();
+        party[0].statuses.bits |= StatusFlags::CHANNELLING;
+        party[0].set_active_item(Some(ItemSlot::TOWN_PORTAL));
+        let told = |order: fn(Presented, Action) -> Input, action| {
+            told(party.clone(), &[HERO, WOLF], |stamp| order(stamp, action))
+        };
+        assert_eq!(told(Input::Play, go), [WOLF]);
+        assert_eq!(told(Input::Play, Action::Stop), [HERO, WOLF]);
+        assert_eq!(told(Input::QueueOrder, go), [HERO, WOLF]);
     }
 }

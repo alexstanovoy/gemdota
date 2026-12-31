@@ -79,8 +79,8 @@ use gemdota_engine::api::{
     DOUBLE_PRESS_NANOS, FrameHeader, Gesture, GroupAct, Hotkey, Hover, Input, InputError,
     InputRouter, Instant, KeyError, KeyRoute, Keys, MatchHud, MatchSnapshot, PaintRegion,
     PanoramaError, Phase, PickError, Picker, PointerError, PointerInput, SelectionScreen,
-    Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, UnitSample, WHEEL_DOWN, WHEEL_UP,
-    WorldError, WorldFrame,
+    Soundtrack, Speed, TerrainGrid, Tick, TickContext, TickRate, WHEEL_DOWN, WHEEL_UP, WorldError,
+    WorldFrame,
 };
 use gemdota_feed::{Fault, HeldSeat, Match, MatchError};
 use gemdota_gpu_types::{GameTime, InstanceKey, Transform as BracketTransform};
@@ -4370,7 +4370,8 @@ impl Client {
             }
             _ => None,
         };
-        let click = self.answer_to(at, &input);
+        let rules = self.session.app().rules();
+        let click = effects::ClickFlash::order(&input, &self.session.snapshot(at), rules);
         if let Some(Some(slot)) = order {
             self.asked = Some(slot);
         }
@@ -4393,18 +4394,6 @@ impl Client {
         }
         given?;
         self.sync_epoch_and_audio(at)
-    }
-
-    /// What an order is answered with on the ground, by what it means to the unit that obeys it: the
-    /// one in hand, or else the player's hero.
-    fn answer_to(&self, at: Instant, input: &Input) -> Option<effects::ClickFlash> {
-        let snapshot = self.session.snapshot(at);
-        let (frame, seat) = (snapshot.frame.as_ref()?, snapshot.authority.seat?);
-        let obeys = |unit: &UnitSample<'_>| frame.unit_controllable_by(unit.observation(), seat);
-        let selected = snapshot.selected_unit.and_then(|id| frame.unit(id));
-        let hero = || frame.unit(frame.own_hero_entity(seat)?);
-        let unit = selected.filter(obeys).or_else(hero)?;
-        effects::ClickFlash::order(input, unit.observation())
     }
 
     /// What the player asks for with a key or the pointer. One that is turned down was told to them,

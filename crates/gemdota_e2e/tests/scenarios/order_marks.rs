@@ -4,8 +4,10 @@ use super::{
     gpu_permit,
     screen::{Screen, at},
 };
-use dotaoss_proto::{AbilitySlot, Cheat, EntityId, Fixed, ItemSlot, Target, Vec2};
-use gemdota_engine::api::{Action, AllyClick, Gesture};
+use dotaoss_proto::{
+    AbilitySlot, Cheat, EntityId, Fixed, ItemSlot, SlotId, Target, UnitKind, UnitView, Vec2,
+};
+use gemdota_engine::api::{Action, AllyClick, Control, Gesture, Input, Presented};
 use gemdota_present::{HostEvent, Modifiers, capture::EffectSnapshot};
 use gemdota_testkit::{Expected, capture::looks::aim_places, expect};
 use gemdota_ui::Pointer;
@@ -16,8 +18,9 @@ const DIRECTION: &str = "clicked_moveto.vpcf";
 const FLAG: &str = "waypoint_flag.vpcf";
 const GREEN: [f32; 3] = [0.0, 255.0, 0.0];
 const RED: [f32; 3] = [255.0, 0.0, 0.0];
-/// Where orders point, from the middle of the screen, on open ground.
-const SPOTS: [[i32; 2]; 3] = [[260, 40], [120, -260], [420, -200]];
+/// Where orders point, from the middle of the screen, on open ground. Who comes to the third has to
+/// turn round for the last.
+const SPOTS: [[i32; 2]; 4] = [[260, 40], [120, -260], [420, -200], [-80, 120]];
 /// How far around a mark the screen is looked at, in pixels.
 const REACH: u32 = 70;
 /// Two and a half seconds, after which the game has any mark gone.
@@ -80,7 +83,7 @@ impl Player {
 
     /// Whether a flag can be seen on both of them. It covers sixty pixels.
     fn flags_seen(&self) -> [bool; 2] {
-        [1, 2].map(|spot| self.tints(spot).green > 40)
+        [1, 2].map(|spot| self.sees_flag(spot))
     }
 
     fn flags(&self) -> usize {
@@ -88,11 +91,46 @@ impl Player {
         systems.filter(|system| *system == FLAG).count()
     }
 
-    fn hero(&self) -> EntityId {
+    /// The first unit that is like this, and where it is.
+    fn find(&self, is_one: impl Fn(&UnitView) -> bool) -> (EntityId, Vec2) {
         let snapshot = self.screen.presenter.match_snapshot(at(self.screen.now));
         let frame = snapshot.frame.as_ref().expect("a match is on");
-        let hero = frame.units().find(|unit| unit.observation().hero.is_some());
-        hero.expect("a hero").observation().id
+        let unit = frame.units().find(|unit| is_one(unit.observation()));
+        let unit = unit.expect("a unit");
+        (unit.observation().id, unit.position())
+    }
+
+    fn hero(&self) -> EntityId {
+        self.find(|unit| unit.hero.is_some()).0
+    }
+
+    /// Waits until the hero is at one of the spots.
+    fn wait_for_hero(&mut self, spot: usize) {
+        for _ in 0..4 * LONG {
+            self.wait(1);
+            let (_, place) = self.find(|unit| unit.hero.is_some());
+            let aside = place - Self::spot(spot);
+            if [aside.x, aside.y]
+                .map(Fixed::to_f32)
+                .iter()
+                .all(|aside| aside.abs() < 40.0)
+            {
+                return;
+            }
+        }
+        panic!("the hero never comes to {spot}");
+    }
+
+    fn give(&mut self, make: impl Fn(Presented) -> Input) {
+        let now = at(self.screen.now);
+        let snapshot = self.screen.presenter.match_snapshot(now);
+        let input = make(snapshot.frame.as_ref().expect("a match is on").presented());
+        let given = self.screen.presenter.input(now, input);
+        given.expect("an order");
+    }
+
+    fn sees_flag(&self, spot: usize) -> bool {
+        self.tints(spot).green > 40
     }
 
     fn wait(&mut self, frames: usize) {
@@ -406,5 +444,88 @@ fn a_flag_goes_once_its_order_is_carried_out() {
     expect(
         (on_the_way, player.flags()),
         Expected::contract("a flag on the way, and none after it", (1, 0)),
+    );
+}
+
+/// It stands on the spot for that, with nothing left to wait for.
+#[test]
+fn a_flag_stands_while_its_hero_turns_round_for_it() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    player.right_click(2, false);
+    player.wait(4);
+    player.right_click(3, true);
+    player.wait_for_hero(2);
+    // One that is let go of can be seen for another second.
+    let flags = [15, 75].map(|frames| {
+        player.wait(frames);
+        player.flags()
+    });
+    player.screen.save("order_flags_turned_round");
+    player.wait_for_hero(3);
+    player.wait(90);
+    expect(
+        (flags, player.flags()),
+        Expected::contract("it stands until the hero is there", ([1; 2], 0)),
+    );
+}
+
+#[test]
+fn a_flag_stands_through_a_pause_on_the_way_to_it() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    player.right_click(0, false);
+    player.wait(4);
+    player.right_click(2, true);
+    player.wait_for_hero(0);
+    player.wait(12);
+    let place = |player: &Player| player.find(|unit| unit.hero.is_some()).1;
+    player.give(|_| Input::Transport(Control::Pause));
+    player.wait(30);
+    let before = place(&player);
+    player.wait(60);
+    let has_stood = place(&player) == before;
+    let paused = player.sees_flag(2);
+    player.give(|_| Input::Transport(Control::Resume));
+    player.wait(20);
+    let goes_on = place(&player) != before;
+    expect(
+        (has_stood, paused, goes_on, player.sees_flag(2)),
+        Expected::contract(
+            "the flag stands and the hero goes on to it",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn an_order_takes_away_the_flags_of_those_it_is_given_to() {
+    let _gpu = gpu_permit();
+    let mut player = Player::new();
+    player.plan_ahead();
+    player.wait(60);
+    let is_own = |unit: &UnitView| unit.owner == Some(SlotId::of::<0>());
+    let (courier, _) = player.find(|unit| unit.kind == UnitKind::Courier && is_own(unit));
+    let hero = player.hero();
+    player.give(|stamp| Input::Select(stamp, courier));
+    let somewhere = Player::spot(0);
+    player.screen.order(Action::Move(somewhere));
+    player.wait(60);
+    let after_courier = player.flags_seen();
+    player.screen.save("order_flags_after_the_courier");
+    player.screen.order(Action::Stop);
+    player.wait(60);
+    let after_its_stop = player.flags_seen();
+    // With Control held all but the courier are told, whoever is in hand.
+    player.give(|stamp| Input::PlayByAll(stamp, Action::Move(Vec2::ZERO)));
+    player.wait(60);
+    let after_all = player.flags_seen();
+    player.give(|stamp| Input::Select(stamp, hero));
+    expect(
+        (after_courier, after_its_stop, after_all),
+        Expected::contract(
+            "the flags of the hero stay when the courier is sent off, and go when all are",
+            ([true; 2], [true; 2], [false; 2]),
+        ),
     );
 }

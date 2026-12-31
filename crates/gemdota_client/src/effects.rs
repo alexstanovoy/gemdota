@@ -49,12 +49,19 @@ mod clicks;
 #[cfg(test)]
 #[path = "effects/tests/every_cue_fires.rs"]
 mod every_cue_fires;
+mod flags;
+#[cfg(test)]
+#[path = "effects/tests/flags.rs"]
+mod flags_stand;
 mod flight;
 mod missile;
 mod news;
 #[cfg(test)]
 #[path = "effects/tests/points.rs"]
 mod points;
+#[cfg(test)]
+#[path = "effects/tests/rehearsal.rs"]
+mod rehearsal;
 mod rest;
 mod view;
 mod windup;
@@ -70,7 +77,8 @@ use book::Book;
 pub use cast_range::CastRange;
 pub(crate) use cast_range::lay_reach;
 pub(crate) use clicks::ClickFlash;
-use clicks::{ClickFlashKind, ClickScene, FLAG_RISES_MICROS};
+use clicks::ClickScene;
+use flags::Flag;
 use missile::{Figures, Homing, Path, Stance};
 pub use news::HeardPing;
 pub(crate) use news::{Fallen, Hitters};
@@ -131,8 +139,9 @@ enum EffectBinding {
     SelectionFlash {
         unit_id: EntityId,
     },
-    /// Of a click on the ground.
-    GroundFlash(ClickFlashKind),
+    /// The arrow of a click on the ground.
+    GroundFlash,
+    Flag(Flag),
     CastRange(CastRange),
     /// What a cast that is aimed by a drag covers.
     Aim,
@@ -293,7 +302,8 @@ impl LiveEffect {
             self.binding,
             EffectBinding::Selection { .. }
                 | EffectBinding::SelectionFlash { .. }
-                | EffectBinding::GroundFlash(_)
+                | EffectBinding::GroundFlash
+                | EffectBinding::Flag(_)
                 | EffectBinding::CastRange(_)
                 | EffectBinding::Aim
         )
@@ -823,12 +833,10 @@ impl EffectStage {
                 item.is_windup() && !item.run.rests
             }),
             EffectBinding::Worn(_) => (MAX_ACTIVE_WORN, LiveEffect::is_worn),
-            EffectBinding::GroundFlash(ClickFlashKind::Waypoint(_)) => {
-                (MAX_ACTIVE_FLAGS, LiveEffect::is_flag)
-            }
+            EffectBinding::Flag(_) => (MAX_ACTIVE_FLAGS, LiveEffect::is_flag),
             EffectBinding::Selection { .. }
             | EffectBinding::SelectionFlash { .. }
-            | EffectBinding::GroundFlash(_)
+            | EffectBinding::GroundFlash
             | EffectBinding::CastRange(_)
             | EffectBinding::Aim => (MAX_ACTIVE_SELECTION_EFFECTS, |item| {
                 item.is_selection() && !item.is_flag()
@@ -1125,7 +1133,8 @@ impl EffectStage {
                 }
                 EffectBinding::Ambient { .. }
                 | EffectBinding::Burst
-                | EffectBinding::GroundFlash(_) => {}
+                | EffectBinding::GroundFlash
+                | EffectBinding::Flag(_) => {}
                 EffectBinding::SelectionFlash { unit_id } => {
                     if let Some(frame) = frame
                         && let Some(unit) = frame.unit(*unit_id)

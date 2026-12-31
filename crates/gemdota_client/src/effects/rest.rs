@@ -1,8 +1,9 @@
 //! What goes on far from the view. A match is full of it, and none of it would be seen, so it rests:
 //! it is followed as all the rest is, but nothing of it is worked out until the view comes near.
 use super::{
-    EffectBinding, FLAG_RISES_MICROS, LiveEffect,
+    EffectBinding, LiveEffect,
     acts::MOST_MISSED_MICROS,
+    flags::RISES_MICROS,
     flight::{BODY, LANDING, place_unguided, velocity_of},
     missile::Path,
     view::MapView,
@@ -50,9 +51,10 @@ impl LiveEffect {
                         Path::Straight { place, .. } => is_near(*place),
                     }
             }
-            EffectBinding::Windup(_) | EffectBinding::Burst | EffectBinding::GroundFlash(_) => {
-                is_there(CpIndex::ORIGIN)
-            }
+            EffectBinding::Windup(_)
+            | EffectBinding::Burst
+            | EffectBinding::GroundFlash
+            | EffectBinding::Flag(_) => is_there(CpIndex::ORIGIN),
             EffectBinding::Worn(worn) => worn.places().any(is_there),
             // These are asked for by who looks, or have a rule of their own.
             EffectBinding::Selection { .. }
@@ -77,7 +79,7 @@ impl LiveEffect {
             0
         } else if self.is_flag() {
             // It stands as it did.
-            FLAG_RISES_MICROS
+            RISES_MICROS
         } else {
             MOST_MISSED_MICROS
         };
