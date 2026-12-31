@@ -1,5 +1,5 @@
 use super::*;
-use dotaoss_proto::{CooldownView, Ticks};
+use dotaoss_proto::Ticks;
 use gemdota_assets::{BodyLimit, Scale};
 
 const RATE: u32 = 30;
@@ -94,6 +94,7 @@ fn told(effect: &EffectView, before: Option<u32>, after: Option<u32>) -> EffectC
         caster: effect.caster,
         before,
         after,
+        time: effect.time,
     }
 }
 
@@ -254,4 +255,56 @@ fn a_model_moves_by_the_first_word_it_knows() {
     let known = |word: &str| (word == "raging").then_some(5);
     assert_eq!(changes().word(&unit, known), Some(5));
     assert_eq!(changes().word(&unit, |_| None::<u8>), None);
+}
+
+/// The log tells of the bar once, however often he was out of sight, and of none that he has lost there.
+#[test]
+fn who_comes_out_of_the_fog_is_as_large_as_what_he_wears_makes_him() {
+    let bar = worn(BAR, None, None);
+    let came = [(told(&bar, None, Some(0)), 0)];
+    let watched = size(std::slice::from_ref(&bar), &came, 1_100_000);
+    assert!((1.2..1.3).contains(&watched), "{watched}");
+    assert_close(size(&[], &[], 1_100_000), 1.0);
+}
+
+/// All that he wore is gone from him with his death.
+#[test]
+fn who_falls_lies_there_as_large_as_he_was_and_shrinks_from_that() {
+    let bar = worn(BAR, None, None);
+    let [came, fell] = [
+        (told(&bar, None, Some(0)), 0),
+        (told(&bar, Some(0), None), 1_000_000),
+    ];
+    let stood = size(std::slice::from_ref(&bar), &[came], 1_000_000);
+    let lies = |now| size(&[], &[came, fell], now);
+    assert_close(lies(1_000_000), stood);
+    assert!((1.0..stood).contains(&lies(1_500_000)));
+    assert_close(lies(3_500_000), 1.0);
+    // The bar came too long ago for the log to tell of that.
+    let long_ago = |now| size(&[], &[fell], now);
+    assert_close(long_ago(1_000_000), 1.3);
+    assert_close(long_ago(3_500_000), 1.0);
+}
+
+/// What is taken away before its time goes from what was left of it.
+#[test]
+fn a_strength_that_fades_shrinks_a_body_from_what_was_left_of_it() {
+    let left = |ticks| EffectView {
+        time: Some(CooldownView {
+            left: Ticks::new(ticks),
+            total: Ticks::new(8 * RATE),
+        }),
+        ..worn(TONIC, None, None)
+    };
+    let gone = |ticks: u32, now| {
+        let at = i64::from(8 * RATE - ticks) * TICK;
+        let came = (told(&left(8 * RATE), None, Some(0)), 0);
+        let went = (told(&left(ticks), Some(0), None), at);
+        size(&[], &[came, went], at + now)
+    };
+    assert_close(gone(6 * RATE, 0), 1.3);
+    assert_close(gone(6 * RATE, 100_000), 1.0);
+    let faded = gone(2 * RATE, 0);
+    assert!((faded - 1.15).abs() < 1e-4, "{faded}");
+    assert_close(gone(0, 0), 1.0);
 }

@@ -7,7 +7,8 @@ use alloc::{
     vec::Vec,
 };
 use dotaoss_proto::{
-    EffectId, EffectView, EntityId, EventKind, Inflictor, TickRate, UnitView, WorldView,
+    CooldownView, EffectId, EffectView, EntityId, EventKind, Inflictor, TickRate, UnitView,
+    WorldView,
 };
 use gemdota_gpu_types::Transform;
 
@@ -71,6 +72,8 @@ pub struct EffectChange {
     /// not on the unit.
     pub before: Option<u32>,
     pub after: Option<u32>,
+    /// Its clock when it was last seen on the unit.
+    pub time: Option<CooldownView>,
 }
 
 impl EffectChange {
@@ -84,6 +87,7 @@ impl EffectChange {
             caster: known.caster,
             before,
             after,
+            time: known.time,
         })
     }
 }
@@ -204,7 +208,8 @@ fn lead_on(way: &mut Vec<Transform>, unit: &UnitView) {
 impl Log {
     fn take(&mut self, news: News, now: i64) {
         self.acts.retain(|entry| entry.is_kept(now));
-        self.changes.retain(|told| told.is_kept(now));
+        self.changes
+            .retain(|told| told.is_kept(now) && !news.arrived.contains(&told.unit));
         for entry in news.acts {
             if self.acts.len() == MAX_MOMENTS {
                 self.acts.pop_front();

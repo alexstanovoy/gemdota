@@ -117,6 +117,7 @@ fn each_side_has_its_own_courier_that_walks_and_then_flies_on_wings() {
         tick: recording.marks[mark].tick,
         lead: Some(lead),
         focus: on_map(MIDDLE),
+        viewer: CapturePerspective::Spectator,
     };
     let start = recording.path.keys().next().expect("a first tick");
     let empty = Shot {
@@ -124,6 +125,7 @@ fn each_side_has_its_own_courier_that_walks_and_then_flies_on_wings() {
         tick: start + 40,
         lead: Some(4),
         focus: on_map(MIDDLE),
+        viewer: CapturePerspective::Spectator,
     };
     let shots = [
         empty,

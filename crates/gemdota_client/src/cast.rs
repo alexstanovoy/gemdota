@@ -2453,6 +2453,12 @@ impl Cast {
             .map(|c| c.pos)
     }
 
+    /// How large every active corpse is drawn against its model.
+    pub fn corpse_scales(&self) -> impl Iterator<Item = f32> {
+        let fallen = self.corpses.values().filter_map(|c| c.anim.as_ref());
+        fallen.filter_map(|anim| Some(self.rigs.get(&anim.look)?.scale * anim.size))
+    }
+
     /// What fell where a corpse is.
     pub(crate) fn fallen(&self, id: EntityId) -> Option<Fallen> {
         let corpse = self.corpses.get(&id)?;

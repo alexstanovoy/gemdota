@@ -754,6 +754,9 @@ pub struct WorldSnapshot {
     /// Ground point each active corpse fell on, in Q16.16 world units.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub corpse_ground_q16: Vec<[i32; 3]>,
+    /// How large each of them is drawn against its model.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub corpse_scale_q16: Vec<i32>,
     /// Trees of the map drawn as the stump they leave.
     #[serde(default)]
     pub felled_trees: usize,
@@ -2167,7 +2170,7 @@ async fn execute_capture_from_prepared(
         .collect();
     let around = surroundings(presenter);
     let paints = presenter.paints();
-    let world = match presenter.world_view(at) {
+    let mut world = match presenter.world_view(at) {
         Some(view) => snapshot_world(
             &view,
             |unit| {
@@ -2203,6 +2206,7 @@ async fn execute_capture_from_prepared(
             auto_attack_projectile_sources: Vec::new(),
             active_corpses,
             corpse_ground_q16,
+            corpse_scale_q16: Vec::new(),
             felled_trees: 0,
             planted_trees: Vec::new(),
         },
@@ -2212,6 +2216,9 @@ async fn execute_capture_from_prepared(
             ));
         }
     };
+    let scales = presenter.client().cast().corpse_scales();
+    let scales = scales.map(|scale| (scale * 65536.0).round() as i32);
+    world.corpse_scale_q16 = scales.collect();
     let mut ui_snapshot = presenter
         .active_ui()
         .map(|ui| {
@@ -2795,6 +2802,7 @@ fn snapshot_world<'a>(
         auto_attack_projectile_sources,
         active_corpses,
         corpse_ground_q16,
+        corpse_scale_q16: Vec::new(),
         felled_trees: around.felled_trees,
         planted_trees: around.planted_trees,
     }

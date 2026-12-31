@@ -263,8 +263,9 @@ impl Cast {
             }
             // All that made it larger has left it, and it is on its way back from that.
             let of_it = (Some(corpse.template), &[][..]);
-            let size = size_of(changes, stage.frame, of_it, changed.get(&id), 1.0);
-            corpse.stage(stage, (rigs, size), id, pose_errors, reached)
+            let frame = stage.frame;
+            let size = |form| size_of(changes, frame, of_it, changed.get(&id), form);
+            corpse.stage(stage, (rigs, &size), id, pose_errors, reached)
         });
     }
 
@@ -521,11 +522,12 @@ impl CorpseState {
         Some(((sinking as f32 * 1e-6) * UNIT_SINK_SPEED).min(depth))
     }
 
-    /// Pose it and draw it. False once it is gone for good.
+    /// Pose it and draw it, of its size in a form that is so many times as large as the unit. False once
+    /// it is gone for good.
     fn stage(
         &mut self,
         stage: &mut Stage<'_>,
-        (rigs, size): (&BTreeMap<Look, ActorRig>, f32),
+        (rigs, size): (&BTreeMap<Look, ActorRig>, &dyn Fn(f32) -> f32),
         id: EntityId,
         pose_errors: &mut u64,
         reached: &mut dyn FnMut(ReachedMarker<'_>),
@@ -550,9 +552,10 @@ impl CorpseState {
         };
         anim.drain_markers(id, at, rig, reached);
         anim.last_time = at;
+        anim.size = size(rig.form_scale);
         let ground = stage.terrain.height_at(self.pos).raw;
         let z = ground.saturating_sub(libm::roundf(sunk * 65536.0) as i32);
-        let transform = at_height(z, rig.scale * size);
+        let transform = at_height(z, rig.scale * anim.size);
         stage.draw(StagedActor {
             rig,
             anim,

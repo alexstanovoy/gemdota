@@ -1,6 +1,6 @@
 //! What one tick tells of what units have done and of what is on them.
 use super::{CHANGE_KEPT_MICROS, Changed, EffectChange, Entry, Log, Moment};
-use alloc::vec::Vec;
+use alloc::{collections::BTreeSet, vec::Vec};
 use dotaoss_proto::{
     ActionPhase, Beat, CooldownView, EntityId, EventKind, Inflictor, TickRate, UnitActionView,
     UnitView, WorldView,
@@ -11,6 +11,9 @@ use dotaoss_proto::{
 pub(super) struct News {
     pub acts: Vec<Entry>,
     pub changes: Vec<Changed>,
+    /// Who comes into view of whom the log still tells how their effects have changed. What came over
+    /// them out of sight is not known, so that goes, and what they wear now tells since when.
+    pub arrived: Vec<EntityId>,
 }
 
 /// The tick at `now`, and the log as it was before it.
@@ -47,6 +50,7 @@ impl News {
         let Some(before) = before else {
             return news;
         };
+        news.mourn(&tick, before, view);
         for unit in &view.units {
             match before.unit(unit.id) {
                 Some(last) => news.compare(&tick, last, unit),
@@ -57,7 +61,7 @@ impl News {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.acts.is_empty() && self.changes.is_empty()
+        self.acts.is_empty() && self.changes.is_empty() && self.arrived.is_empty()
     }
 
     fn put(&mut self, unit: EntityId, moment: Moment, now: i64) {
@@ -115,6 +119,9 @@ impl News {
             tick.now
                 .saturating_sub(i64::from(gone) * 1_000_000 / second)
         };
+        if last.is_none() && tick.log.changes.iter().any(|told| told.unit == unit.id) {
+            self.arrived.push(unit.id);
+        }
         let had = last.map_or(&[][..], |last| &last.effects);
         for worn in had {
             let still = unit.effects.iter().find(|still| still.key == worn.key);
@@ -134,6 +141,21 @@ impl News {
             };
             if tick.now.saturating_sub(at) <= CHANGE_KEPT_MICROS {
                 self.change(unit.id, EffectChange::between(None, Some(worn)), at);
+            }
+        }
+    }
+
+    /// Who dies is out of the view at once, and all that was on them is gone.
+    fn mourn(&mut self, tick: &Tick<'_>, before: &WorldView, view: &WorldView) {
+        let skipped = view.skipped_ticks.iter().flat_map(|tick| &tick.events);
+        let fallen = skipped.chain(tick.events).filter_map(|event| match event {
+            EventKind::Died { unit, .. } => Some(*unit),
+            _ => None,
+        });
+        let fallen: BTreeSet<_> = fallen.filter(|&unit| view.unit(unit).is_none()).collect();
+        for last in fallen.into_iter().filter_map(|unit| before.unit(unit)) {
+            for worn in &last.effects {
+                self.change(last.id, EffectChange::between(Some(worn), None), tick.now);
             }
         }
     }

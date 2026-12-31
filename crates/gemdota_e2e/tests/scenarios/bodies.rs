@@ -65,6 +65,7 @@ impl Recording {
             tick,
             lead,
             focus: spot,
+            viewer: CapturePerspective::Spectator,
         }
     }
 }
@@ -205,6 +206,7 @@ struct Shot {
     tick: u32,
     lead: Option<u32>,
     focus: [i32; 2],
+    viewer: CapturePerspective,
 }
 
 /// Take pictures of a recording from close by.
@@ -222,7 +224,7 @@ fn shoot(recording: &Recording, shots: &[Shot]) -> BTreeMap<&'static str, FrameC
             tick: shot.tick,
             play_from_tick: shot.lead.map(|lead| shot.tick.saturating_sub(lead)),
             fraction_q16: 0,
-            perspective: CapturePerspective::Spectator,
+            perspective: shot.viewer,
             viewport: VIEWPORT,
             camera: CameraTarget::FocusPoint(shot.focus),
             zoom_steps: 6,

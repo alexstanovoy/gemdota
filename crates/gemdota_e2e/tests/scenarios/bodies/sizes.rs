@@ -5,6 +5,10 @@ use dotaoss_proto::ItemId;
 const AXE: &str = "npc_dota_hero_axe";
 const OGRE: &str = "npc_dota_hero_ogre_magi";
 const CLINKZ: &str = "npc_dota_hero_clinkz";
+const BAR: &str = "item_black_king_bar";
+const BAR_EFFECT: &str = "modifier_black_king_bar_immune";
+/// In the base of Radiant, where nobody of Dire can see.
+const FAR: [i32; 2] = [-6600, -6200];
 
 /// How many times as large a unit is drawn as in the first of these pictures.
 fn grown(frames: &BTreeMap<&str, FrameCapture>, usual: &str, name: &str, template: &str) -> f64 {
@@ -17,20 +21,18 @@ fn black_king_bar() -> &'static Recording {
     static RECORDING: OnceLock<Recording> = OnceLock::new();
     RECORDING.get_or_init(|| {
         Played::record([HeroId::AXE, HeroId::CENTAUR], 300, |played| {
-            const ITEM: &str = "item_black_king_bar";
-            const EFFECT: &str = "modifier_black_king_bar_immune";
-            let item = ItemId::from_key(ITEM).expect("an item");
+            let item = ItemId::from_key(BAR).expect("an item");
             setup(&mut played.first, Cheat::Item { item });
             played.step(10);
             played.mark("usual");
-            let slot = item_slot_of(&played.first_hero(), ITEM);
+            let slot = item_slot_of(&played.first_hero(), BAR);
             order(&mut played.first, Action::Use(slot, Target::None));
-            played.until("a bar in use", |unit| wears(unit, EFFECT));
+            played.until("a bar in use", |unit| wears(unit, BAR_EFFECT));
             played.step(30);
             played.mark("one_second");
             played.step(45);
             played.mark("full");
-            played.until("the end of it", |unit| !wears(unit, EFFECT));
+            played.until("the end of it", |unit| !wears(unit, BAR_EFFECT));
             played.step(80);
             played.mark("over");
             played.step(10);
@@ -85,6 +87,108 @@ fn after_a_jump_a_hero_is_as_large_as_one_who_was_watched_growing() {
         );
         hold("he has grown", jumped > 1.15, jumped);
     }
+}
+
+/// Axe grows with a Black King Bar on, and is in and out of the sight of Dire meanwhile.
+#[test]
+fn a_hero_who_comes_out_of_the_fog_again_and_again_is_as_large_as_he_is() {
+    let recording = Played::record([HeroId::AXE, HeroId::CENTAUR], 300, |played| {
+        setup(&mut played.first, Cheat::AllVision { on: false });
+        let item = ItemId::from_key(BAR).expect("an item");
+        setup(&mut played.first, Cheat::Item { item });
+        played.step(10);
+        played.mark("usual");
+        let slot = item_slot_of(&played.first_hero(), BAR);
+        order(&mut played.first, Action::Use(slot, Target::None));
+        played.until("a bar in use", |unit| wears(unit, BAR_EFFECT));
+        for _ in 0..3 {
+            for spot in [FAR, [STAGE[0] - 300, STAGE[1]]] {
+                setup(&mut played.first, teleport(on_map(spot)));
+                played.step(5);
+            }
+        }
+        played.mark("back");
+        played.step(10);
+    });
+    let seen_by = |name, mark, lead, viewer| Shot {
+        viewer,
+        ..recording.shot(name, mark, lead)
+    };
+    let (all, dire) = (CapturePerspective::Spectator, CapturePerspective::Dire);
+    let shots = [
+        seen_by("axe_in_sight_before", "usual", Some(4), dire),
+        seen_by("axe_always_in_sight", "back", Some(45), all),
+        seen_by("axe_out_of_the_fog", "back", Some(45), dire),
+        seen_by("axe_out_of_the_fog_after_jump", "back", None, dire),
+    ];
+    let frames = shoot(&recording, &shots);
+    let grown = |name| grown(&frames, "axe_in_sight_before", name, AXE);
+    let known = grown("axe_always_in_sight");
+    hold(
+        "he has grown for a second",
+        (1.15..1.28).contains(&known),
+        known,
+    );
+    for name in ["axe_out_of_the_fog", "axe_out_of_the_fog_after_jump"] {
+        let seen = grown(name);
+        let is_same = (seen - known).abs() < 2e-3;
+        hold(
+            "Dire sees him as large as he is",
+            is_same,
+            (name, seen, known),
+        );
+    }
+}
+
+/// With his death all is gone from him, and he goes back to his size as with any other end of it.
+#[test]
+fn a_hero_who_falls_while_he_is_large_shrinks_as_he_lies_there() {
+    let recording = Played::record([HeroId::CENTAUR, HeroId::AXE], 150, |played| {
+        let item = ItemId::from_key(BAR).expect("an item");
+        setup(&mut played.second, Cheat::Item { item });
+        played.step(10);
+        let frame = played.second.frame();
+        let axe = frame.hero(SlotId::of::<1>()).expect("Axe");
+        let axe = axe.observation().clone();
+        let slot = item_slot_of(&axe, BAR);
+        order(&mut played.second, Action::Use(slot, Target::None));
+        played.step(95);
+        played.mark("stands");
+        // Every player knows him by an id of their own.
+        let seen = played.first.frame();
+        let target = seen.hero(SlotId::of::<1>()).expect("Axe").observation();
+        let target = Target::Unit(target.id);
+        setup(&mut played.first, Cheat::Destroy { target });
+        let falls = (0..30).find(|_| {
+            played.step(1);
+            played.first.frame().hero(SlotId::of::<1>()).is_none()
+        });
+        falls.expect("he falls");
+        played.step(4);
+        played.mark("falls");
+        played.step(76);
+        played.mark("lies");
+        played.step(10);
+    });
+    let there = on_map([STAGE[0] + 150, STAGE[1]]);
+    let shot = |name, mark, lead| Shot {
+        focus: there,
+        ..recording.shot(name, mark, lead)
+    };
+    let shots = [
+        shot("axe_stands_large", "stands", Some(4)),
+        shot("axe_falls", "falls", Some(20)),
+        shot("axe_lies", "lies", Some(90)),
+    ];
+    let frames = shoot(&recording, &shots);
+    let stood = f64::from(unit(&frames["axe_stands_large"], AXE).scale_q16) / 1.3;
+    let lies = |name: &str| match frames[name].world.corpse_scale_q16[..] {
+        [scale] => f64::from(scale) / stood,
+        ref corpses => panic!("{name}: {} corpses", corpses.len()),
+    };
+    let [falls, later] = ["axe_falls", "axe_lies"].map(lies);
+    hold("he is still large", (1.2..1.3).contains(&falls), falls);
+    hold("and then as usual", (later - 1.0).abs() < 1e-3, later);
 }
 
 /// Bloodlust makes others larger by a quarter. He grows by 22 hundredths at the most.

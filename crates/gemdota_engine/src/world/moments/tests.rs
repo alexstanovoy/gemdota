@@ -154,6 +154,73 @@ fn what_has_no_clock_is_new_on_a_new_unit_if_it_follows_a_cast() {
     assert!(told(vec![]).is_empty());
 }
 
+/// Between trees one is in and out of sight, and wears the same all the while.
+#[test]
+fn who_comes_back_out_of_the_fog_has_gained_nothing_again() {
+    let seen = |age| Some(vec![effect(1, None, Some([age, 90]))]);
+    let told = changes(vec![
+        Some(vec![]),
+        seen(0),
+        None,
+        seen(2),
+        None,
+        None,
+        seen(5),
+        seen(6),
+    ]);
+    assert_eq!(told, [(None, Some(0), 1)]);
+    // So it is told to who jumps to that tick.
+    assert_eq!(
+        changes(vec![None, None, None, None, None, None, seen(5)]),
+        told
+    );
+}
+
+#[test]
+fn what_was_lost_in_the_fog_is_told_of_no_more() {
+    let wears = Some(vec![effect(1, None, Some([0, 90]))]);
+    assert_eq!(changes(vec![Some(vec![]), wears.clone(), None]).len(), 1);
+    let told = changes(vec![Some(vec![]), wears, None, Some(vec![])]);
+    assert!(told.is_empty(), "{told:?}");
+}
+
+fn death(unit: u32) -> EventKind {
+    EventKind::Died {
+        unit: id(unit),
+        killer: None,
+        denied: false,
+        assists: 0,
+        credited_hero: None,
+        pose: None,
+        audience: None,
+    }
+}
+
+/// Its death takes a unit out of the view at once.
+#[test]
+fn who_dies_loses_all_that_was_on_it_and_who_goes_out_of_sight_does_not() {
+    let gone = |events: Vec<EventKind>| {
+        let effects = vec![effect(1, Some(3), None), effect(2, None, Some([1, 90]))];
+        let worn = UnitView { effects, ..unit(1) };
+        let ticks = vec![(vec![worn], vec![]), (vec![], events)];
+        let told = recorded(ticks);
+        let told = told
+            .changes()
+            .filter(|(_, change, _)| change.after.is_none());
+        let told = told.map(|(unit, change, at)| (unit, change.before, at / TICK_MICROS));
+        told.collect::<Vec<_>>()
+    };
+    assert_eq!(gone(vec![]), []);
+    assert_eq!(gone(vec![death(2)]), []);
+    let all = [(id(1), Some(3), 1), (id(1), Some(0), 1)];
+    assert_eq!(gone(vec![death(1)]), all);
+    assert_eq!(
+        gone(vec![death(1), death(1)]),
+        all,
+        "one death is told twice"
+    );
+}
+
 /// Unit 1 on ticks on which it is up or not, by its place along an axis.
 fn way(ticks: &[(i32, bool)]) -> Vec<(i32, u16)> {
     let mut moments = Moments::default();

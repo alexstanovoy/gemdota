@@ -1,7 +1,8 @@
 //! How large a body is drawn while modifiers make it larger or smaller, and the words by which they
 //! have it move.
 use dotaoss_proto::{
-    AbilityId, EffectId, EffectView, EntityId, Inflictor, ItemId, UnitTemplateId, UnitView,
+    AbilityId, CooldownView, EffectId, EffectView, EntityId, Inflictor, ItemId, UnitTemplateId,
+    UnitView,
 };
 use gemdota_assets::{BodyChange, MatchDescriptor};
 use gemdota_engine::api::{EffectChange, WorldFrame};
@@ -145,7 +146,7 @@ impl BodyChanges {
             let change = self.of(worn.id, worn.inflictor);
             let change = change.filter(|change| is_so(change, worn.caster))?;
             let share = change.share(Some(worn.stacks.unwrap_or(0)));
-            Some((share as f32 * body.left_of(change, worn)) as i64)
+            Some(body.left_of(share, change, (worn.time, body.since_told)))
         });
         let now: i64 = worn.sum();
         let mut steps: Vec<_> = body
@@ -154,10 +155,11 @@ impl BodyChanges {
             .filter_map(|&(told, at)| {
                 let change = self.of(told.effect, told.inflictor);
                 let change = change.filter(|change| is_so(change, told.caster))?;
-                // One that fades is as good as gone when it goes.
-                let is_faded = change.full.is_some() && told.after.is_none();
-                let by = change.share(told.after) - change.share(told.before);
-                Some((at, if is_faded { 0 } else { by }, change.micros))
+                let mut had = change.share(told.before);
+                if told.after.is_none() {
+                    had = body.left_of(had, change, (told.time, 0.0));
+                }
+                Some((at, change.share(told.after) - had, change.micros))
             })
             .collect();
         steps.sort_by_key(|&(at, ..)| at);
@@ -174,15 +176,21 @@ impl BodyChanges {
 }
 
 impl Body<'_> {
-    /// How much is left of a change that fades: all of it at first, and nothing at its end.
-    fn left_of(&self, change: &Change, worn: &EffectView) -> f32 {
-        let (Some(full), Some(time)) = (change.full, worn.time) else {
-            return 1.0;
+    /// How much is left of its `share` if a change fades: all of it at first, and nothing at its end.
+    /// So it is by its clock and by how many seconds have gone since that was told.
+    fn left_of(
+        &self,
+        share: i64,
+        change: &Change,
+        (time, since_told): (Option<CooldownView>, f32),
+    ) -> i64 {
+        let (Some(full), Some(time)) = (change.full, time) else {
+            return share;
         };
         let [left, total] = [time.left, time.total]
             .map(|ticks| ticks.count() as f32 / self.ticks_per_second.max(1.0));
         let fades_for = (total - full).max(f32::EPSILON);
-        ((left - self.since_told) / fades_for).clamp(0.0, 1.0)
+        (share as f32 * ((left - since_told) / fades_for).clamp(0.0, 1.0)) as i64
     }
 }
 
