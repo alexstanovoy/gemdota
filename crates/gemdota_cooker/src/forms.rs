@@ -98,28 +98,48 @@ fn row(cells: &[&'static str]) -> Option<Row> {
         portrait_pose: None,
         portrait_effect: None,
     };
-    for cell in more {
-        match cell.split_once('=').unwrap_or((cell, "")) {
-            ("outlasts_death", "") => row.outlasts_death = true,
-            ("side", "radiant") => row.side = Some(FormSide::Radiant),
-            ("side", "dire") => row.side = Some(FormSide::Dire),
-            ("roll", radius) => {
+    for cell in told_once(more, Some("pose"))? {
+        match cell {
+            ("outlasts_death", None) => row.outlasts_death = true,
+            ("side", Some("radiant")) => row.side = Some(FormSide::Radiant),
+            ("side", Some("dire")) => row.side = Some(FormSide::Dire),
+            ("roll", Some(radius)) => {
                 row.roll = Some(radius.parse().ok().filter(|&radius| radius > 0)?);
             }
-            ("pose", cue) => row.poses.push(pose(cue)?),
-            ("items", variant) => {
+            ("pose", Some(cue)) => row.poses.push(pose(cue)?),
+            ("items", Some(variant)) => {
                 row.items = Some(variant.parse().ok().filter(|&variant| variant > 0)?);
             }
-            ("hero", folder) if !folder.is_empty() => row.hero = Some(folder),
-            ("portrait", entry) if !entry.is_empty() => row.portrait = Some(entry),
-            ("portrait_pose", pose) if !pose.is_empty() => row.portrait_pose = Some(pose),
-            ("portrait_effect", path) if path.ends_with(".vpcf") => {
+            ("hero", Some(folder)) if !folder.is_empty() => row.hero = Some(folder),
+            ("portrait", Some(entry)) if !entry.is_empty() => row.portrait = Some(entry),
+            ("portrait_pose", Some(pose)) if !pose.is_empty() => row.portrait_pose = Some(pose),
+            ("portrait_effect", Some(path)) if path.ends_with(".vpcf") => {
                 row.portrait_effect = Some(path);
             }
             _ => return None,
         }
     }
     Some(row)
+}
+
+/// What the cells of a row past the first ones tell: each its name, and what is after a `=` if it has
+/// one. None if one name is told twice that is not that of which there may be `many`.
+pub(crate) fn told_once<'a>(
+    cells: &[&'a str],
+    many: Option<&str>,
+) -> Option<Vec<(&'a str, Option<&'a str>)>> {
+    let mut told: Vec<(&str, Option<&str>)> = Vec::new();
+    for cell in cells {
+        let (name, value) = match cell.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (*cell, None),
+        };
+        if Some(name) != many && told.iter().any(|&(known, _)| known == name) {
+            return None;
+        }
+        told.push((name, value));
+    }
+    Some(told)
 }
 
 /// A pose parameter, after a colon the modifier that moves it, and after another where to.
@@ -184,6 +204,10 @@ mod tests {
             (5, "1\tside=left"),
             (5, "1\troll=wide"),
             (5, "1\troll=0"),
+            (5, "1\troll"),
+            (5, "1\troll=1\troll=2"),
+            (5, "1\toutlasts_death="),
+            (5, "1\toutlasts_death\toutlasts_death"),
             (5, "1\tpose=biting:of_nobody:1"),
             (5, "1\tpose=biting:modifier_hexxed"),
             (5, "1\tpose=biting:modifier_hexxed:wide"),

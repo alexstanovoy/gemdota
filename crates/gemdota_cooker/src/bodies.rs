@@ -1,6 +1,6 @@
 //! What modifiers do to bodies. `data/bodies.tsv` holds what Dota does in its code, and the scripts of
 //! units say how large they get.
-use crate::{Catalog, Error, Result, forms::decimal, forms::is_modifier};
+use crate::{Catalog, Error, Result, forms::decimal, forms::is_modifier, forms::told_once};
 use gemdota_assets::{BodyChange, BodyLimit};
 
 const TABLE: &str = include_str!("../data/bodies.tsv");
@@ -10,7 +10,7 @@ pub fn changes() -> Result<Vec<BodyChange>> {
     read(TABLE)
 }
 
-/// The units that only get so large.
+/// The units that only get so large, by their names.
 pub fn limits(catalog: &Catalog) -> Vec<BodyLimit> {
     let limited = catalog.iter().filter_map(|unit| {
         Some(BodyLimit {
@@ -18,7 +18,9 @@ pub fn limits(catalog: &Catalog) -> Vec<BodyLimit> {
             most: unit.most_scale?,
         })
     });
-    limited.collect()
+    let mut limited: Vec<_> = limited.collect();
+    limited.sort_unstable_by(|one, other| one.unit.cmp(&other.unit));
+    limited
 }
 
 fn read(table: &str) -> Result<Vec<BodyChange>> {
@@ -29,8 +31,7 @@ fn read(table: &str) -> Result<Vec<BodyChange>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let order = |row: &BodyChange| (row.modifier.clone(), row.source.clone());
-    if !rows.is_sorted_by(|one, other| order(one) < order(other)) {
+    if !rows.is_sorted_by(|one, other| one.order() < other.order()) {
         return Err(Error::Invalid("order of bodies"));
     }
     Ok(rows)
@@ -50,24 +51,24 @@ fn change(cells: &[&str]) -> Option<BodyChange> {
         },
         ..BodyChange::default()
     };
-    if size == "-" && row.word.is_none() {
-        return None;
-    }
-    for cell in more {
-        match cell.split_once('=').unwrap_or((cell, "")) {
-            ("source", name) if is_source(name) => row.source = Some(name.to_owned()),
-            ("per_stack", percent) => row.size_bp_per_stack = decimal(percent, 2)?,
-            ("seconds", seconds) => row.millis = Some(millis(seconds)?),
-            ("full", seconds) => row.full_millis = Some(millis(seconds)?),
-            ("scepter", "") => row.takes_scepter = true,
+    for cell in told_once(more, None)? {
+        match cell {
+            ("source", Some(name)) if is_source(name) => row.source = Some(name.to_owned()),
+            ("per_stack", Some(percent)) => row.size_bp_per_stack = decimal(percent, 2)?,
+            ("seconds", Some(seconds)) => row.millis = Some(millis(seconds)?),
+            ("full", Some(seconds)) => row.full_millis = Some(millis(seconds)?),
+            ("scepter", None) => row.takes_scepter = true,
             _ => return None,
         }
     }
-    Some(row)
+    let is_sized = (row.size_bp, row.size_bp_per_stack) != (0, 0);
+    let does_something = is_sized || row.word.is_some();
+    (does_something && is_sized == (size != "-")).then_some(row)
 }
 
 fn millis(seconds: &str) -> Option<u32> {
-    decimal(seconds, 3)?.try_into().ok()
+    let millis = decimal(seconds, 3)?.try_into().ok();
+    millis.filter(|&millis| millis > 0)
 }
 
 fn is_source(name: &str) -> bool {
@@ -127,7 +128,16 @@ mod tests {
             "1.234\t-",
             "-\t-",
             "30\t-\tsource=item_of_nobody",
+            "0\t-",
+            "0\tbright",
+            "-\tbright\tper_stack=5",
             "30\t-\tseconds=-1",
+            "30\t-\tseconds=0",
+            "30\t-\tfull=0",
+            "30\t-\tseconds=1\tseconds=2",
+            "30\t-\tscepter=",
+            "30\t-\tscepter\tscepter",
+            "30\t-\tseconds",
             "30\t-\tsomehow",
         ];
         let rows = cells.map(|cells| format!("{modifier}\t{cells}"));

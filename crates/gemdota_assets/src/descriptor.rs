@@ -347,6 +347,13 @@ wire!(FormBinding {
     appearance
 });
 
+impl FormBinding {
+    /// By what the table of forms is in order.
+    fn order(&self) -> (FormCause, &str, u8, Option<FormSide>) {
+        (self.cause, &self.name, self.level, self.side)
+    }
+}
+
 /// A mark that players set on the ground for each other, as the ping wheel of the game has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PingLook {
@@ -1099,13 +1106,7 @@ impl MatchDescriptor {
         for sel in &self.selection_particles {
             validate_path(&sel.path)?;
         }
-        let order = |form: &FormBinding| (form.cause, form.name.clone(), form.level, form.side);
-        if !self
-            .forms
-            .is_sorted_by(|one, other| order(one) < order(other))
-        {
-            return Err(Error::Invalid("form order"));
-        }
+        self.validate_bodies()?;
         for ping in &self.pings {
             validate_path(&ping.system)?;
             let sizes = [ping.radius, ping.seconds, ping.lift, ping.lift_over_unit];
@@ -1123,4 +1124,41 @@ impl MatchDescriptor {
         }
         Ok(Vec::new())
     }
+
+    /// What bodies look like and do. Sizes are divided by, and all of it is told once and in order.
+    fn validate_bodies(&self) -> Result<()> {
+        let is_sized = |form: &FormBinding| form.scale.q16() > 0 && form.roll != Some(0);
+        if !self.forms.iter().all(is_sized) {
+            return Err(Error::Invalid("size of a form"));
+        }
+        if self.forms.iter().any(|form| form.poses.len() > MAX_TABLE) {
+            return Err(Error::Limit("poses of a form"));
+        }
+        let takes_time = |change: &BodyChange| change.millis != Some(0);
+        if !self.body_limits.iter().all(|limit| limit.most.q16() > 0)
+            || !self.body_changes.iter().all(takes_time)
+        {
+            return Err(Error::Invalid("size of a body"));
+        }
+        let forms = &self.forms;
+        if !forms.is_sorted_by(|one, other| one.order() < other.order()) {
+            return Err(Error::Invalid("form order"));
+        }
+        let gestures = &self.gestures;
+        if !gestures.is_sorted_by(|one, other| one.order() < other.order()) {
+            return Err(Error::Invalid("gesture order"));
+        }
+        let changes = &self.body_changes;
+        if !changes.is_sorted_by(|one, other| one.order() < other.order()) {
+            return Err(Error::Invalid("body change order"));
+        }
+        let limits = &self.body_limits;
+        if !limits.is_sorted_by(|one, other| one.unit < other.unit) {
+            return Err(Error::Invalid("body limit order"));
+        }
+        Ok(())
+    }
 }
+
+#[cfg(test)]
+mod tests;

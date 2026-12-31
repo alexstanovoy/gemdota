@@ -50,6 +50,14 @@ wire!(BodyChange {
     word
 });
 
+impl BodyChange {
+    /// By what the table of them is in order.
+    #[must_use]
+    pub fn order(&self) -> (&str, Option<&str>) {
+        (&self.modifier, self.source.as_deref())
+    }
+}
+
 /// How many times as large as usual the body of a unit gets at the most.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BodyLimit {
@@ -125,3 +133,11 @@ wire!(GestureBinding {
     is_of_caster,
     activity
 });
+
+impl GestureBinding {
+    /// By what the table of them is in order.
+    #[must_use]
+    pub fn order(&self) -> (GestureCause, &str, GestureMoment, &str) {
+        (self.cause, &self.name, self.moment, &self.activity)
+    }
+}

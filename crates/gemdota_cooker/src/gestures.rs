@@ -18,15 +18,10 @@ fn read(table: &str) -> Result<Vec<GestureBinding>> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let is_sorted = rows.is_sorted_by(|one, other| order(one) < order(other));
-    if !is_sorted {
+    if !rows.is_sorted_by(|one, other| one.order() < other.order()) {
         return Err(Error::Invalid("order of gestures"));
     }
     Ok(rows)
-}
-
-fn order(row: &GestureBinding) -> (GestureCause, &str, GestureMoment, &str) {
-    (row.cause, &row.name, row.moment, &row.activity)
 }
 
 fn binding(cells: &[&str]) -> Option<GestureBinding> {

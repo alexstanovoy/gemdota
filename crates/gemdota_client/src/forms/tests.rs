@@ -109,7 +109,7 @@ fn looks(digest: u8) -> Link<Appearance> {
 }
 
 /// A row of the table of forms, with an appearance of this number.
-fn row(cause: FormCause, name: &str, level: u8, appearance: u8) -> FormBinding {
+pub(crate) fn row(cause: FormCause, name: &str, level: u8, appearance: u8) -> FormBinding {
     FormBinding {
         cause,
         name: name.to_owned(),

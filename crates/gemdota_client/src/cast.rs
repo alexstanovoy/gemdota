@@ -2260,6 +2260,9 @@ impl Cast {
     pub fn reset(&mut self) {
         self.rigs.clear();
         self.prop_rigs.clear();
+        self.forms = Forms::default();
+        self.gestures = Gestures::default();
+        self.changes = BodyChanges::default();
         self.anims.clear();
         self.prop_anims.clear();
         self.unit_meta.clear();

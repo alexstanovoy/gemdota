@@ -1,6 +1,7 @@
 //! What the spells of a unit do to the way it stands and to what it holds.
 use super::*;
 use dotaoss_proto::TetherHead;
+use gemdota_assets::{BodyChange, FormCause, GestureBinding, GestureCause, GestureMoment};
 
 const HERO: u32 = 7;
 
@@ -191,4 +192,47 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         .current(active.handle.slot())
         .expect("active layer");
     assert_eq!(current.timing.age, Age::from_micros(300_000).unwrap());
+}
+
+/// Another pack may tell something else.
+#[test]
+fn what_bodies_do_is_forgotten_with_the_pack_that_told_of_it() {
+    let modifier = crate::forms::tests::effect(0).key;
+    let desc = |activity: &str| MatchDescriptor {
+        forms: vec![crate::forms::tests::row(
+            FormCause::Modifier,
+            modifier,
+            1,
+            1,
+        )],
+        gestures: vec![GestureBinding {
+            cause: GestureCause::Modifier,
+            name: modifier.into(),
+            moment: GestureMoment::Gained,
+            is_of_caster: false,
+            activity: activity.into(),
+        }],
+        body_changes: vec![BodyChange {
+            modifier: modifier.into(),
+            size_bp: 3_000,
+            ..BodyChange::default()
+        }],
+        ..MatchDescriptor::default()
+    };
+    let mut cast = Cast::default();
+    let knows = |cast: &Cast| {
+        let is_empty = [
+            cast.forms.is_empty(),
+            cast.gestures.is_empty(),
+            cast.changes.is_empty(),
+        ];
+        is_empty.map(|is_empty| !is_empty)
+    };
+    cast.learn_bodies(&desc("ACT_DOTA_RUN"));
+    assert_eq!(knows(&cast), [true; 3]);
+    cast.reset();
+    assert_eq!(knows(&cast), [false; 3]);
+    cast.learn_bodies(&desc("ACT_DOTA_IDLE"));
+    let told = format!("{:?}", cast.gestures);
+    assert!(told.contains("ACT_DOTA_IDLE"), "{told}");
 }
