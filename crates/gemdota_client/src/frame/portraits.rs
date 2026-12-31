@@ -12,13 +12,24 @@ use gemdota_assets::{Link, Model};
 use gemdota_draw::{
     ActorDraw, OverlayPageId, ParticleFrame, ParticleScenePass, ResidencyKey, ScenePanelPass,
 };
-use gemdota_engine::api::{Instant, Phase, Soundtrack};
+use gemdota_engine::api::{Instant, MatchSnapshot, Phase, Soundtrack};
 use gemdota_gpu_types::{GameTime, InstanceKey};
 use glam::Mat4;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+/// Where time is as portraits see it: once it is cut to amid a match, they have long been playing.
+fn moment_of(snap: &MatchSnapshot<'_>, micros: i64) -> portrait_effects::Moment {
+    let began_at = snap.authority.seek.map(|(first, _)| first.index());
+    let shown = snap.frame.as_ref().map(|frame| frame.header());
+    portrait_effects::Moment {
+        micros,
+        timeline: shown.map(|shown| shown.epoch),
+        is_amid: shown.is_some_and(|shown| began_at.is_some_and(|tick| shown.tick > tick)),
+    }
+}
 
 impl Client {
     pub(super) fn stage_frame_portraits(
@@ -87,6 +98,8 @@ impl Client {
             } else {
                 (at.nanos() / 1_000).min(i64::MAX as u64) as i64
             };
+            self.portrait_effects
+                .turn_to(moment_of(&snap, ui_fx_micros));
             overlay.offscreen.blur = detected_offscreen.blur;
             overlay.offscreen.scene_atlas_size = detected_offscreen.scene_atlas_size;
             self.films
@@ -101,7 +114,7 @@ impl Client {
                 desc_opt,
                 pack_opt.zip(assets_opt),
             );
-            for panel in detected_offscreen.scene_panels {
+            for (place_in_line, panel) in detected_offscreen.scene_panels.into_iter().enumerate() {
                 let scene_key = scene_panel_residency_key(
                     b"offscreen.scene_panel.",
                     panel.doc_id,
@@ -331,6 +344,8 @@ impl Client {
                     {
                         let body = portrait_effects::Body {
                             panel: panel.panel_id,
+                            place_in_line,
+                            of: target_name,
                             anim,
                             place: Mat4::from_scale_rotation_translation(
                                 glam::Vec3::splat(hero_scale),

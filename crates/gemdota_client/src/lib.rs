@@ -6020,7 +6020,7 @@ impl Client {
         self.fog.invalidate();
         self.reset_ui_surfaces()?;
         self.ui_particle_sims.clear();
-        self.portrait_effects.keep(|_| false);
+        self.portrait_effects.work_out_anew();
         Ok(())
     }
 

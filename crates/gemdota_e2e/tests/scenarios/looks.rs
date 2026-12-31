@@ -445,15 +445,48 @@ fn nothing_shines_on_the_portrait_of_who_rolls_away() {
     hold("no light falls on her", cyan <= 4, cyan);
 }
 
+/// No two appearances of a portrait play alike, and one glows more than another.
 #[test]
 fn the_eyes_and_the_mouth_of_a_demon_glow_on_its_portrait() {
     const MOUTH: Area = [585, 1000, 33, 40];
-    let frame = portrait_of("terrorblade_metamorphosis");
+    const APPEARANCES: usize = 8;
+    let native = native_harness();
+    let mut stages = FORM_STAGES.iter();
+    let stage = stages.find(|stage| stage.spell.id == "terrorblade_metamorphosis");
+    let spec = stage
+        .expect("a stage")
+        .spec(LookMoment::During, looks_pack_dir(native));
+    let specs = (0..APPEARANCES).map(|appearance| FrameSpec {
+        id: format!("{}_{appearance}", spec.id),
+        play_from_tick: spec.play_from_tick.map(|tick| tick - appearance as u32),
+        ..spec.clone()
+    });
+    let specs: Vec<_> = specs.collect();
+    let _gpu = super::gpu_permit();
+    let frames = native
+        .capture_batch(&specs)
+        .expect("capture the appearances");
+    save(
+        &specs
+            .into_iter()
+            .map(|spec| spec.id)
+            .zip(frames.clone())
+            .collect(),
+    );
     let cyan = |[r, g, b]: [i32; 3]| b > 170 && g > 150 && b - r > 40;
-    let [all, mouth] = [PORTRAIT, MOUTH].map(|area| count(frame, area, cyan));
+    let [all, mouth] = [PORTRAIT, MOUTH].map(|area| {
+        let mut glow: Vec<_> = frames
+            .iter()
+            .map(|frame| count(frame, area, cyan))
+            .collect();
+        glow.sort_unstable();
+        glow
+    });
     // 407 on film of build 7029, and 37 without the glow.
-    hold("the glow", (250..1300).contains(&all), all);
-    hold("of the mouth", mouth > 100, mouth);
+    let brightest = all[APPEARANCES - 1];
+    hold("the glow", (250..1300).contains(&brightest), &all);
+    hold("each time", all[0] > 111, &all);
+    hold("of the mouth", mouth[APPEARANCES / 2] > 100, &mouth);
 }
 
 /// Petals lie strewn over the edge of a path. The dirt over most of them has a later place in the

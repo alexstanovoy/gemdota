@@ -1,6 +1,7 @@
 //! Somebody who watches a recorded match on a screen, from one tick to another and back.
 use super::effects::device::read;
-use dotaoss_proto::Vec2;
+use dotaoss_proto::{SlotId, Vec2};
+use gemdota_draw::ParticleFrame;
 use gemdota_engine::api::{Clock, Control, Input, Instant, Perspective, Tick, WorldFrame};
 use gemdota_feed::Match;
 use gemdota_present::{HostEvent, Modifiers, Presenter};
@@ -153,6 +154,22 @@ impl Viewer {
         let [x, y] = on_map(place);
         self.presenter
             .focus_point(at(self.nanos), Vec2::from_ints(x, y));
+    }
+
+    /// Watches the hero of a seat, whose portrait the HUD shows from then on.
+    pub fn watch(&mut self, seat: u8) {
+        let seat = SlotId::new(seat);
+        let watched = self.presenter.input(at(self.nanos), Input::Focus(seat));
+        watched.expect("watch a player");
+    }
+
+    /// What plays on the portrait that the HUD shows.
+    pub fn portrait(&mut self) -> ParticleFrame {
+        let client = self.presenter.client_mut();
+        let frame = client.prepare_frame(at(self.nanos)).expect("prepare");
+        let panels = frame.expect("a match").draw.overlay.offscreen.scene_panels;
+        let own = panels.into_iter().find(|panel| panel.actor_key.is_some());
+        own.expect("the portrait of the HUD").effect
     }
 
     /// Plays on up to `tick`. The match goes on with nothing drawn while its window is `covered`.
