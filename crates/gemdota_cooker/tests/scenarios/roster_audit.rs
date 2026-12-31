@@ -497,7 +497,7 @@ fn cook_pack_all_128_heroes_covers_icons_particles_and_sound_bank() {
     }
     assert_eq!(
         borrowed,
-        ["miniboss_alleviation"],
+        ["miniboss_alleviation", "twin_gate_portal_warp"],
         "abilities of no hero with a system of one"
     );
     assert_eq!(

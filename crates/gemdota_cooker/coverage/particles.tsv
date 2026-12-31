@@ -3,8 +3,8 @@
 #   status:  bound | unbound_needed | unbound_open | deprecated | seasonal
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
 # tracked_systems: 2622
-# max_unbound_needed: 492
-# max_unbound_open: 184
+# max_unbound_needed: 469
+# max_unbound_open: 183
 # max_deprecated: 128
 # max_seasonal: 26
 # max_missing_ops: 235
@@ -15,8 +15,8 @@ particles/base_attacks/ranged_tower_good_linear.vpcf	seasonal	playable	event_mod
 particles/base_static/base_gate_ambient_dire.vpcf	unbound_open	missing_ops:Ropes	modifier_base_blocker_thinker beat
 particles/base_static/base_gate_ambient_radiant.vpcf	unbound_open	missing_ops:Ropes	modifier_base_blocker_thinker beat
 particles/base_static/experience_shrine_active.vpcf	unbound_needed	missing_ops:C_OP_CylindricalDistanceToTransform,Trails	modifier_xp_fountain_aura cell 71
-particles/base_static/experience_shrine_ambient.vpcf	unbound_needed	missing_ops:C_OP_CylindricalDistanceToTransform,Trails	ability_xp_fountain ?
-particles/base_static/experience_shrine_ambient_endcap.vpcf	unbound_needed	playable	modifier_xp_fountain_aura beat
+particles/base_static/experience_shrine_ambient.vpcf	bound	missing_ops:C_OP_CylindricalDistanceToTransform,Trails	effects: modifier_xp_fountain_aura effect
+particles/base_static/experience_shrine_ambient_endcap.vpcf	bound	playable	effects: npc_dota_xp_fountain proc
 particles/base_static/stone_of_recall_active.vpcf	unbound_open	playable	modifier_passive_stone_of_recall beat
 particles/base_static/team_portal_active.vpcf	bound	playable	effects: twin_gate_portal_warp channel
 particles/base_static/team_portal_ambient.vpcf	bound	missing_ops:C_OP_RenderCables,Ropes	effects: modifier_twin_gate_fx effect
@@ -44,9 +44,9 @@ particles/generic_gameplay/generic_bashed.vpcf	bound	playable	effects: modifier_
 particles/generic_gameplay/generic_break.vpcf	bound	playable	effects: modifier_nyx_assassin_vendetta_break effect; modifier_viper_viper_strike_slow effect
 particles/generic_gameplay/generic_disarm.vpcf	bound	playable	effects: modifier_roshan_revengeroar_disarm effect
 particles/generic_gameplay/generic_has_quest.vpcf	seasonal	playable	event_mode
-particles/generic_gameplay/generic_lifesteal.vpcf	unbound_open	playable	lifesteal heal flash (libclient.so)
-particles/generic_gameplay/generic_lifesteal_lanecreeps.vpcf	unbound_needed	playable	berserker_troll_break cast; crystal_maiden_brilliance_aura_dc cast; lone_druid_spirit_link cast; modifier_lich_chain_frost_thinker beat
-particles/generic_gameplay/generic_manaburn.vpcf	unbound_needed	playable	modifier_invoker_emp effect_end; modifier_item_monkey_king_bar effect; necronomicon_archer_mana_burn cast; satyr_soulstealer_mana_burn cast
+particles/generic_gameplay/generic_lifesteal.vpcf	bound	playable	effects: item_lifesteal blow
+particles/generic_gameplay/generic_lifesteal_lanecreeps.vpcf	bound	playable	effects: item_lifesteal blow
+particles/generic_gameplay/generic_manaburn.vpcf	bound	playable	effects: antimage_mana_break proc
 particles/generic_gameplay/generic_minibash.vpcf	bound	playable	effects: modifier_bashed effect
 particles/generic_gameplay/generic_muted.vpcf	bound	playable	effects: modifier_doom_bringer_doom effect
 particles/generic_gameplay/generic_purge.vpcf	bound	playable	effects: item_nullifier cast; satyr_trickster_purge cast
@@ -134,7 +134,7 @@ particles/items2_fx/phase_boots.vpcf	bound	playable	effects: modifier_item_phase
 particles/items2_fx/pipe_of_insight_launch.vpcf	bound	playable	effects: item_pipe cast
 particles/items2_fx/pipe_of_insight_v2.vpcf	bound	playable	effects: modifier_item_pipe_barrier effect
 particles/items2_fx/radiance.vpcf	bound	playable	effects: modifier_item_radiance_debuff effect
-particles/items2_fx/radiance_owner.vpcf	unbound_needed	playable	modifier_item_radiance beat
+particles/items2_fx/radiance_owner.vpcf	bound	playable	effects: item_radiance carried
 particles/items2_fx/rattlecage_projectile.vpcf	bound	playable	effects: item_rattlecage homing
 particles/items2_fx/refresher.vpcf	bound	playable	effects: item_refresher cast
 particles/items2_fx/rod_of_atos.vpcf	bound	playable	effects: modifier_rod_of_atos_debuff effect
@@ -157,14 +157,14 @@ particles/items2_fx/urn_of_shadows.vpcf	bound	playable	effects: item_urn_of_shad
 particles/items2_fx/urn_of_shadows_damage.vpcf	bound	playable	effects: modifier_item_urn_damage effect
 particles/items2_fx/urn_of_shadows_heal.vpcf	bound	playable	effects: modifier_item_spirit_vessel_heal effect; modifier_item_urn_heal effect
 particles/items2_fx/vanguard_active.vpcf	bound	playable	effects: modifier_item_crimson_guard_extra effect
-particles/items2_fx/vanguard_active_impact.vpcf	unbound_needed	playable	modifier_item_crimson_guard_extra cell 128
+particles/items2_fx/vanguard_active_impact.vpcf	bound	playable	effects: modifier_item_crimson_guard_extra struck
 particles/items2_fx/vanguard_active_launch.vpcf	bound	playable	effects: item_crimson_guard cast
 particles/items2_fx/veil_of_discord.vpcf	bound	playable	effects: item_veil_of_discord cast
 particles/items2_fx/veil_of_discord_debuff.vpcf	bound	playable	effects: modifier_item_veil_of_discord_debuff effect; modifier_techies_land_mine_burn effect
 particles/items2_fx/vindicators_axe_armor.vpcf	unbound_needed	playable	modifier_item_vindicators_axe beat; modifier_rattletrap_hookshot_barrier effect
 particles/items2_fx/vindicators_axe_damage.vpcf	deprecated	playable	modifier_item_vindicators_axe beat
-particles/items2_fx/ward_die_generic.vpcf	unbound_needed	playable	npc_dota_ward_base cell 473
-particles/items2_fx/ward_die_generic_sentry.vpcf	unbound_needed	playable	npc_dota_ward_base cell 473; npc_dota_ward_base_truesight cell 473
+particles/items2_fx/ward_die_generic.vpcf	bound	playable	effects: npc_dota_observer_wards death
+particles/items2_fx/ward_die_generic_sentry.vpcf	bound	playable	effects: npc_dota_sentry_wards death
 particles/items2_fx/ward_spawn_generic.vpcf	bound	playable	effects: item_ward_dispenser cast
 particles/items3_fx/black_powder_bag.vpcf	deprecated	playable	item_elven_tunic cell 51
 particles/items3_fx/black_powder_blind_debuff.vpcf	unbound_needed	playable	modifier_clinkz_strafe_debuff effect; modifier_item_black_powder_bag_blind effect; modifier_naga_siren_slithereen_cutlass_miss_chance effect
@@ -183,7 +183,7 @@ particles/items3_fx/gleipnir_root.vpcf	bound	playable	effects: modifier_gungnir_
 particles/items3_fx/glimmer_cape_initial.vpcf	bound	playable	effects: modifier_item_glimmer_cape_fade effect
 particles/items3_fx/glimmer_cape_initial_flash.vpcf	bound	playable	effects: item_glimmer_cape cast
 particles/items3_fx/iron_talon_active.vpcf	deprecated	playable	item_iron_talon cast
-particles/items3_fx/lotus_orb_reflect.vpcf	unbound_needed	playable	item_minotaur_horn cast; modifier_lotus_orb_delay beat
+particles/items3_fx/lotus_orb_reflect.vpcf	bound	playable	effects: item_lotus_orb proc
 particles/items3_fx/lotus_orb_shield.vpcf	bound	playable	effects: modifier_item_lotus_orb_active effect
 particles/items3_fx/mage_slayer_debuff.vpcf	bound	playable	effects: modifier_item_mage_slayer_debuff effect
 particles/items3_fx/mango_active.vpcf	bound	playable	effects: item_enchanted_mango cast; item_famango cast
@@ -215,7 +215,7 @@ particles/items4_fx/hydras_breath_volley.vpcf	unbound_needed	missing_ops:Instant
 particles/items4_fx/item_polliwog_charmlvl3.vpcf	unbound_needed	missing_ops:Continuous	modifier_item_polliwog_charm_buff effect
 particles/items4_fx/meteor_hammer_aoe.vpcf	bound	playable	effects: item_meteor_hammer cast
 particles/items4_fx/meteor_hammer_cast.vpcf	bound	playable	effects: item_meteor_hammer cast
-particles/items4_fx/meteor_hammer_spell.vpcf	unbound_needed	playable	modifier_ascension_meteoric_land effect; modifier_item_bot_challenge_meteor_staff_land effect; modifier_item_meteor_hammer_land effect
+particles/items4_fx/meteor_hammer_spell.vpcf	bound	playable	effects: item_meteor_hammer channel_end
 particles/items4_fx/meteor_hammer_spell_debuff.vpcf	unbound_needed	playable	modifier_item_fallen_sky_burn effect; modifier_item_meteor_hammer_burn effect
 particles/items4_fx/nullifier_mute.vpcf	bound	playable	effects: modifier_item_nullifier_mute effect
 particles/items4_fx/nullifier_mute_debuff.vpcf	bound	playable	effects: modifier_item_nullifier_mute effect
@@ -226,7 +226,7 @@ particles/items4_fx/retributor_cloak_reflect.vpcf	unbound_needed	missing_ops:Set
 particles/items4_fx/scepter_aura.vpcf	bound	playable	effects: item_ultimate_scepter bought; item_ultimate_scepter_2 bought
 particles/items4_fx/searing_signet_fire_debuff.vpcf	deprecated	playable	modifier_searing_signet_burn effect
 particles/items4_fx/seer_stone.vpcf	bound	playable	effects: item_gem cast
-particles/items4_fx/serrated_shiv_hit.vpcf	unbound_needed	playable	modifier_roshans_banner_aura effect
+particles/items4_fx/serrated_shiv_hit.vpcf	bound	playable	effects: item_serrated_shiv proc
 particles/items4_fx/serrated_shiv_numbers.vpcf	unbound_needed	playable	modifier_roshans_banner_aura effect
 particles/items4_fx/spirit_vessel_cast.vpcf	bound	playable	effects: item_spirit_vessel cast
 particles/items4_fx/spirit_vessel_damage.vpcf	bound	playable	effects: modifier_item_spirit_vessel_damage effect
@@ -247,14 +247,14 @@ particles/items5_fx/jidi_pollen_bag_debuff.vpcf	bound	playable	effects: modifier
 particles/items5_fx/kobold_cup.vpcf	bound	playable	effects: modifier_item_kobold_cup effect
 particles/items5_fx/kobold_cup_caster_aoe.vpcf	bound	playable	effects: item_kobold_cup cast
 particles/items5_fx/magic_lamp.vpcf	unbound_open	playable	modifier_item_orb_of_pestilence effect
-particles/items5_fx/monkey_king_bar_tgt.vpcf	unbound_needed	playable	modifier_item_ultimate_scepter cell 129; modifier_orchid_malevolence_debuff effect_end
+particles/items5_fx/monkey_king_bar_tgt.vpcf	bound	playable	effects: item_monkey_king_bar proc
 particles/items5_fx/neutral_treasurebox.vpcf	unbound_open	playable	dota_item_tombstone_drop cell 231
 particles/items5_fx/neutral_treasurebox_lvl0.vpcf	unbound_open	missing_ops:C_OP_RemapNamedModelSequenceOnceTimed	dota_item_tombstone_drop cell 231
 particles/items5_fx/neutral_treasurebox_lvl1.vpcf	unbound_open	missing_ops:C_OP_RemapNamedModelSequenceOnceTimed	dota_item_tombstone_drop cell 231
 particles/items5_fx/neutral_treasurebox_lvl2.vpcf	unbound_open	missing_ops:C_OP_RemapNamedModelSequenceOnceTimed	dota_item_tombstone_drop cell 231
 particles/items5_fx/neutral_treasurebox_lvl3.vpcf	unbound_open	missing_ops:C_OP_RemapNamedModelSequenceOnceTimed	dota_item_tombstone_drop cell 231
 particles/items5_fx/neutral_treasurebox_lvl4.vpcf	unbound_open	missing_ops:C_OP_RemapNamedModelSequenceOnceTimed	dota_item_tombstone_drop cell 231
-particles/items5_fx/raindrop_shield.vpcf	unbound_needed	playable	modifier_item_consecrated_wraps cell 130; modifier_item_lotus_orb_channel_check beat
+particles/items5_fx/raindrop_shield.vpcf	bound	playable	effects: item_infused_raindrop proc
 particles/items5_fx/repair_kit.vpcf	unbound_open	playable	modifier_filler_tooltip effect; modifier_repair_kit effect
 particles/items5_fx/repair_kit_ancient.vpcf	deprecated	playable	modifier_repair_kit effect
 particles/items5_fx/spider_legs_buff.vpcf	deprecated	playable	modifier_item_spider_legs_active effect
@@ -262,7 +262,7 @@ particles/items5_fx/starforge_aoe.vpcf	bound	playable	effects: item_starforge ca
 particles/items5_fx/starforge_burn.vpcf	unbound_needed	playable	modifier_item_meteor_hammer_burn effect
 particles/items5_fx/starforge_cast.vpcf	bound	missing_ops:C_OP_SetControlPointToVectorExpression	effects: item_starforge cast
 particles/items5_fx/starforge_debuff.vpcf	bound	missing_ops:C_OP_SetControlPointToVectorExpression	effects: modifier_item_starforge_frostfire_burn effect
-particles/items5_fx/starforge_spell.vpcf	unbound_needed	missing_ops:InitFloat	modifier_item_meteor_hammer_land effect
+particles/items5_fx/starforge_spell.vpcf	bound	missing_ops:InitFloat	effects: item_starforge channel_end
 particles/items5_fx/stone_of_recall_screen_effect.vpcf	deprecated	playable	modifier_item_stone_of_recall_channel effect
 particles/items5_fx/wraith_pact_ambient.vpcf	deprecated	playable	modifier_item_wraith_pact_thinker effect
 particles/items5_fx/wraith_pact_pulses.vpcf	deprecated	playable	modifier_item_wraith_pact_thinker beat
@@ -277,15 +277,15 @@ particles/items7_fx/archimedes_satchel_armor.vpcf	bound	playable	effects: item_s
 particles/items7_fx/archimedes_satchel_speed.vpcf	unbound_needed	playable	item_stonefeather_satchel cell 449
 particles/items7_fx/medallion_of_valor_enemy.vpcf	deprecated	playable	modifier_item_medallion_of_courage_armor_reduction effect
 particles/items7_fx/medallion_of_valor_friend.vpcf	deprecated	playable	modifier_item_medallion_of_courage_armor_addition effect
-particles/items7_fx/misrule_focus.vpcf	unbound_needed	missing_ops:InheritFromParentParticlesV2	modifier_item_conjurers_catalyst beat
-particles/items7_fx/misrule_focusbase_attack_ground_burnhit_minor.vpcf	unbound_needed	playable	modifier_item_conjurers_catalyst beat
+particles/items7_fx/misrule_focus.vpcf	bound	missing_ops:InheritFromParentParticlesV2	effects: item_conjurers_catalyst proc
+particles/items7_fx/misrule_focusbase_attack_ground_burnhit_minor.vpcf	bound	playable	effects: item_conjurers_catalyst hit
 particles/items8_fx/consecrated_wraps_onhit.vpcf	unbound_needed	playable	modifier_item_consecrated_wraps_auto_barrier effect
 particles/items8_fx/consecrated_wraps_stack.vpcf	unbound_needed	playable	item_consecrated_wraps cell 447
 particles/items8_fx/crellas_crozier_buff.vpcf	bound	playable	effects: modifier_item_crellas_crozier_movespeed_buff effect
 particles/items8_fx/crellas_crozier_debuff.vpcf	bound	playable	effects: modifier_item_crellas_crozier_movespeed_debuff effect
 particles/items8_fx/crellas_crozier_pulses.vpcf	bound	missing_ops:InheritFromParentParticlesV2	effects: item_crellas_crozier cast
 particles/items8_fx/crellas_crozier_pulses_target.vpcf	bound	playable	effects: item_crellas_crozier cast
-particles/items8_fx/foragers_kit_buff_healing.vpcf	unbound_needed	playable	modifier_foragers_health_buff effect
+particles/items8_fx/foragers_kit_buff_healing.vpcf	bound	playable	effects: modifier_foragers_health_buff effect
 particles/items8_fx/foragers_kit_buff_mana.vpcf	bound	playable	effects: item_foragers_mana cast
 particles/items8_fx/foragers_kit_buff_stats.vpcf	bound	playable	effects: item_foragers_stats cast
 particles/items8_fx/foragers_kit_tree_aura.vpcf	unbound_needed	playable	modifier_foragers_kit_thinker effect
@@ -330,7 +330,7 @@ particles/items_fx/dust_of_appearance_debuff.vpcf	bound	playable	effects: item_d
 particles/items_fx/ethereal_blade.vpcf	bound	missing_ops:C_INIT_MoveBetweenPoints,CreateOnModel	effects: item_ethereal_blade homing
 particles/items_fx/force_staff.vpcf	bound	playable	effects: item_force_staff cast; item_hurricane_pike cast; modifier_magnataur_shockwave_pull effect; modifier_sven_stormbolt_hide effect (+1 more)
 particles/items_fx/gem_truesight_aura.vpcf	unbound_needed	playable	modifier_item_eagle_eye effect; modifier_item_gem_of_true_sight effect
-particles/items_fx/generic_item_spell_caster.vpcf	unbound_needed	missing_ops:InitialVelocityNoise@strength,InterpolateRadius@strength,Ropes,SetFloat@strength	crystal_maiden_brilliance_aura_dc cast
+particles/items_fx/generic_item_spell_caster.vpcf	bound	missing_ops:InitialVelocityNoise@strength,InterpolateRadius@strength,Ropes,SetFloat@strength	effects: item_bloodthorn cast
 particles/items_fx/ghost.vpcf	bound	playable	effects: modifier_ghost_state effect
 particles/items_fx/glyph.vpcf	bound	missing_ops:Ropes	effects: modifier_fountain_glyph effect
 particles/items_fx/glyph_creeps.vpcf	bound	missing_ops:Ropes	effects: modifier_fountain_glyph effect
@@ -416,8 +416,8 @@ particles/neutral_fx/miniboss_damage_reflect.vpcf	bound	playable	effects: minibo
 particles/neutral_fx/miniboss_damage_reflect_dire.vpcf	unbound_needed	playable	modifier_warlock_golem_permanent_immolation beat
 particles/neutral_fx/miniboss_damage_reflect_preview.vpcf	unbound_needed	missing_ops:DistanceCull	npc_dota_miniboss ?
 particles/neutral_fx/miniboss_damage_reflect_wave.vpcf	unbound_needed	playable	npc_dota_miniboss ?
-particles/neutral_fx/miniboss_death.vpcf	unbound_needed	playable	npc_dota_miniboss cell 131
-particles/neutral_fx/miniboss_death_dire.vpcf	unbound_needed	playable	npc_dota_miniboss cell 131
+particles/neutral_fx/miniboss_death.vpcf	bound	playable	effects: npc_dota_miniboss death
+particles/neutral_fx/miniboss_death_dire.vpcf	bound	playable	effects: npc_dota_miniboss death
 particles/neutral_fx/miniboss_dire_shield_hit.vpcf	seasonal	playable	event_mode
 particles/neutral_fx/miniboss_minion_deflecting_shield_destroy.vpcf	unbound_open	playable	Tormentor reflecting shield break (libserver.so)
 particles/neutral_fx/miniboss_minion_deflecting_shield_tether.vpcf	unbound_open	playable	npc_dota_miniboss_minion ?
@@ -649,8 +649,8 @@ particles/units/heroes/hero_alchemist/alchemist_chemical_rage.vpcf	bound	playabl
 particles/units/heroes/hero_alchemist/alchemist_chemical_rage_hero_effect.vpcf	bound	playable	effects: modifier_alchemist_berserk_potion effect; modifier_alchemist_chemical_rage effect
 particles/units/heroes/hero_alchemist/alchemist_chemichalrage_effect.vpcf	bound	playable	effects: modifier_alchemist_chemical_rage effect
 particles/units/heroes/hero_alchemist/alchemist_corrosive_weaponry.vpcf	bound	playable	effects: modifier_alchemist_corrosive_weaponry_debuff effect
-particles/units/heroes/hero_alchemist/alchemist_lasthit_coins.vpcf	unbound_needed	playable	modifier_alchemist_unstable_concoction beat
-particles/units/heroes/hero_alchemist/alchemist_lasthit_msg_gold.vpcf	unbound_needed	playable	modifier_alchemist_unstable_concoction beat
+particles/units/heroes/hero_alchemist/alchemist_lasthit_coins.vpcf	bound	playable	effects: npc_dota_creep_badguys_flagbearer bonus
+particles/units/heroes/hero_alchemist/alchemist_lasthit_msg_gold.vpcf	bound	playable	effects: npc_dota_creep_badguys_flagbearer bonus
 particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_explosion.vpcf	bound	playable	effects: alchemist_unstable_concoction_throw hit; modifier_alchemist_unstable_concoction effect_end; primal_beast_uproar hit
 particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_projectile.vpcf	bound	playable	effects: alchemist_unstable_concoction_throw homing
 particles/units/heroes/hero_alchemist/alchemist_unstable_concoction_projectile_linear.vpcf	unbound_needed	playable	alchemist_unstable_concoction_throw cast
@@ -2584,7 +2584,7 @@ particles/units/heroes/hero_witchdoctor/witchdoctor_maledict.vpcf	bound	missing_
 particles/units/heroes/hero_witchdoctor/witchdoctor_maledict_aoe.vpcf	bound	playable	effects: witch_doctor_maledict cast
 particles/units/heroes/hero_witchdoctor/witchdoctor_maledict_projectile.vpcf	unbound_needed	playable	modifier_maledict beat
 particles/units/heroes/hero_witchdoctor/witchdoctor_maledict_spreadbuff.vpcf	unbound_needed	playable	modifier_maledict effect
-particles/units/heroes/hero_witchdoctor/witchdoctor_neutral_consume.vpcf	unbound_needed	playable	item_grisgris cell 435
+particles/units/heroes/hero_witchdoctor/witchdoctor_neutral_consume.vpcf	bound	playable	effects: modifier_item_grisgris_counter effect_end
 particles/units/heroes/hero_witchdoctor/witchdoctor_shard_switcheroo_cast.vpcf	bound	playable	effects: witch_doctor_voodoo_switcheroo cast
 particles/units/heroes/hero_witchdoctor/witchdoctor_voodoo_restoration.vpcf	bound	playable	effects: modifier_voodoo_restoration_aura effect
 particles/units/heroes/hero_witchdoctor/witchdoctor_ward_cast_staff_fire.vpcf	bound	playable	effects: witch_doctor_death_ward channel
