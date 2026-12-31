@@ -3,7 +3,7 @@
 //! the track a screen opens with.
 use super::{Soundtrack, scene::name};
 use alloc::{collections::BTreeSet, vec::Vec};
-use dotaoss_proto::{AbilityId, ItemId, WorldView};
+use dotaoss_proto::{AbilityId, HeroId, ItemId, WorldView};
 use gemdota_audio::{ClipId, HookId, Trigger};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,6 +74,18 @@ impl Soundtrack {
             for ability in &unit.abilities {
                 self.expect(Subject::Ability(ability.id));
             }
+        }
+    }
+
+    /// What a hero and its spells can start. The match it is picked for has not begun yet, and its
+    /// first cast is as good as any other.
+    pub(super) fn expect_hero(&mut self, hero: HeroId) {
+        let Some(def) = dotaoss_core::hero_def(hero) else {
+            return;
+        };
+        self.expect(Subject::Unit(def.key));
+        for &ability in def.abilities.iter().chain(&def.innate) {
+            self.expect(Subject::Ability(ability));
         }
     }
 

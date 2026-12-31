@@ -27,6 +27,7 @@ pub(super) struct Heard {
     seconds: Option<u32>,
     turn: Option<Turn>,
     shown: Option<HeroId>,
+    picked: BTreeSet<HeroId>,
     taken: BTreeSet<HeroId>,
     banned: BTreeSet<HeroId>,
     /// What the announcer still has to say.
@@ -76,6 +77,12 @@ fn banned(lobby: LobbyView<'_>) -> BTreeSet<HeroId> {
     }
 }
 
+/// Every hero that is to play the match, as far as the draft has come.
+fn picked(lobby: LobbyView<'_>) -> BTreeSet<HeroId> {
+    let seated = lobby.seats.iter().filter_map(|seat| seat.hero);
+    seated.chain(taken(lobby)).collect()
+}
+
 impl Heard {
     /// Whose turn it is now, or how little of it is left.
     fn news(&mut self, pick: &PickPhase) -> Option<Announcement> {
@@ -102,6 +109,10 @@ impl Soundtrack {
         lobby: LobbyView<'_>,
         shown: Option<HeroId>,
     ) -> Result<(), Error> {
+        self.draft.picked = picked(lobby);
+        for hero in self.draft.picked.clone() {
+            self.expect_hero(hero);
+        }
         let opened = core::mem::replace(&mut self.draft.opened, true);
         let taken = core::mem::replace(&mut self.draft.taken, taken(lobby));
         let banned = core::mem::replace(&mut self.draft.banned, banned(lobby));
@@ -148,6 +159,11 @@ impl Soundtrack {
             self.draft_hero(Trigger::Ban, hero)?;
         }
         Ok(())
+    }
+
+    /// The heroes that the draft told of when it was last followed.
+    pub fn picked(&self) -> impl Iterator<Item = HeroId> + '_ {
+        self.draft.picked.iter().copied()
     }
 
     /// A hero whose page was opened says what it says when picked.

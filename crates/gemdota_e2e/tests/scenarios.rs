@@ -13,6 +13,7 @@ mod scenarios {
     mod attack_projectiles;
     mod audio;
     mod audio_casts;
+    mod audio_draft;
     mod audio_loops;
     mod audio_sessions;
     mod audio_stages;

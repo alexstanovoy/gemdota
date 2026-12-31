@@ -8,8 +8,8 @@ use dotaoss_proto::{
     Target, Team, Vec2,
 };
 use gemdota_engine::api::{
-    Action, ChatLine, Input, Instant, MatchSnapshot, Outcome, Perspective, Phase, SoundStage,
-    Soundtrack, VoiceOrder,
+    Action, ChatLine, Input, Instant, LobbyView, MatchSnapshot, Outcome, Perspective, Phase,
+    SoundStage, Soundtrack, VoiceOrder,
 };
 
 /// What a player marks the map with.
@@ -88,6 +88,20 @@ impl AudioStage {
                 self.sound(|track| track.acknowledge(unit, order, target));
             }
         }
+    }
+
+    /// Call for the announcer, and for the voice of each hero as soon as it is picked.
+    fn cast_draft(&mut self, lobby: LobbyView<'_>) {
+        let Some(track) = &self.soundtrack else {
+            return;
+        };
+        let name = |hero| dotaoss_core::hero_def(hero).map(|def| def.key);
+        let mine = lobby
+            .seats
+            .iter()
+            .find(|seat| Some(seat.slot) == lobby.slot);
+        let own = mine.and_then(|seat| seat.hero).and_then(name);
+        self.library.cast(own, track.picked().filter_map(name));
     }
 
     fn follow_input(&mut self, busy: Busy) {
@@ -319,9 +333,6 @@ impl Client {
         audio.follow_page(self.menu.shown_hero_page(snap.phase));
         let frame = snap.frame.as_ref();
         let hero = own_hero(&snap);
-        if stage == SoundStage::Draft {
-            audio.library.cast(None, std::iter::empty());
-        }
         audio.sound(|track| {
             track.select(snap.selected_unit);
             track.set_unit_speech(speech);
@@ -334,6 +345,9 @@ impl Client {
                 _ => Ok(()),
             }
         });
+        if stage == SoundStage::Draft {
+            audio.cast_draft(snap.lobby);
+        }
         if let Some(frame) = frame {
             audio.project_frame(frame, &self.terrain)?;
         }
