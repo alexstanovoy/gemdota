@@ -1,10 +1,10 @@
-//! What units have just done and what has just left them, kept for as long as a gesture that it
-//! starts goes on. A jump in a recording takes in what led up to the tick it goes to, so whoever
-//! looks at a moment from there sees the same as who has watched it come.
+//! What units have just done and what has just come over them, kept for as long as their bodies show
+//! it. A jump in a recording takes in what led up to the tick it goes to, so whoever looks at a moment
+//! from there sees the same as who has watched it come.
 use alloc::{collections::BTreeMap, vec::Vec};
 use dotaoss_proto::{
-    ActionPhase, Beat, EffectId, EntityId, EventKind, Inflictor, TickRate, UnitActionView,
-    UnitView, WorldView,
+    ActionPhase, Beat, CooldownView, EffectId, EffectView, EntityId, EventKind, Inflictor,
+    TickRate, UnitActionView, UnitView, WorldView,
 };
 use gemdota_gpu_types::Transform;
 
@@ -43,13 +43,54 @@ struct Entry {
     told: i64,
 }
 
+/// For how long a change of an effect is kept, in microseconds. A body takes half of that to its new
+/// size, and sets out from the size at which another change had it.
+const CHANGE_KEPT_MICROS: i64 = 5_000_000;
+/// More than a fight of ten heroes with their summons gives in that time. The oldest give way.
+const MAX_CHANGES: usize = 4_096;
+
+/// How an effect on a unit has changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EffectChange {
+    pub effect: EffectId,
+    pub inflictor: Option<Inflictor>,
+    pub caster: Option<EntityId>,
+    /// How many were held before it and after it, zero for what is not counted. None for one that was
+    /// not on the unit.
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+}
+
+impl EffectChange {
+    fn between(before: Option<&EffectView>, after: Option<&EffectView>) -> Option<Self> {
+        let known = after.or(before)?;
+        let held = |worn: Option<&EffectView>| worn.map(|worn| worn.stacks.unwrap_or(0));
+        let (before, after) = (held(before), held(after));
+        (before != after).then_some(Self {
+            effect: known.id,
+            inflictor: known.inflictor,
+            caster: known.caster,
+            before,
+            after,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Changed {
+    unit: EntityId,
+    change: EffectChange,
+    at: i64,
+}
+
 /// A ball rolls for twenty seconds at the most, and all else that is held up may stay there.
 const MAX_WAY: usize = 1_024;
 
+/// The first two in the order they came in.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Moments {
-    /// In the order they came in.
     acts: Vec<Entry>,
+    changes: Vec<Changed>,
     /// Where each unit that is held up over the ground has been since it was all the way up.
     ways: BTreeMap<EntityId, Vec<Transform>>,
 }
@@ -59,6 +100,12 @@ impl Moments {
     pub fn of(&self, unit: EntityId) -> impl Iterator<Item = (Moment, i64)> + '_ {
         let own = self.acts.iter().filter(move |entry| entry.unit == unit);
         own.map(|entry| (entry.moment, entry.at))
+    }
+
+    /// How the effects on units have just changed and when, the oldest first.
+    pub fn changes(&self) -> impl Iterator<Item = (EntityId, EffectChange, i64)> + '_ {
+        let told = self.changes.iter();
+        told.map(|told| (told.unit, told.change, told.at))
     }
 
     /// Where `unit` has been since it was held up all the way over the ground.
@@ -97,6 +144,8 @@ impl Moments {
     ) {
         self.acts
             .retain(|entry| (0..=KEPT_MICROS).contains(&now.saturating_sub(entry.told)));
+        self.changes
+            .retain(|told| (0..=CHANGE_KEPT_MICROS).contains(&now.saturating_sub(told.at)));
         for event in events {
             if let Some((unit, inflictor)) = took_effect(event) {
                 let last = before.and_then(|before| before.unit(unit)?.action);
@@ -120,6 +169,7 @@ impl Moments {
                 self.put(entity, Moment::Arrived(by), now);
             }
         }
+        self.follow_effects(before, view, now, rate);
         let Some(before) = before else {
             return;
         };
@@ -145,6 +195,60 @@ impl Moments {
             self.acts.remove(0);
         }
         self.acts.push(entry);
+    }
+
+    fn follow_effects(
+        &mut self,
+        before: Option<&WorldView>,
+        view: &WorldView,
+        now: i64,
+        rate: TickRate,
+    ) {
+        let second = i64::from(rate.per_second()).max(1);
+        let began = |time: CooldownView| {
+            let gone = time.total.count().saturating_sub(time.left.count());
+            now.saturating_sub(i64::from(gone) * 1_000_000 / second)
+        };
+        let casts = self.acts.iter().filter_map(|entry| match entry.moment {
+            Moment::Cast(by) => Some(by),
+            _ => None,
+        });
+        let casts: Vec<_> = casts.collect();
+        for unit in &view.units {
+            let last = before.and_then(|before| before.unit(unit.id));
+            let had = last.map_or(&[][..], |last| &last.effects);
+            for worn in had {
+                let still = unit.effects.iter().find(|still| still.key == worn.key);
+                let change = EffectChange::between(Some(worn), still);
+                self.change(unit.id, change, now);
+            }
+            for worn in &unit.effects {
+                if had.iter().any(|had| had.key == worn.key) {
+                    continue;
+                }
+                // Of one on a unit that has just come into view its own clock tells since when. One
+                // without a clock is new if it follows a cast, as what an illusion is born with.
+                let is_new = last.is_some() || worn.inflictor.is_some_and(|by| casts.contains(&by));
+                let at = match worn.time.map(began) {
+                    Some(at) if last.is_none() => at,
+                    _ if is_new => now,
+                    _ => continue,
+                };
+                if now.saturating_sub(at) <= CHANGE_KEPT_MICROS {
+                    self.change(unit.id, EffectChange::between(None, Some(worn)), at);
+                }
+            }
+        }
+    }
+
+    fn change(&mut self, unit: EntityId, change: Option<EffectChange>, at: i64) {
+        let Some(change) = change else {
+            return;
+        };
+        if self.changes.len() == MAX_CHANGES {
+            self.changes.remove(0);
+        }
+        self.changes.push(Changed { unit, change, at });
     }
 
     fn compare(&mut self, last: &UnitView, unit: &UnitView, events: &[EventKind], now: i64) {

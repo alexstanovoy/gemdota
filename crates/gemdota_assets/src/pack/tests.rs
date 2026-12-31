@@ -34,7 +34,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 12 ≠ client 42 — run gemdota_cooker cook"
+        "pack schema 12 ≠ client 43 — run gemdota_cooker cook"
     );
 
     // 2. Pack v13 manifest with wrong schema version fails immediately before body decode.
@@ -63,25 +63,25 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 99 ≠ client 42 — run gemdota_cooker cook"
+        "pack schema 99 ≠ client 43 — run gemdota_cooker cook"
     );
 
-    // 2b. Previous schema 41 manifest fails immediately so stale packs never open silently.
+    // 2b. Previous schema 42 manifest fails immediately so stale packs never open silently.
     let mut prior_schema = encoded.manifest.clone();
-    prior_schema[10..14].copy_from_slice(&41_u32.to_le_bytes());
+    prior_schema[10..14].copy_from_slice(&42_u32.to_le_bytes());
     let err = Pack::open_manifest(&prior_schema, None, None)
         .err()
-        .expect("schema 41 must fail");
+        .expect("schema 42 must fail");
     assert!(matches!(
         err,
         Error::Incompatible {
-            found: Abi { schema: 41, .. },
+            found: Abi { schema: 42, .. },
             expected: CLIENT_ABI
         }
     ));
     assert_eq!(
         err.to_string(),
-        "pack schema 41 ≠ client 42 — run gemdota_cooker cook"
+        "pack schema 42 ≠ client 43 — run gemdota_cooker cook"
     );
 
     // 3. Wrong format version fails immediately with exact error.
@@ -99,7 +99,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     ));
     assert_eq!(
         err.to_string(),
-        "pack format 14 ≠ client 13 (schema 42) — run gemdota_cooker cook"
+        "pack format 14 ≠ client 13 (schema 43) — run gemdota_cooker cook"
     );
 
     // 4. Mutated SCHEMA_SHAPE digest with same schema/format fails immediately.
@@ -111,7 +111,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     assert!(matches!(err, Error::Incompatible { .. }));
     let msg = err.to_string();
     assert!(
-        msg.starts_with("pack schema 42 ABI shape mismatch (expected ")
+        msg.starts_with("pack schema 43 ABI shape mismatch (expected ")
             && msg.ends_with(" — run gemdota_cooker cook"),
         "unexpected shape mismatch message: {msg}"
     );
@@ -119,7 +119,7 @@ fn g47_schema_abi_rejects_mismatched_schema_format_shape_and_legacy_v12() {
     // 5. Golden SCHEMA_SHAPE pin (update ONLY alongside a SCHEMA_VERSION bump!).
     let shape_hex = blake3::Hash::from(SCHEMA_SHAPE).to_hex().to_string();
     assert_eq!(
-        shape_hex, "e3fe808fe7b8ff90f00470326606b0e274584613e13b1511cc286a36f2447532",
+        shape_hex, "cfad55d4ebac99f0f933354ce7eaec293490150b196ea94cd9d72aaa6a65a13c",
         "G47 SCHEMA_SHAPE changed without bumping SCHEMA_VERSION ({SCHEMA_VERSION})!"
     );
 }
@@ -1309,6 +1309,20 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
             is_of_caster: true,
             activity: "ACT_SAMPLE".into(),
         }],
+        body_changes: vec![crate::BodyChange {
+            modifier: "sample".into(),
+            source: Some("sample_item".into()),
+            size_bp: 3_000,
+            size_bp_per_stack: -100,
+            millis: Some(200),
+            full_millis: Some(4_000),
+            takes_scepter: true,
+            word: Some("sample".into()),
+        }],
+        body_limits: vec![crate::BodyLimit {
+            unit: "sample".into(),
+            most: crate::Scale::ONE,
+        }],
         pings: vec![crate::PingLook {
             number: 4,
             system: "particles/sample.vpcf".into(),
@@ -1435,7 +1449,7 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
     }
     let sample_digest = hasher.finalize().to_hex().to_string();
     assert_eq!(
-        sample_digest, "36c0c1169a70ff24e4cd7a946ea6c5a75b1d67922b9af315ac4c4e0be601309d",
+        sample_digest, "57be3cf01cc681291c25fd47415704afe8cf69a18b11e2a5ce970aef8cb28035",
         "16-Kind golden sample encoding changed!"
     );
 

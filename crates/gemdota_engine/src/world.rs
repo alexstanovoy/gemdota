@@ -7,8 +7,8 @@ pub use latch::LatchedRun;
 mod cast;
 pub use cast::{CastCommit, Windup};
 mod moments;
-pub use moments::Moment;
 use moments::Moments;
+pub use moments::{EffectChange, Moment};
 mod occurrence;
 mod orbs;
 pub(crate) use orbs::Orbs;
@@ -1177,6 +1177,11 @@ impl<'a> WorldFrame<'a> {
     /// What has just happened to `id` and when in the time of the game, the oldest first.
     pub fn moments(&self, id: EntityId) -> impl Iterator<Item = (Moment, i64)> + 'a {
         self.moments.of(id)
+    }
+
+    /// How the effects on units have just changed and when in the time of the game, the oldest first.
+    pub fn effect_changes(&self) -> impl Iterator<Item = (EntityId, EffectChange, i64)> + 'a {
+        self.moments.changes()
     }
 
     /// Where `id` has been since it was held up all the way over the ground.

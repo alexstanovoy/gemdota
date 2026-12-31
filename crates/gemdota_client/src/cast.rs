@@ -5,7 +5,6 @@ use crate::{
     forms::{Form, Forms, Look},
     hydrate::{self, Anchor, AnchorPlace, Hydrated},
 };
-use dotaoss_core::Behavior;
 use dotaoss_proto::{
     AbilityId, ActionPhase, ActivityFlags, Angle, Beat, EffectId, EntityId, EventKind, Fixed,
     ForcedPhase, ForcedView, GameSpan, Inflictor, ItemId, PlayerView, RuneKind, SlotId,
@@ -57,9 +56,11 @@ use std::{
 
 mod gestures;
 mod roll;
+mod size;
 mod stage;
 use gestures::{Gestures, Gesturing, Given, ModelGestures, Seen};
 use roll::Rolled;
+use size::{Body as SizedBody, BodyChanges, Changed};
 
 /// Fixed per-model GPU instance pool capacity for heroes (including illusions/clones).
 pub const HERO_MODEL_POOL_CAPACITY: usize = 8;
@@ -249,6 +250,8 @@ pub struct ActorRig {
     pub skin: u16,
     pub is_hero: bool,
     pub scale: f32,
+    /// How much of that is that of the form a unit is in, against the unit itself.
+    pub form_scale: f32,
     /// The radius of a ball that rolls, in world units.
     pub roll: Option<u16>,
     pub poses: Vec<RigPose>,
@@ -534,6 +537,8 @@ pub struct ActorAnim {
     gesturing: Gesturing,
     /// How it has turned, of a ball that rolls.
     rolled: Option<Rolled>,
+    /// How many times as large as usual its modifiers make it.
+    size: f32,
 }
 
 /// Reference to one live animated actor and its staged wearable merge links for GPU submission.
@@ -577,6 +582,7 @@ impl ActorAnim {
             throw: None,
             gesturing: Gesturing::default(),
             rolled: None,
+            size: 1.0,
         }
     }
 
@@ -1508,7 +1514,7 @@ impl ActorAnim {
         let latched = unit.latched_run();
         let posture = match latched {
             Some(run) => rig.graph.modifier(run.modifier),
-            None => posture(|name| rig.graph.modifier(name), obs),
+            None => scene.changes.word(obs, |name| rig.graph.modifier(name)),
         };
         mods.extend(posture);
         if obs.hp <= 0 {
@@ -1692,6 +1698,7 @@ struct Scene<'a> {
     frame: &'a WorldFrame<'a>,
     recent_cast: Option<RecentCast>,
     given: &'a Given,
+    changes: &'a BodyChanges,
 }
 
 impl Scene<'_> {
@@ -2216,6 +2223,7 @@ pub struct Cast {
     prop_rigs: BTreeMap<String, ActorRig>,
     forms: Forms,
     gestures: Gestures,
+    changes: BodyChanges,
     anims: BTreeMap<EntityId, ActorAnim>,
     prop_anims: BTreeMap<InstanceKey, PropAnim>,
     unit_meta: BTreeMap<EntityId, CorpseUnitMeta>,
@@ -2487,6 +2495,9 @@ impl Cast {
         if self.gestures.is_empty() {
             self.gestures = Gestures::read(&desc.gestures);
         }
+        if self.changes.is_empty() {
+            self.changes = BodyChanges::read(desc);
+        }
     }
 
     #[must_use]
@@ -2612,7 +2623,7 @@ impl Cast {
     #[must_use]
     pub fn drawn_scale(&self, unit: EntityId) -> Option<f32> {
         let anim = self.anims.get(&unit)?;
-        Some(self.rigs.get(&anim.look)?.scale)
+        Some(self.rigs.get(&anim.look)?.scale * anim.size)
     }
 
     /// The form the body of a unit is drawn in.
@@ -2707,7 +2718,7 @@ impl Cast {
             model_key: ResidencyKey::from_link(rig.model),
             bracket: hero.bracket(),
             z_q16: hero.elevation(terrain).raw,
-            scale: rig.scale,
+            scale: self.drawn_scale(hero.observation().id).unwrap_or(rig.scale),
             spec: rig.portrait,
         })
     }
@@ -2975,6 +2986,7 @@ impl Cast {
             appearance,
             key,
             scale: times(own, form.scale),
+            form_scale: form.scale,
             roll: form.roll,
         };
         self.try_build_and_insert_rig(hydrated, pack, assets, look, art)
@@ -3159,85 +3171,100 @@ impl Cast {
         combat_meta: &BTreeMap<String, UnitCombatMeta>,
     ) {
         let units: Vec<_> = frame.units().collect();
-        let looks = units
-            .iter()
-            .map(|unit| self.look_of(unit.observation(), frame));
-        let looks: Vec<_> = looks.collect();
-        let rigs = &mut self.rigs;
-        let anims = &self.anims;
-        let pose_errors = &mut self.pose_errors;
-        let pick_errors = &mut self.pick_errors;
-        let at = frame.game_time();
-        for (unit, look) in units.iter().zip(looks) {
+        for unit in &units {
             let obs = unit.observation();
             if obs.hp <= 0 || !has_body(obs) {
                 continue;
             }
             let z = unit.elevation(terrain);
-            let mut picked_with_mesh = false;
-            if let Some(look) = look
-                && let Some(rig) = rigs.get_mut(&look)
-                && let Some(mesh) = &mut rig.pick_mesh
-            {
-                let mut sampler = PoseSampler::new(&rig.graph);
-                if let Some(anim) = anims.get(&obs.id)
-                    && anim.look == look
-                    && let Some(state) = anim.animator.state(at)
-                    && sampler.sample(state).is_err()
-                {
-                    *pose_errors = pose_errors.saturating_add(1);
-                }
-                let pick_result = if Some(look.template) == obs.template {
-                    picker.consider(obs.id, mesh, sampler.local(), z)
-                } else {
-                    picker.consider_form(obs.id, mesh, sampler.local(), z)
-                };
-                if pick_result.is_err() {
-                    *pick_errors = pick_errors.saturating_add(1);
-                } else {
-                    picked_with_mesh = true;
-                }
-            }
-            if !picked_with_mesh {
-                let meta = displayed_template_of(obs, frame.players())
-                    .and_then(|t| t.key())
-                    .and_then(|k| combat_meta.get(k));
-                let radius_i32 = meta
-                    .and_then(|m| m.bounds_radius)
-                    .map(i32::from)
-                    .unwrap_or(0);
-                let radius = obs
-                    .bound
-                    .max(obs.collision)
-                    .max(Fixed::from_int(radius_i32))
-                    .max(Fixed::from_int(1));
-                let cooked_h = meta
-                    .and_then(|m| m.bounds_height.or(m.health_bar_offset))
-                    .map(i32::from)
-                    .unwrap_or_else(|| (radius.raw >> 16).saturating_mul(2).max(1));
-                picker.consider_bounds(obs.id, z, radius, Fixed::from_int(cooked_h));
+            if !self.consider_posed_unit(picker, obs, frame, z) {
+                let template = displayed_template_of(obs, frame.players());
+                let name = template.and_then(|template| template.key());
+                consider_bounds(picker, obs, name.and_then(|name| combat_meta.get(name)), z);
             }
         }
-        for rune in frame.runes() {
-            picker.consider_pickup(
-                rune.id,
-                PickupKind::Rune,
-                rune.pos,
-                terrain.height_at(rune.pos),
-                Fixed::from_int(RUNE_PICK_RADIUS),
-                Fixed::from_int(RUNE_PICK_HEIGHT),
-            );
+        consider_pickups(picker, frame, terrain);
+    }
+
+    /// Feed the pick mesh of a unit that stands at this height as it is drawn. Whether it has one.
+    fn consider_posed_unit(
+        &mut self,
+        picker: &mut Picker<'_, '_>,
+        obs: &UnitView,
+        frame: &WorldFrame<'_>,
+        z: Fixed,
+    ) -> bool {
+        let Some(look) = self.look_of(obs, frame) else {
+            return false;
+        };
+        let Some(rig) = self.rigs.get_mut(&look) else {
+            return false;
+        };
+        let Some(mesh) = &mut rig.pick_mesh else {
+            return false;
+        };
+        let mut sampler = PoseSampler::new(&rig.graph);
+        let drawn = self.anims.get(&obs.id).filter(|anim| anim.look == look);
+        let size = drawn.map_or(1.0, |anim| anim.size);
+        mesh.resize(libm::roundf(rig.scale * size * 65536.0) as i32);
+        if let Some(anim) = drawn
+            && let Some(state) = anim.animator.state(frame.game_time())
+            && sampler.sample(state).is_err()
+        {
+            self.pose_errors = self.pose_errors.saturating_add(1);
         }
-        for loot in frame.loot() {
-            picker.consider_pickup(
-                loot.id,
-                PickupKind::Loot,
-                loot.pos,
-                terrain.height_at(loot.pos),
-                Fixed::from_int(LOOT_PICK_RADIUS),
-                Fixed::from_int(LOOT_PICK_HEIGHT),
-            );
+        let considered = if Some(look.template) == obs.template {
+            picker.consider(obs.id, mesh, sampler.local(), z)
+        } else {
+            picker.consider_form(obs.id, mesh, sampler.local(), z)
+        };
+        if considered.is_err() {
+            self.pick_errors = self.pick_errors.saturating_add(1);
         }
+        considered.is_ok()
+    }
+}
+
+/// Feed the bounding box of a unit without a pick mesh.
+fn consider_bounds(
+    picker: &mut Picker<'_, '_>,
+    obs: &UnitView,
+    meta: Option<&UnitCombatMeta>,
+    z: Fixed,
+) {
+    let radius = meta.and_then(|meta| meta.bounds_radius);
+    let radius = obs
+        .bound
+        .max(obs.collision)
+        .max(Fixed::from_int(radius.map_or(0, i32::from)))
+        .max(Fixed::from_int(1));
+    let height = meta.and_then(|meta| meta.bounds_height.or(meta.health_bar_offset));
+    let height = height.map(i32::from);
+    let height = height.unwrap_or_else(|| (radius.raw >> 16).saturating_mul(2).max(1));
+    picker.consider_bounds(obs.id, z, radius, Fixed::from_int(height));
+}
+
+/// Feed the runes and the items that lie on the ground.
+fn consider_pickups(picker: &mut Picker<'_, '_>, frame: &WorldFrame<'_>, terrain: &TerrainGrid) {
+    for rune in frame.runes() {
+        picker.consider_pickup(
+            rune.id,
+            PickupKind::Rune,
+            rune.pos,
+            terrain.height_at(rune.pos),
+            Fixed::from_int(RUNE_PICK_RADIUS),
+            Fixed::from_int(RUNE_PICK_HEIGHT),
+        );
+    }
+    for loot in frame.loot() {
+        picker.consider_pickup(
+            loot.id,
+            PickupKind::Loot,
+            loot.pos,
+            terrain.height_at(loot.pos),
+            Fixed::from_int(LOOT_PICK_RADIUS),
+            Fixed::from_int(LOOT_PICK_HEIGHT),
+        );
     }
 }
 
@@ -3290,8 +3317,8 @@ impl<'a> ActorPoses<'a> {
         name: &str,
     ) -> Option<AttachmentPose> {
         let root = self.root(unit, terrain);
-        self.posed(unit, false, |rig, bones| {
-            attachment_of(rig, bones, root, name)
+        self.posed(unit, false, |rig, bones, scale| {
+            attachment_of(rig, bones, (root, scale), name)
         })
     }
 
@@ -3304,8 +3331,8 @@ impl<'a> ActorPoses<'a> {
         name: &str,
     ) -> Option<AttachmentPose> {
         let root = self.root(unit, terrain);
-        self.posed(unit, false, |rig, bones| {
-            let place = model_to_world(rig, root) * bone_of(&rig.graph, bones, name)?;
+        self.posed(unit, false, |rig, bones, scale| {
+            let place = model_to_world(root, scale) * bone_of(&rig.graph, bones, name)?;
             let (_, rotation, position) = place.to_scale_rotation_translation();
             Some(AttachmentPose { position, rotation })
         })
@@ -3321,8 +3348,8 @@ impl<'a> ActorPoses<'a> {
         name: &str,
     ) -> Option<AttachmentPose> {
         let root = self.root(unit, terrain);
-        self.posed(unit, true, |rig, bones| {
-            attachment_of(rig, bones, root, name)
+        self.posed(unit, true, |rig, bones, scale| {
+            attachment_of(rig, bones, (root, scale), name)
         })
     }
 
@@ -3330,17 +3357,17 @@ impl<'a> ActorPoses<'a> {
     #[must_use]
     pub fn scale(&self, unit: &UnitSample<'_>) -> Option<f32> {
         let anim = self.cast.anims.get(&unit.observation().id)?;
-        Some(self.cast.rigs.get(&anim.look)?.scale)
+        Some(self.cast.rigs.get(&anim.look)?.scale * anim.size)
     }
 
     /// The body of `unit` as it is drawn. None when it has no rig or its model no hitboxes.
     #[must_use]
     pub fn body(&self, unit: &UnitSample<'_>, terrain: &TerrainGrid) -> Option<Body> {
-        self.posed(unit, false, |rig, bones| {
+        self.posed(unit, false, |rig, bones, scale| {
             let joints = bones.model().iter().map(|joint| {
                 let (_, orientation, translation) = joint.to_scale_rotation_translation();
                 BonePose {
-                    translation: translation * rig.scale,
+                    translation: translation * scale,
                     orientation,
                 }
             });
@@ -3365,7 +3392,7 @@ impl<'a> ActorPoses<'a> {
         &self,
         unit: &UnitSample<'_>,
         throwing: bool,
-        look: impl FnOnce(&ActorRig, &BoneMatrices) -> Option<T>,
+        look: impl FnOnce(&ActorRig, &BoneMatrices, f32) -> Option<T>,
     ) -> Option<T> {
         let id = unit.observation().id;
         let anim = self.cast.anims.get(&id)?;
@@ -3376,7 +3403,7 @@ impl<'a> ActorPoses<'a> {
             let body = throwing.then(|| anim.throwing(self.at)).flatten();
             pose_bones(&rig.graph, body.as_ref().unwrap_or(&anim.animator), self.at)
         });
-        look(rig, bones.as_ref()?)
+        look(rig, bones.as_ref()?, rig.scale * anim.size)
     }
 }
 
@@ -3395,18 +3422,18 @@ pub(crate) fn root_of(unit: &UnitSample<'_>, terrain: &TerrainGrid) -> Attachmen
 fn attachment_of(
     rig: &ActorRig,
     bones: &BoneMatrices,
-    root: AttachmentPose,
+    (root, scale): (AttachmentPose, f32),
     name: &str,
 ) -> Option<AttachmentPose> {
     let attachment = rig.graph.attachment(name)?;
     let (_, rotation, position) = bones
-        .attachment_world(&rig.graph, attachment, model_to_world(rig, root))?
+        .attachment_world(&rig.graph, attachment, model_to_world(root, scale))?
         .to_scale_rotation_translation();
     Some(AttachmentPose { position, rotation })
 }
 
-fn model_to_world(rig: &ActorRig, root: AttachmentPose) -> Mat4 {
-    Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), root.rotation, root.position)
+fn model_to_world(root: AttachmentPose, scale: f32) -> Mat4 {
+    Mat4::from_scale_rotation_translation(Vec3::splat(scale), root.rotation, root.position)
 }
 
 /// Where a bone is in the space of its model.
@@ -3443,6 +3470,8 @@ struct Art<'a> {
     appearance: &'a Appearance,
     key: Option<AssetKey<Appearance>>,
     scale: Scale,
+    /// How much of that is that of a form.
+    form_scale: Scale,
     /// The radius of a ball that rolls.
     roll: Option<u16>,
 }
@@ -3453,6 +3482,7 @@ impl<'a> Art<'a> {
             appearance,
             key,
             scale: appearance.scale,
+            form_scale: Scale::ONE,
             roll: None,
         }
     }
@@ -3462,28 +3492,6 @@ fn times(one: Scale, other: Scale) -> Scale {
     let both = (i64::from(one.q16()) * i64::from(other.q16())) >> 16;
     let both = i32::try_from(both).ok().map(Scale::from_q16);
     both.and_then(Result::ok).unwrap_or(one)
-}
-
-/// The one of a model's own modifiers of activities that is called as an ability of its hero, while
-/// what that ability has given them lasts: who is linked holds out an arm, and who sprints leans
-/// forward. What they always have changes nothing.
-fn posture<M>(modifier: impl Fn(&str) -> Option<M>, unit: &UnitView) -> Option<M> {
-    let (_, hero) = unit.template?.key()?.rsplit_once("_hero_")?;
-    let own = unit.effects.iter();
-    let mut own = own.filter(|worn| worn.caster == Some(unit.id));
-    own.find_map(|worn| {
-        let Inflictor::Ability(ability) = worn.inflictor? else {
-            return None;
-        };
-        let def = dotaoss_core::ability_def(ability)?;
-        if def.behavior.has(Behavior::PASSIVE) && worn.time.is_none() {
-            return None;
-        }
-        let ability = ability.key()?;
-        let name = ability.strip_prefix(hero);
-        let name = name.and_then(|name| name.strip_prefix('_'));
-        modifier(name.unwrap_or(ability))
-    })
 }
 
 /// The activity a model has instead of one that the scripts name for a cast and it lacks. The code
@@ -4274,12 +4282,7 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
         gestures,
         poses,
     } = ctx;
-    let Art {
-        appearance,
-        key: appearance_key,
-        scale,
-        roll,
-    } = art;
+    let appearance = art.appearance;
     let model_key = pack.key(appearance.base.model)?;
     let AssetState::Ready(model) = assets.get(model_key) else {
         return None;
@@ -4297,13 +4300,13 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     let pick_mesh = hydrate::pick_mesh(
         hydrated,
         pack,
-        (template, appearance.base.model, scale),
+        (template, appearance.base.model, art.scale),
         model,
         &graph,
         lod,
     );
     hydrate::learn_face(hydrated, appearance.base.model, model);
-    let scale = scale.q16() as f32 / 65536.0;
+    let scale = art.scale.q16() as f32 / 65536.0;
     let hitboxes = hydrate::hitboxes(model, &graph, lod, scale);
 
     let wearables = wearables(hydrated, pack, assets, appearance, model)?;
@@ -4311,12 +4314,13 @@ fn build_single_rig(hydrated: &mut Hydrated, ctx: RigBuildContext<'_>) -> Option
     let bounds_height = model_top_height(model, lod, scale);
 
     Some(ActorRig {
-        appearance_key,
+        appearance_key: art.key,
         model: appearance.base.model,
         skin: appearance.base.skin,
         is_hero: appearance.hero.is_some(),
         scale,
-        roll,
+        form_scale: art.form_scale.q16() as f32 / 65536.0,
+        roll: art.roll,
         poses: RigPose::all(poses, &graph),
         bounds_height,
         graph,
@@ -4403,6 +4407,7 @@ fn build_prop_rig(
         skin: appearance.base.skin,
         is_hero: false,
         scale,
+        form_scale: 1.0,
         roll: None,
         poses: Vec::new(),
         bounds_height,
@@ -4739,6 +4744,7 @@ mod bonemerge_tests {
             skin: 0,
             is_hero: true,
             scale: 1.0,
+            form_scale: 1.0,
             roll: None,
             poses: Vec::new(),
             bounds_height: 100.0,

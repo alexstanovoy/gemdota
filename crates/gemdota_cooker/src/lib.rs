@@ -5,6 +5,7 @@
 
 mod ambient;
 mod audio;
+mod bodies;
 mod buffers;
 mod cache;
 mod camps;

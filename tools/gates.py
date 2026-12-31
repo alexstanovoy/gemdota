@@ -151,6 +151,7 @@ PERMANENT_DATA_TABLES = frozenset({
     "crates/gemdota_audio/data/replay_events.tsv",
     "crates/gemdota_audio/data/talker.tsv",
     "crates/gemdota_client/data/unreachable_cues_baseline.tsv",
+    "crates/gemdota_cooker/data/bodies.tsv",
     "crates/gemdota_cooker/data/effects.tsv",
     "crates/gemdota_cooker/data/forms.tsv",
     "crates/gemdota_cooker/data/gestures.tsv",

@@ -240,6 +240,11 @@ impl ResidentAppearance<'_> {
 }
 
 impl PickMesh {
+    /// Have it be of the size at which a unit is drawn now, in Q16.16 of its model.
+    pub fn resize(&mut self, scale: i32) {
+        self.scale = scale.max(1);
+    }
+
     /// Resolve authored hitbox volumes directly from a verified resident model and rig.
     pub fn from_model(
         template: UnitTemplateId,

@@ -1,10 +1,10 @@
 //! Split Pack v13 descriptors (`BootDescriptor` in `boot` bucket, `MatchDescriptor` in
 //! `match_core` bucket) and deterministic logical resource link derivation.
 use crate::{
-    Appearance, Asset, Cue, CursorImage, DefaultKeymap, Error, GestureBinding, HeroArt, IconArt,
-    ItemFaceArt, Link, MapFrame, MinimapArt, ParticleSet, PoseCue, Result, Scale, ShopCatalog,
-    SoundBank, SourceMap, SourceModel, SourcePanorama, SourceParticle, SourceSnapshot, SourceSound,
-    Texture, Tier, World,
+    Appearance, Asset, BodyChange, BodyLimit, Cue, CursorImage, DefaultKeymap, Error,
+    GestureBinding, HeroArt, IconArt, ItemFaceArt, Link, MapFrame, MinimapArt, ParticleSet,
+    PoseCue, Result, Scale, ShopCatalog, SoundBank, SourceMap, SourceModel, SourcePanorama,
+    SourceParticle, SourceSnapshot, SourceSound, Texture, Tier, World,
     appearance::Portrait,
     schema::Id,
     texture::{Class, Role},
@@ -989,6 +989,8 @@ pub struct MatchDescriptor {
     pub forms: Vec<FormBinding>,
     /// In the order of what starts them, and of the moments of each.
     pub gestures: Vec<GestureBinding>,
+    pub body_changes: Vec<BodyChange>,
+    pub body_limits: Vec<BodyLimit>,
     pub pings: Vec<PingLook>,
     pub hero_demo: Option<HeroDemoAddon>,
 }
@@ -1005,6 +1007,8 @@ wire!(MatchDescriptor {
     selection_particles,
     forms,
     gestures,
+    body_changes,
+    body_limits,
     pings,
     hero_demo,
 });
@@ -1054,6 +1058,8 @@ impl MatchDescriptor {
             self.selection_particles.len(),
             self.forms.len(),
             self.gestures.len(),
+            self.body_changes.len(),
+            self.body_limits.len(),
             self.pings.len(),
         ];
         if counts.into_iter().any(|n| n > MAX_TABLE) {

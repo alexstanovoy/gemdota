@@ -1,11 +1,20 @@
 //! Every body of a frame as it is drawn: of units, of the fallen and of what lies about.
 use super::*;
+use dotaoss_proto::EffectView;
+use gemdota_engine::api::EffectChange;
 
 /// As far around a unit as anything of it reaches, in world units: nothing of it is left out of a
 /// picture that shows a part of that.
 const UNIT_RADIUS: u16 = 256;
 /// The same of what lies about, which is smaller than any hero.
 const PROP_RADIUS: u16 = 128;
+
+/// What there is to know of all units besides themselves.
+struct Told<'a> {
+    combat_meta: &'a BTreeMap<String, UnitCombatMeta>,
+    given: Given,
+    changed: Changed,
+}
 
 /// What a frame draws so far.
 struct Stage<'a> {
@@ -53,11 +62,11 @@ impl Stage<'_> {
         true
     }
 
-    /// Draw a unit in its pose, and turned as it has rolled.
+    /// Draw a unit in its pose, of its size and turned as it has rolled.
     fn draw_unit(&mut self, rig: &ActorRig, anim: &mut ActorAnim, unit: &UnitSample<'_>) {
         let [mut from, mut to] = unit
             .elevation_bracket(self.terrain)
-            .map(|z| at_height(z.raw, rig.scale));
+            .map(|z| at_height(z.raw, rig.scale * anim.size));
         if let Some(rolled) = &anim.rolled {
             [from.rotation, to.rotation] = rolled.over(unit.bracket()).map(|turn| turn.to_array());
         }
@@ -158,15 +167,19 @@ impl Cast {
         };
         let mut units: Vec<_> = frame.units().collect();
         units.sort_by_key(UnitSample::key);
-        let given = Given::read(&self.gestures, frame);
+        let told = Told {
+            combat_meta,
+            given: Given::read(&self.gestures, frame),
+            changed: self.changes.changed(frame),
+        };
         let mut staged = BTreeSet::new();
         for unit in units {
             let id = unit.observation().id;
-            if self.stage_unit(&mut stage, &unit, (combat_meta, &given), reached) {
+            if self.stage_unit(&mut stage, &unit, &told, reached) {
                 staged.insert(id);
             }
         }
-        self.stage_corpses(&mut stage, &staged, reached);
+        self.stage_corpses(&mut stage, &staged, &told.changed, reached);
         self.anims.retain(|id, _| staged.contains(id));
         self.stage_props(&mut stage, &staged);
         self.actors_capped = self.actors_capped.saturating_add(stage.capped);
@@ -180,7 +193,7 @@ impl Cast {
         &mut self,
         stage: &mut Stage<'_>,
         unit: &UnitSample<'_>,
-        (combat_meta, given): (&BTreeMap<String, UnitCombatMeta>, &Given),
+        told: &Told<'_>,
         reached: &mut dyn FnMut(ReachedMarker<'_>),
     ) -> bool {
         let obs = unit.observation();
@@ -207,13 +220,17 @@ impl Cast {
         }
         let scene = Scene {
             rig,
-            meta: combat_meta_of(look.template, combat_meta),
+            meta: combat_meta_of(look.template, told.combat_meta),
             unit,
             frame,
             recent_cast: frame.recent_cast(obs.id),
-            given,
+            given: &told.given,
+            changes: &self.changes,
         };
         anim.drive(&scene, &mut self.pose_errors, reached);
+        let of_it = (obs.template, &obs.effects[..]);
+        let changed = told.changed.get(&obs.id);
+        anim.size = size_of(&self.changes, frame, of_it, changed, rig.form_scale);
         anim.rolled = rig
             .roll
             .and_then(|radius| Rolled::along(frame.way(obs.id), f32::from(radius)));
@@ -230,14 +247,24 @@ impl Cast {
         &mut self,
         stage: &mut Stage<'_>,
         alive: &BTreeSet<EntityId>,
+        changed: &Changed,
         reached: &mut dyn FnMut(ReachedMarker<'_>),
     ) {
         let epoch = stage.frame.header().epoch;
         let rigs = &self.rigs;
+        let changes = &self.changes;
         let pose_errors = &mut self.pose_errors;
         self.corpses.retain(|&id, corpse| {
-            corpse.epoch == epoch
-                && (alive.contains(&id) || corpse.stage(stage, rigs, id, pose_errors, reached))
+            if corpse.epoch != epoch {
+                return false;
+            }
+            if alive.contains(&id) {
+                return true;
+            }
+            // All that made it larger has left it, and it is on its way back from that.
+            let of_it = (Some(corpse.template), &[][..]);
+            let size = size_of(changes, stage.frame, of_it, changed.get(&id), 1.0);
+            corpse.stage(stage, (rigs, size), id, pose_errors, reached)
         });
     }
 
@@ -367,6 +394,32 @@ impl Cast {
     }
 }
 
+/// How many times as large as usual a unit is with these effects on it, in a form that is so many
+/// times as large as the unit itself.
+fn size_of(
+    changes: &BodyChanges,
+    frame: &WorldFrame<'_>,
+    (template, effects): (Option<UnitTemplateId>, &[EffectView]),
+    changed: Option<&Vec<(EffectChange, i64)>>,
+    form: f32,
+) -> f32 {
+    let has_scepter = |id| {
+        let caster = frame.unit(id);
+        caster.is_some_and(|caster| has_scepter(frame.players(), caster.observation()))
+    };
+    let ticks_per_second = frame.rate().per_second() as f32;
+    changes.size(&SizedBody {
+        template,
+        effects,
+        changed: changed.map_or(&[], Vec::as_slice),
+        form,
+        now: frame.game_time().0,
+        since_told: frame.since_snapshot_q16() as f32 / 65536.0 / ticks_per_second,
+        ticks_per_second,
+        has_scepter: &has_scepter,
+    })
+}
+
 fn key_of(id: EntityId) -> InstanceKey {
     InstanceKey {
         slot: id.index(),
@@ -472,7 +525,7 @@ impl CorpseState {
     fn stage(
         &mut self,
         stage: &mut Stage<'_>,
-        rigs: &BTreeMap<Look, ActorRig>,
+        (rigs, size): (&BTreeMap<Look, ActorRig>, f32),
         id: EntityId,
         pose_errors: &mut u64,
         reached: &mut dyn FnMut(ReachedMarker<'_>),
@@ -499,7 +552,7 @@ impl CorpseState {
         anim.last_time = at;
         let ground = stage.terrain.height_at(self.pos).raw;
         let z = ground.saturating_sub(libm::roundf(sunk * 65536.0) as i32);
-        let transform = at_height(z, rig.scale);
+        let transform = at_height(z, rig.scale * size);
         stage.draw(StagedActor {
             rig,
             anim,

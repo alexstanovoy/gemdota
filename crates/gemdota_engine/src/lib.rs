@@ -76,11 +76,12 @@ pub mod api {
     };
     pub use super::values::Growth;
     pub use super::world::{
-        ActiveEffect, CastCommit, CourierCommand, EffectStream, Fact, GameTime, LatchedRun, Moment,
-        Occurrence, Perspective, RecentCast, ScanState, SceneBatch, SceneReader, SightCircle,
-        TickContext, UnitSample, Windup, World, WorldError, WorldFrame, ability_key,
-        collect_perspective_sight, has_non_attack_missile, is_attack_ability, is_attack_projectile,
-        is_cycloned, is_point_only_act, orb_launch_attackers, unit_controllable_by,
+        ActiveEffect, CastCommit, CourierCommand, EffectChange, EffectStream, Fact, GameTime,
+        LatchedRun, Moment, Occurrence, Perspective, RecentCast, ScanState, SceneBatch,
+        SceneReader, SightCircle, TickContext, UnitSample, Windup, World, WorldError, WorldFrame,
+        ability_key, collect_perspective_sight, has_non_attack_missile, is_attack_ability,
+        is_attack_projectile, is_cycloned, is_point_only_act, orb_launch_attackers,
+        unit_controllable_by,
     };
     pub use dotaoss_core::ShopAccess;
     pub const PRODUCT_SAFE: bool =

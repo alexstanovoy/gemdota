@@ -449,6 +449,8 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         selection_particles: cooked_effects.selection_particles,
         forms: cooked_units.form_bindings,
         gestures: crate::gestures::bindings()?,
+        body_changes: crate::bodies::changes()?,
+        body_limits: crate::bodies::limits(&catalog),
         pings: cooked_effects.pings,
         hero_demo,
     };

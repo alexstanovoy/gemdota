@@ -18,22 +18,24 @@ use gemdota_testkit::{
         world_actors::on_map,
     },
     expect, resolve_dota_dir,
-    stage::{ability_slot_of, order, settle, setup, teleport},
+    stage::{ability_slot_of, item_slot_of, order, settle, setup, teleport},
 };
 use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, sync::OnceLock};
 
 mod ball;
 mod gestures;
+mod sizes;
 
 const VIEWPORT: [u32; 2] = [1280, 720];
 /// An open spot on the middle lane before the base of Radiant, out of reach of its towers.
 const STAGE: [i32; 2] = [-3900, -3500];
 /// The heroes of all of these matches. One pack serves them all.
-const HEROES: [&str; 5] = [
+const HEROES: [&str; 6] = [
     "npc_dota_hero_alchemist",
     "npc_dota_hero_axe",
     "npc_dota_hero_bex",
     "npc_dota_hero_centaur",
+    "npc_dota_hero_clinkz",
     "npc_dota_hero_ogre_magi",
 ];
 
@@ -78,12 +80,17 @@ impl Played {
     /// Record a match in which `act` happens between these two, both at their last level and
     /// `apart` on either side of the stage.
     fn record(heroes: [HeroId; 2], apart: i32, act: impl FnOnce(&mut Self)) -> Recording {
-        let scratch = Scratch::new("bodies-recording");
-        let path = scratch.path().join("bodies.drp");
-        let played = Self::play(&path, heroes, |played| {
+        Self::record_from_start(heroes, |played| {
             played.go_on_stage(apart);
             act(played);
-        });
+        })
+    }
+
+    /// The same of two that are at home and have learned nothing yet.
+    fn record_from_start(heroes: [HeroId; 2], act: impl FnOnce(&mut Self)) -> Recording {
+        let scratch = Scratch::new("bodies-recording");
+        let path = scratch.path().join("bodies.drp");
+        let played = Self::play(&path, heroes, act);
         Recording {
             replay: fs::read(&path).expect("read the recorded match"),
             marks: played.marks,

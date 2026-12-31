@@ -1,64 +1,8 @@
 //! What the spells of a unit do to the way it stands and to what it holds.
 use super::*;
-use dotaoss_proto::{EffectId, EffectView, TetherHead, Ticks};
+use dotaoss_proto::TetherHead;
 
 const HERO: u32 = 7;
-
-/// What an ability has on the hero, for so many ticks if it is told.
-fn worn(ability: &str, lasts: Option<u32>) -> EffectView {
-    EffectView {
-        key: 0,
-        id: EffectId(1),
-        time: lasts.map(|n| dotaoss_proto::CooldownView {
-            left: Ticks::new(n),
-            total: Ticks::new(n),
-        }),
-        stacks: None,
-        caster: Some(EntityId::new(HERO, 0)),
-        inflictor: AbilityId::from_key(ability).map(Inflictor::Ability),
-        effective_controls: 0,
-    }
-}
-
-/// By which name of its model a hero with this effect stands, if the model has every name.
-fn posture_of(hero: &str, effect: EffectView) -> Option<String> {
-    let mut heroes = dotaoss_core::HEROES.iter();
-    let own = heroes.find(|own| {
-        own.key
-            .rsplit_once("_hero_")
-            .is_some_and(|(_, own)| own == hero)
-    });
-    let unit = UnitView {
-        template: UnitTemplateId::from_key(own.expect("a hero").key),
-        ..crate::forms::tests::unit(HERO, vec![effect], Vec::new())
-    };
-    posture(|name| Some(name.to_owned()), &unit)
-}
-
-#[test]
-fn who_has_cast_on_itself_stands_by_the_name_of_the_ability() {
-    let links = |lasts| posture_of("razor", worn("razor_static_link", lasts));
-    assert_eq!(links(None).as_deref(), Some("static_link"));
-    assert_eq!(links(Some(30)).as_deref(), Some("static_link"));
-}
-
-#[test]
-fn what_a_hero_always_has_does_not_change_how_it_stands() {
-    let thirsts = |lasts| {
-        let effect = worn("bloodseeker_thirst", lasts);
-        posture_of("bloodseeker", effect)
-    };
-    assert_eq!(thirsts(None), None);
-}
-
-#[test]
-fn what_another_unit_has_put_on_a_hero_does_not_change_how_it_stands() {
-    let effect = EffectView {
-        caster: Some(EntityId::new(HERO + 1, 0)),
-        ..worn("razor_static_link", Some(30))
-    };
-    assert_eq!(posture_of("axe", effect), None);
-}
 
 fn tether(returning: bool) -> TetherView {
     let hook = AbilityId::from_key("pudge_meat_hook").expect("an ability");
@@ -134,6 +78,7 @@ fn channel_and_cast_elapsed_convert_beats_and_ticks_without_unit_mismatch() {
         skin: 0,
         is_hero: true,
         scale: 1.0,
+        form_scale: 1.0,
         roll: None,
         poses: Vec::new(),
         bounds_height: 100.0,

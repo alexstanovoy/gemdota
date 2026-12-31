@@ -170,8 +170,8 @@ const SHINES: [(&str, Area, [f64; 2]); 3] = [
         [1010, 440, 55, 80],
         [0.655, 0.995],
     ),
-    ("terrorblade_reflection", [890, 535, 95, 67], [0.65, 0.95]),
-    ("terrorblade_reflection", [880, 480, 70, 65], [0.66, 0.95]),
+    ("terrorblade_reflection", [882, 533, 113, 80], [0.65, 0.95]),
+    ("terrorblade_reflection", [870, 467, 83, 77], [0.66, 0.95]),
 ];
 
 #[test]

@@ -1,5 +1,8 @@
 //! What the code of the game has bodies do, where no script of it says so.
-use crate::wire::{wire, wire_enum};
+use crate::{
+    Scale,
+    wire::{wire, wire_enum},
+};
 
 /// A pose parameter of a model that the code of the game moves.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +19,45 @@ wire!(PoseCue {
     modifier,
     value_bp
 });
+
+/// What a modifier does to the body of who has it on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BodyChange {
+    /// By its name in the game.
+    pub modifier: String,
+    /// The ability or the item it is from, where another one puts it on as well.
+    pub source: Option<String>,
+    /// How much larger the body is, in ten-thousandths, and how much more for each stack.
+    pub size_bp: i32,
+    pub size_bp_per_stack: i32,
+    /// How long the body takes to its new size, if not as long as with most.
+    pub millis: Option<u32>,
+    /// How long it stays of that size. Then this fades until the modifier ends.
+    pub full_millis: Option<u32>,
+    /// Whether it only is so for a caster with a Scepter.
+    pub takes_scepter: bool,
+    /// The modifier of activities by which its model has other sequences meanwhile.
+    pub word: Option<String>,
+}
+wire!(BodyChange {
+    modifier,
+    source,
+    size_bp,
+    size_bp_per_stack,
+    millis,
+    full_millis,
+    takes_scepter,
+    word
+});
+
+/// How many times as large as usual the body of a unit gets at the most.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyLimit {
+    /// The unit, by its name in the game.
+    pub unit: String,
+    pub most: Scale,
+}
+wire!(BodyLimit { unit, most });
 
 /// What a gesture belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

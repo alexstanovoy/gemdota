@@ -26,6 +26,7 @@ fn rig(rare: Option<(&'static str, &'static str, u32, bool)>) -> ActorRig {
         skin: 0,
         is_hero: true,
         scale: 1.0,
+        form_scale: 1.0,
         roll: None,
         poses: Vec::new(),
         bounds_height: 100.0,

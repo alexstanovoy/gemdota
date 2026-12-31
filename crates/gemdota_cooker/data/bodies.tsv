@@ -1,0 +1,63 @@
+# What modifiers do to the body of who has them on, in Dota 7.42a: how much larger they make it, and by
+# which word its model has other sequences for as long as they last. Both are in the code of each modifier,
+# and the numbers in the scripts of its ability or item.
+#
+# Sizes add up, to MaxModelScaleMultiplier of the unit if it has one. What comes with another body is in
+# forms.tsv. Left out: the golem of Warlock, whose manahealthboost is zero in this version, and words that
+# follow from the speed of a unit or from its flight, which the match tells by itself.
+#
+# modifier, by how many percent the body is larger, the word (- for none of either), and then, where it
+# applies: source= with the ability or the item, if another one puts the same modifier on; per_stack= with
+# as many percent more for each stack; seconds= that the body takes to its new size, if not 2.5; full= with
+# the seconds after which all of that begins to fade until the modifier ends; and scepter, if it only does
+# so for a caster with a Scepter.
+modifier_alchemist_chemical_rage	-	chemical_rage
+modifier_bex_engorge	30	-	seconds=0.2
+modifier_black_king_bar_immune	30	-
+modifier_black_king_bar_immune	40	-	source=item_minotaur_horn
+modifier_bloodseeker_thirst_speed	-	thirst
+modifier_bristleback_bristleback_active	-	bristleback
+modifier_bristleback_warpath	1	-	per_stack=5
+modifier_broodmother_spin_web	-	web
+modifier_chaos_knight_armageddon_charge	-	armageddon_charge
+modifier_clinkz_wind_walk	-	windwalk
+modifier_dark_seer_surge	-	surge
+modifier_dazzle_nothl_projection_physical_body_debuff	-	nothl_voyage
+modifier_doom_bringer_devour	-	doom_devour
+modifier_earthshaker_enchant_totem	-	enchant_totem
+modifier_hoodwink_scurry_active	-	scurry
+modifier_huskar_berserkers_blood_shard	-	berserkers_blood
+modifier_kez_shodo_sai_parry	-	parry
+modifier_legion_commander_press_the_attack	-	press_the_attack
+modifier_marci_unleash_flurry	-	unleash
+modifier_marci_unleash_flurry_cooldown	-	unleash_recharge
+modifier_mars_arena_of_blood_regen	-	arena_of_blood
+modifier_mars_bulwark_active	-	bulwark
+modifier_medusa_split_shot	-	split_shot
+modifier_metamorphic_mandible_active	-20	-
+modifier_monkey_king_fur_army_soldier	-	fur_army_soldier
+modifier_nyx_assassin_vendetta	-	vendetta
+modifier_ogre_magi_bloodlust	25	-
+modifier_phantom_lancer_doppelwalk_phase	-	doppelwalk
+modifier_primal_beast_colossal	0	-	per_stack=1.1
+modifier_primal_beast_onslaught_movement_adjustable	-	onslaught_movement
+modifier_primal_beast_onslaught_windup	-	onslaught_windup
+modifier_rattletrap_jetpack	-	jetpack
+modifier_razor_static_link_buff	-	static_link
+modifier_ringmaster_strongman_tonic_buff	30	-	seconds=0.1	full=4
+modifier_shredder_chakram_disarm	-	chakram
+modifier_skeleton_king_reincarnation_scepter_active	25	-
+modifier_slardar_sprint	-	sprint
+modifier_slark_shadow_dance	-	shadow_dance
+modifier_snapfire_mortimer_kisses	-	fast_launches
+modifier_spectre_shadow_step_illusion	-	shadow_step
+modifier_storm_spirit_electric_rave	-	overload
+modifier_storm_spirit_overload	-	overload
+modifier_templar_assassin_meld	-	meld
+modifier_terrorblade_reflection_invulnerability	25	-
+modifier_tinker_laser_blind	-15	-	scepter
+modifier_treant_super_bloom	40	overgrowth
+modifier_ursa_enrage	20	-
+modifier_weaver_shukuchi	-	shukuchi
+modifier_windrunner_focusfire	-	focusfire
+modifier_windrunner_windrun	-	windrun

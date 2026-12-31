@@ -29,6 +29,8 @@ pub struct UnitTemplate {
     pub base_class: Option<String>,
     pub scale: Scale,
     pub loadout_scale: Scale,
+    /// How many times as large as usual it gets at the most (`MaxModelScaleMultiplier` KV).
+    pub most_scale: Option<Scale>,
     pub placement: Option<Placement>,
     pub anim: AnimBindings,
     pub hero_meta: Option<HeroScriptMeta>,
@@ -140,6 +142,8 @@ impl Catalog {
                 Some(raw) => scale(raw)?,
                 None => model_scale,
             };
+            let most_scale = inherit(&definitions, name, "MaxModelScaleMultiplier")?;
+            let most_scale = most_scale.map(self::scale).transpose()?;
             let class = entry.nonempty("BaseClass");
             let counts_as_hero = class_name(class).is_some_and(|name| HERO_CLASSES.contains(&name));
             let scale = if hero.is_some() || counts_as_hero {
@@ -190,6 +194,7 @@ impl Catalog {
                 wearables,
                 scale,
                 loadout_scale,
+                most_scale,
                 placement: None,
                 anim,
                 hero_meta,
@@ -279,6 +284,7 @@ impl Catalog {
                     wearables: Vec::new(),
                     scale: Scale::ONE,
                     loadout_scale: Scale::ONE,
+                    most_scale: None,
                     placement: Some(placement),
                     anim: AnimBindings::default(),
                     hero_meta: None,

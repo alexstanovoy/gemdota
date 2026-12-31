@@ -2,8 +2,7 @@ use super::*;
 use crate::world::tests::test_unit;
 use alloc::vec;
 use dotaoss_proto::{
-    AbilityId, Angle, CooldownView, EffectView, Fixed, ForcedPhase, ForcedView, SlotId, Team, Tick,
-    Ticks, UnitKind,
+    AbilityId, Angle, Fixed, ForcedPhase, ForcedView, SlotId, Team, Tick, Ticks, UnitKind,
 };
 
 const TICK_MICROS: i64 = 100_000;
@@ -45,6 +44,11 @@ fn cast(caster: u32) -> EventKind {
 /// What happened to unit 1 and unit 2 over these ticks, each with the units in view and what is
 /// told on it.
 fn moments(ticks: Vec<(Vec<UnitView>, Vec<EventKind>)>) -> [Vec<(Moment, i64)>; 2] {
+    let moments = recorded(ticks);
+    [1, 2].map(|index| moments.of(id(index)).collect())
+}
+
+fn recorded(ticks: Vec<(Vec<UnitView>, Vec<EventKind>)>) -> Moments {
     let rate = TickRate::new(10).expect("a rate");
     let mut moments = Moments::default();
     let mut before: Option<WorldView> = None;
@@ -58,7 +62,7 @@ fn moments(ticks: Vec<(Vec<UnitView>, Vec<EventKind>)>) -> [Vec<(Moment, i64)>; 
         moments.record(before.as_ref(), &view, &events, now, rate);
         before = Some(view);
     }
-    [1, 2].map(|index| moments.of(id(index)).collect())
+    moments
 }
 
 /// An effect that is so many ticks old, of so many that it lasts.
@@ -75,6 +79,124 @@ fn effect(key: u32, stacks: Option<u32>, age: Option<[u32; 2]>) -> EffectView {
         inflictor: Some(stomp()),
         effective_controls: 0,
     }
+}
+
+/// How the effects on unit 1 change over ticks on which it has these, or is not in view: how many
+/// it held before and after, and on which tick.
+fn changes(ticks: Vec<Option<Vec<EffectView>>>) -> Vec<(Option<u32>, Option<u32>, i64)> {
+    let ticks = ticks.into_iter().map(|effects| {
+        let unit = effects.map(|effects| UnitView { effects, ..unit(1) });
+        (unit.into_iter().collect(), vec![])
+    });
+    let moments = recorded(ticks.collect());
+    let told = moments.changes().map(|(unit, change, at)| {
+        assert_eq!((unit, change.effect), (id(1), EffectId(5)));
+        assert_eq!(change.inflictor, Some(stomp()));
+        (change.before, change.after, at / TICK_MICROS)
+    });
+    told.collect()
+}
+
+#[test]
+fn an_effect_that_comes_grows_and_goes_is_told_of_each_time() {
+    let told = changes(vec![
+        Some(vec![]),
+        Some(vec![effect(1, None, Some([0, 9]))]),
+        Some(vec![
+            effect(1, None, Some([1, 9])),
+            effect(2, Some(1), None),
+        ]),
+        Some(vec![effect(2, Some(3), None)]),
+    ]);
+    let expected = [
+        (None, Some(0), 1),
+        (None, Some(1), 2),
+        (Some(0), None, 3),
+        (Some(1), Some(3), 3),
+    ];
+    assert_eq!(told, expected);
+}
+
+#[test]
+fn an_effect_that_lasts_anew_has_not_changed() {
+    let told = changes(vec![
+        Some(vec![effect(1, None, None)]),
+        Some(vec![effect(1, None, Some([0, 9]))]),
+        Some(vec![effect(1, None, Some([0, 9]))]),
+    ]);
+    assert_eq!(told, []);
+}
+
+/// So it is after a jump, and when a unit steps out of the fog.
+#[test]
+fn an_effect_seen_for_the_first_time_began_when_its_clock_says() {
+    let aged = |age| vec![effect(1, None, Some([age, 90])), effect(2, None, None)];
+    assert_eq!(changes(vec![Some(aged(3))]), [(None, Some(0), -3)]);
+    let out_of_the_fog = changes(vec![None, None, None, Some(aged(2))]);
+    assert_eq!(out_of_the_fog, [(None, Some(0), 1)]);
+    assert_eq!(changes(vec![Some(aged(51))]), []);
+}
+
+#[test]
+fn what_has_no_clock_is_new_on_a_new_unit_if_it_follows_a_cast() {
+    let image = || UnitView {
+        effects: vec![effect(1, None, None)],
+        ..unit(1)
+    };
+    let told = |events| {
+        let ticks = vec![(vec![], vec![]), (vec![], events), (vec![image()], vec![])];
+        let moments = recorded(ticks);
+        let told = moments.changes().map(|(.., at)| at / TICK_MICROS);
+        told.collect::<Vec<_>>()
+    };
+    assert_eq!(told(vec![cast(2)]), [2]);
+    assert!(told(vec![]).is_empty());
+}
+
+/// Unit 1 on ticks on which it is up or not, by its place along an axis.
+fn way(ticks: &[(i32, bool)]) -> Vec<(i32, u16)> {
+    let mut moments = Moments::default();
+    for (tick, &(x, is_up)) in ticks.iter().enumerate() {
+        let mut unit = unit(1);
+        unit.pos.x = Fixed { raw: x };
+        unit.facing = Angle { brads: tick as u16 };
+        let view = WorldView {
+            units: vec![unit],
+            ..WorldView::default()
+        };
+        moments.follow(&view, |_| is_up);
+    }
+    let way = moments.way(id(1)).iter();
+    way.map(|spot| (spot.xy[0], spot.facing)).collect()
+}
+
+#[test]
+fn the_way_of_a_unit_begins_once_it_is_up_and_goes_on_as_it_moves() {
+    let ticks = [(1, false), (2, true), (2, true), (5, true), (7, true)];
+    assert_eq!(way(&ticks), [(2, 1), (5, 3), (7, 4)]);
+    assert_eq!(way(&[(1, true), (2, false)]), []);
+}
+
+#[test]
+fn a_way_without_an_end_leaves_out_how_it_began() {
+    let last = MAX_WAY as i32 * 3;
+    let ticks: Vec<_> = (0..=last).map(|x| (x, true)).collect();
+    let way = way(&ticks);
+    assert!(way.len() <= MAX_WAY);
+    assert_eq!(way.last().map(|&(x, _)| x), Some(last));
+}
+
+#[test]
+fn a_change_is_kept_for_five_seconds() {
+    let after = |ticks| {
+        let mut told = vec![Some(vec![]), Some(vec![effect(1, None, None)])];
+        told.extend(core::iter::repeat_n(
+            Some(vec![effect(1, None, None)]),
+            ticks,
+        ));
+        changes(told).len()
+    };
+    assert_eq!([after(50), after(51)], [1, 0]);
 }
 
 fn acting(phase: ActionPhase, since: u32) -> UnitView {
@@ -214,37 +336,4 @@ fn a_moment_is_kept_for_two_seconds() {
         own.len()
     };
     assert_eq!([after(20), after(21)], [1, 0]);
-}
-
-/// Unit 1 on ticks on which it is up or not, by its place along an axis.
-fn way(ticks: &[(i32, bool)]) -> Vec<(i32, u16)> {
-    let mut moments = Moments::default();
-    for (tick, &(x, is_up)) in ticks.iter().enumerate() {
-        let mut unit = unit(1);
-        unit.pos.x = Fixed { raw: x };
-        unit.facing = Angle { brads: tick as u16 };
-        let view = WorldView {
-            units: vec![unit],
-            ..WorldView::default()
-        };
-        moments.follow(&view, |_| is_up);
-    }
-    let way = moments.way(id(1)).iter();
-    way.map(|spot| (spot.xy[0], spot.facing)).collect()
-}
-
-#[test]
-fn the_way_of_a_unit_begins_once_it_is_up_and_goes_on_as_it_moves() {
-    let ticks = [(1, false), (2, true), (2, true), (5, true), (7, true)];
-    assert_eq!(way(&ticks), [(2, 1), (5, 3), (7, 4)]);
-    assert_eq!(way(&[(1, true), (2, false)]), []);
-}
-
-#[test]
-fn a_way_without_an_end_leaves_out_how_it_began() {
-    let last = MAX_WAY as i32 * 3;
-    let ticks: Vec<_> = (0..=last).map(|x| (x, true)).collect();
-    let way = way(&ticks);
-    assert!(way.len() <= MAX_WAY);
-    assert_eq!(way.last().map(|&(x, _)| x), Some(last));
 }
