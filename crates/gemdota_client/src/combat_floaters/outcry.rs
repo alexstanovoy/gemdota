@@ -117,6 +117,12 @@ impl Outcries {
         self.known.clear();
     }
 
+    /// Forgets what began by this time. It is not thrown up again when the picture gets there once
+    /// more.
+    pub fn forget_begun(&mut self, until: i64) {
+        self.known.retain(|outcry| outcry.at > until);
+    }
+
     /// Takes down what was thrown up over which units at this time.
     pub fn hear(&mut self, at: i64, cries: impl IntoIterator<Item = (EntityId, Cry)>) {
         for (over, cry) in cries {
@@ -140,14 +146,17 @@ impl Outcries {
         self.known.iter().any(waiting)
     }
 
-    /// What is in the air at `now`, each where `find` had the unit when it was thrown up.
+    /// What is in the air at `now`, each where `find` had the unit when it was thrown up. Over one that
+    /// was out of sight then nothing is, wherever it comes into sight later.
     pub fn aloft(&mut self, now: i64, find: impl Fn(EntityId) -> Option<[f32; 3]>) -> Vec<Marker> {
-        self.known
-            .retain(|outcry| now - outcry.at < outcry.cry.micros());
-        let begun = self.known.iter_mut().filter(|outcry| outcry.at <= now);
-        for outcry in begun {
-            outcry.place = outcry.place.or_else(|| find(outcry.over));
-        }
+        self.known.retain_mut(|outcry| {
+            let has_begun = outcry.at <= now;
+            if has_begun {
+                outcry.place = outcry.place.or_else(|| find(outcry.over));
+            }
+            let is_over = now - outcry.at >= outcry.cry.micros();
+            !has_begun || (outcry.place.is_some() && !is_over)
+        });
         let shown = self.known.iter().rev().filter(|outcry| outcry.at <= now);
         let markers = shown.filter_map(|outcry| {
             Some(Marker {
@@ -234,6 +243,19 @@ mod tests {
         assert_eq!(places(1_700_000, Some([9.0; 3])), [[2.0; 3]]);
         assert_eq!(places(2_499_999, None), [[2.0; 3]]);
         assert_eq!(places(2_500_000, None), [[0.0; 3]; 0]);
+        assert!(!outcries.wait_for(FOE));
+    }
+
+    #[test]
+    fn what_was_out_of_sight_as_it_was_struck_has_nothing_thrown_up_when_it_comes_into_sight() {
+        let mut outcries = Outcries::default();
+        outcries.hear(1_000_000, [(FOE, Cry::Critical(5))]);
+        let mut count = |now, is_seen: bool| {
+            let place = |_| is_seen.then_some([4.0; 3]);
+            outcries.aloft(now, place).len()
+        };
+        assert_eq!([count(900_000, false), count(1_100_000, false)], [0, 0]);
+        assert_eq!(count(1_200_000, true), 0);
         assert!(!outcries.wait_for(FOE));
     }
 

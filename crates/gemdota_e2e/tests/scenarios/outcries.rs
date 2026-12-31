@@ -6,9 +6,11 @@ use super::{
     hud_heroes::{demo_of, expect_that},
     inspection::with_frame,
     screen::{Screen, at},
+    squads::{BARE, tap},
 };
 use dotaoss_proto::{Cheat, EntityId, HeroId, Target, Team, UnitView, Vec2};
 use gemdota_engine::api::{Action, Input};
+use gemdota_testkit::{Expected, expect};
 
 /// Frames of ten seconds, in which dozens of blows are struck.
 const LONG: usize = 600;
@@ -124,6 +126,50 @@ fn a_critical_blow_writes_its_number_in_red_over_whom_it_struck() {
     let red = fight.strike(&look, NUMBER);
     fight.screen.save("critical_blow");
     expect_that(red, red > NUMBER, "a red number under the bar of the enemy");
+}
+
+/// When the words of critical blows that are in the air were thrown up.
+fn words(screen: &Screen) -> Vec<i64> {
+    let live = screen.presenter.client().live_effects();
+    let words = live.filter(|effect| {
+        effect.tree.definition.path.ends_with("/msg_crit.vpcf") && !effect.is_let_go()
+    });
+    words.map(|effect| effect.start.at.micros()).collect()
+}
+
+/// The match stands still behind the menu, so a number that was in the air is not over by the time
+/// the menu closes. It would come up once more, from its middle.
+#[test]
+fn a_number_that_the_menu_covered_does_not_come_up_again_after_it() {
+    let _gpu = super::gpu_permit();
+    let heroes = [HeroId::JUGGERNAUT; 2];
+    let mut fight = Fight::of(heroes, &["item_greater_crit"], &[]);
+    let look = Look {
+        before: 20,
+        over: 158,
+        reach: [70, 22],
+    };
+    fight.strike(&look, 250);
+    let screen = &mut fight.screen;
+    tap(screen, "F9", BARE);
+    wait(screen, 10);
+    let paused = words(screen).len();
+    let now = at(screen.now);
+    screen.presenter.client_mut().open_dashboard_over_match(now);
+    wait(screen, 20);
+    screen.save("menu_over_a_critical_blow");
+    let covered = words(screen).len();
+    screen.click(&["ReturnToGameButton"], 20);
+    screen.save("critical_blow_after_the_menu");
+    expect_that(
+        (paused, covered),
+        paused > 0 && covered == 0,
+        "the number stands in the air in a pause, and the menu covers it",
+    );
+    expect(
+        words(screen).len(),
+        Expected::contract("it was seen, and does not come up again", 0),
+    );
 }
 
 #[test]

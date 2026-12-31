@@ -170,6 +170,7 @@ impl Client {
                 )?;
                 (true, wo)
             } else {
+                self.floaters.look_away(game_micros);
                 (false, OverlayFrame::default())
             };
             let effects_span = tracing::trace_span!("effects").entered();

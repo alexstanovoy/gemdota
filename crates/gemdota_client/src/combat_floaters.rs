@@ -607,6 +607,12 @@ impl CombatFloaters {
         self.remember(stage);
     }
 
+    /// The match goes on at this time out of sight. What is thrown up meanwhile was not seen, and
+    /// what was in the air does not come up from its middle once the match is in sight again.
+    pub(crate) fn look_away(&mut self, now: i64) {
+        self.outcries.forget_begun(now);
+    }
+
     /// What the blows of the picture throw up over whom they were struck at.
     pub(crate) fn outcries(&mut self, stage: &Stage<'_>) -> Vec<Marker> {
         let mut outcries = std::mem::take(&mut self.outcries);
@@ -625,6 +631,7 @@ impl CombatFloaters {
         // It went back, so what is on screen has not happened yet.
         if now < self.now {
             self.numbers.clear();
+            self.outcries.forget_begun(self.now);
         }
         self.now = now;
         self.numbers.retain(|number| !number.gone(now));
@@ -801,7 +808,7 @@ impl CombatFloaters {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{outcry::Cry, *};
 
     const TARGET: EntityId = EntityId::new(7, 1);
     const CREEP: Spot = Spot {
@@ -1309,6 +1316,24 @@ mod tests {
         assert_eq!(shown((1, 1), 4100), 1);
         assert_eq!(shown((1, 1), 3999), 0);
         assert_eq!([shown((1, 2), 4100), shown((2, 1), 4100)], [0, 0]);
+    }
+
+    #[test]
+    fn the_picture_going_back_takes_the_words_it_has_shown_and_none_that_are_yet_to_come() {
+        let mut bench = Bench::new();
+        let floaters = &mut bench.0;
+        floaters.turn_to((1, 1), 4_000_000);
+        for at in [3_900_000, 4_200_000] {
+            floaters.outcries.hear(at, [(TARGET, Cry::Miss)]);
+        }
+        let mut aloft = |now: i64| {
+            floaters.turn_to((1, 1), now);
+            let words = floaters.outcries.aloft(now, |_| Some([0.0; 3]));
+            words.iter().map(|word| word.key).collect::<Vec<_>>()
+        };
+        assert_eq!(aloft(4_000_000), [0]);
+        assert_eq!(aloft(3_950_000), [0_u64; 0]);
+        assert_eq!(aloft(4_300_000), [1]);
     }
 
     #[test]
