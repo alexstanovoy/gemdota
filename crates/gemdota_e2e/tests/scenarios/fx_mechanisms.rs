@@ -190,10 +190,35 @@ pub(super) fn record_custom(
     act: impl FnOnce(&mut Client, &mut Client),
     during: impl FnMut(u32, &mut Client, &mut Client),
 ) -> Recorded {
-    record_custom_levels(cfg, true, prepare, act, during)
+    record_custom_levels(
+        Server::solo_cheats_recording,
+        cfg,
+        true,
+        prepare,
+        act,
+        during,
+    )
+}
+
+/// The same in a whole match, with all that stands on the main map.
+pub(super) fn record_match(
+    cfg: RecordSetup<'_>,
+    prepare: impl FnOnce(&mut Client, &mut Client),
+    act: impl FnOnce(&mut Client, &mut Client),
+    during: impl FnMut(u32, &mut Client, &mut Client),
+) -> Recorded {
+    record_custom_levels(
+        Server::match_cheats_recording,
+        cfg,
+        true,
+        prepare,
+        act,
+        during,
+    )
 }
 
 fn record_custom_levels(
+    serve: fn(PathBuf) -> Server,
     cfg: RecordSetup<'_>,
     max_abilities: bool,
     prepare: impl FnOnce(&mut Client, &mut Client),
@@ -210,7 +235,7 @@ fn record_custom_levels(
     } = cfg;
     let scratch = Scratch::new(&format!("fxm_{id}"));
     let path = scratch.join("match.drp");
-    let server = Server::solo_cheats_recording(path.clone());
+    let server = serve(path.clone());
     let mut players = server.playing([hero_id(caster_key), hero_id(VICTIM)]);
     let [caster, victim] = &mut players;
 
@@ -544,6 +569,7 @@ fn record_invoker_chaos_meteor() -> Recorded {
     // Wex rank 1 (travel_distance = 465u, 1.55s roll after 1.3s fall -> crumble around 2.85s..3.5s)
     // matches the build 7029 capture and keeps both rolling boulder and crumble on stage.
     record_custom_levels(
+        Server::solo_cheats_recording,
         RecordSetup {
             id: "invoker_chaos_meteor",
             caster_key: "npc_dota_hero_invoker",

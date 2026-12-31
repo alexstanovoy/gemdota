@@ -24,7 +24,10 @@ use gemdota_testkit::{
         unit_by_key, vec2_stage,
     },
 };
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
 const HEROES: &[&str] = &[
     "npc_dota_hero_abaddon",
@@ -71,11 +74,11 @@ fn pack_dir(native: &NativeHarness) -> &'static PathBuf {
 
 /// An effect as it runs at some moment.
 #[derive(Clone, Debug)]
-struct Live {
+pub(super) struct Live {
     name: String,
     /// When it began, in milliseconds.
     since: i64,
-    points: Vec<[f32; 3]>,
+    pub(super) points: Vec<[f32; 3]>,
     /// The way its first point faces.
     ahead: [f32; 3],
 }
@@ -98,7 +101,7 @@ struct Drawn {
     is_held: bool,
 }
 
-struct Shot {
+pub(super) struct Shot {
     pixels: Vec<u8>,
     live: Vec<Live>,
     drawn: Vec<Drawn>,
@@ -108,17 +111,17 @@ struct Shot {
 }
 
 impl Shot {
-    fn of(&self, name: &str) -> Vec<&Live> {
+    pub(super) fn of(&self, name: &str) -> Vec<&Live> {
         let named = |live: &&Live| live.name == name;
         self.live.iter().filter(named).collect()
     }
 
     /// The one of them that began last.
-    fn last(&self, name: &str) -> Option<&Live> {
+    pub(super) fn last(&self, name: &str) -> Option<&Live> {
         self.of(name).into_iter().max_by_key(|live| live.since)
     }
 
-    fn drawn(&self, name: &str) -> u32 {
+    pub(super) fn drawn(&self, name: &str) -> u32 {
         let named = self.drawn.iter().filter(|drawn| drawn.root == name);
         named.map(|drawn| drawn.count).sum()
     }
@@ -133,7 +136,7 @@ impl Shot {
             .collect()
     }
 
-    fn body(&self, key: &str) -> [f32; 2] {
+    pub(super) fn body(&self, key: &str) -> [f32; 2] {
         let body = self.bodies.iter().find(|body| body.key == key);
         body.unwrap_or_else(|| panic!("no {key} is there")).at
     }
@@ -145,7 +148,7 @@ fn name_of(system: &str) -> String {
 }
 
 /// From the middle of the stage.
-fn on_stage([x, y, _]: [f32; 3]) -> [f32; 2] {
+pub(super) fn on_stage([x, y, _]: [f32; 3]) -> [f32; 2] {
     let middle = on_map(STAGE).map(|axis| axis as f32);
     [x - middle[0], y - middle[1]]
 }
@@ -203,10 +206,21 @@ fn shot_of(viewer: &Viewer, pixels: Vec<u8>) -> Shot {
 
 /// The match before the order, and so many milliseconds after it.
 fn film(id: &str, rec: &Recorded, moments: &[u32]) -> (Shot, Vec<Shot>) {
+    let pack = pack_dir(native_harness());
+    film_at(STAGE, pack, id, rec, moments)
+}
+
+/// The same of some other place, with some other pack.
+pub(super) fn film_at(
+    looks_at: [i32; 2],
+    pack: &Path,
+    id: &str,
+    rec: &Recorded,
+    moments: &[u32],
+) -> (Shot, Vec<Shot>) {
     let native = native_harness();
-    let pack = pack_dir(native);
     let before = spec_before(id, rec, pack);
-    let mut viewer = Viewer::with_screen(native, &before, STAGE, VIEWPORT);
+    let mut viewer = Viewer::with_screen(native, &before, looks_at, VIEWPORT);
     viewer.seek(before.play_from_tick.expect("a tick before the order"));
     let mut take = |spec: &FrameSpec, name: String| {
         viewer.film_to(spec, |_| {});
@@ -228,7 +242,7 @@ fn film(id: &str, rec: &Recorded, moments: &[u32]) -> (Shot, Vec<Shot>) {
 }
 
 /// Who acts, where they and the other one stand, and for how many ticks.
-fn setup_of<'a>(
+pub(super) fn setup_of<'a>(
     id: &'a str,
     caster_key: &'a str,
     [caster_pos, victim_pos]: [[i32; 2]; 2],
@@ -244,7 +258,7 @@ fn setup_of<'a>(
     }
 }
 
-fn cast(caster: &mut Client, hero: &str, ability: &str, target: Target) {
+pub(super) fn cast(caster: &mut Client, hero: &str, ability: &str, target: Target) {
     let slot = slot_of(unit_by_key(caster, hero), ability);
     order(caster, Action::Cast(slot, target));
 }
