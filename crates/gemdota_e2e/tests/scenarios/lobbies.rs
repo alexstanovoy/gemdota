@@ -913,6 +913,17 @@ fn the_room_of_a_service_shows_seats_ready_players_and_the_controls_of_its_host(
         rows.iter().all(is_clear),
         "name, mark and cross stand beside each other, whatever the name is",
     );
+    let is_red = rows.map(|(_, [_, _, cross])| {
+        let pixels = screen.colours(cross.map(|edge| edge as usize));
+        pixels.iter().any(|&[r, g, _]| r > 90 && r / 2 > g)
+    });
+    expect(
+        is_red,
+        Expected::contract(
+            "to get up is not marked like the removal of another player",
+            [false, true, true, true],
+        ),
+    );
     let unseated = ["Unseated0", "Unseated1"].map(|row| place(&screen, &["Lobby", row]));
     let list = place(&screen, &["Lobby", "UnassignedPlayersList"]);
     expect_that(
@@ -930,13 +941,44 @@ fn a_reason_against_a_lobby_stands_beside_the_buttons_of_its_dialog() {
     screen.click(&["LobbySettings", "CreateButton"], 0);
     service.answer(&mut screen, Err(service::FaultKind::BadLobbyName));
     screen.save("service_lobby_refused");
-    let problem = place(&screen, &["LobbySettings", "LobbyProblem"]);
-    let button = place(&screen, &["LobbySettings", "CreateButton"]);
+    let parts = ["BottomDivider", "LobbyProblem", "CreateButton"];
+    let [line, problem, button] = parts.map(|part| place(&screen, &["LobbySettings", part]));
     expect_that(
-        (problem, button),
-        is_shown(&screen, &["LobbySettings", "LobbyProblem"]) && is_clear_of(problem, button),
-        "the reason is not under the button",
+        (line, problem, button),
+        is_shown(&screen, &["LobbySettings", "LobbyProblem"])
+            && is_clear_of(problem, button)
+            && line[1] + line[3] <= problem[1],
+        "the reason lies neither on the line over the buttons nor under a button",
     );
+    let contrast = contrast(&screen, problem);
+    expect_that(
+        contrast,
+        contrast >= READABLE_CONTRAST,
+        "it can be read as well as WCAG 2 asks of text of its size (success criterion 1.4.3)",
+    );
+}
+
+/// The least contrast of text and what is behind it that WCAG 2 has for level AA.
+const READABLE_CONTRAST: f32 = 4.5;
+
+/// How much the brightest pixel of a place stands out from the darkest one, as WCAG 2 counts it.
+fn contrast(screen: &Screen, place: [i32; 4]) -> f32 {
+    let linear = |channel: u8| {
+        let channel = f32::from(channel) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            libm::powf((channel + 0.055) / 1.055, 2.4)
+        }
+    };
+    let luminance =
+        |[r, g, b]: [u8; 3]| 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b);
+    let pixels = screen.colours(place.map(|edge| edge as usize));
+    let light = pixels.into_iter().map(luminance);
+    let (darkest, brightest) = light.fold((1.0f32, 0.0f32), |(low, high), light| {
+        (low.min(light), high.max(light))
+    });
+    (brightest + 0.05) / (darkest + 0.05)
 }
 
 #[test]

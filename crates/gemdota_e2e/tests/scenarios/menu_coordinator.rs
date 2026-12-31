@@ -173,6 +173,11 @@ pub(super) fn type_at(
                 .expect("backspace event");
         }
     }
+    type_letters(client, clock, text);
+}
+
+/// Types into whatever has the focus.
+pub(super) fn type_letters(client: &mut PresentationClient, clock: &mut Clock<Manual>, text: &str) {
     for ch in text.chars() {
         let (code, shift) = match ch {
             '0'..='9' => (format!("Digit{ch}"), false),

@@ -1168,7 +1168,7 @@ impl MenuStage {
                     self.bump_dashboard_revision();
                 }
                 Event::Lobby(view) if is_primary => self.on_service_lobby(at, view),
-                Event::LobbyLeft(lobby, why) if is_primary => self.on_lobby_left(lobby, why),
+                Event::LobbyLeft(lobby, why) if is_primary => self.on_lobby_left(at, lobby, why),
                 Event::Welcome { .. } | Event::Lobby(_) | Event::LobbyLeft(..) => {
                     self.bump_dashboard_revision();
                 }
@@ -2858,9 +2858,7 @@ impl MenuStage {
                 .browser(has_service, self.lobbies.search()),
             lobby_search: self.lobbies.search(),
             lobby_password: self.service_lobbies.prompt(),
-            lobby_form: self
-                .lobbies
-                .form(has_service, self.service_lobbies.waits_for_terms()),
+            lobby_form: self.lobbies.form(has_service, &self.service_lobbies),
             lobby_maps: self.lobbies.maps(),
             direct_connect,
             room: room.as_ref(),
@@ -2908,6 +2906,9 @@ impl MenuStage {
         let tooltip = showcase_tip.or_else(|| dash.hero_card_tooltip());
         dash.bind_tooltip(ui_time, tooltip.as_ref())?;
         dash.bind(ui_time, &state, effective_revision)?;
+        if self.service_lobbies.takes_focus() {
+            dash.focus_lobby_password()?;
+        }
         Ok(Some((&dash.ui, surface)))
     }
 
@@ -3418,6 +3419,8 @@ impl MenuStage {
             "PasswordTextEntry" if is_entered && self.service_lobbies.has_prompt() => {
                 outcome = self.join_with_password(at, phase);
             }
+            // The player never clicked into that field, so they have nothing to get out of first.
+            "PasswordTextEntry" if code == "Escape" => self.service_lobbies.close_prompt(),
             _ => {}
         }
         self.bump_dashboard_revision();

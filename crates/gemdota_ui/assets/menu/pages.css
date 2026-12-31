@@ -24,7 +24,7 @@
     horizontal-align: center;
     flow-children: down;
 }
-.SectionTitle {
+.PaneTitle {
     font-size: 24px;
     color: #d5d8d3;
     letter-spacing: 1px;
@@ -396,8 +396,13 @@
 .LobbyRow.HasMark #LobbyPlayerName {
     max-width: 160px;
 }
-/* Whoever may remove a player sees the cross that the game shows in the own row. */
+/* Whoever may remove a player sees the cross that the game shows in the own row. That one stands in the same
+   place here without its red. */
 .LobbyRow #LobbyPlayerRemove {
+    height: 41px;
+    margin-right: 7px;
+    horizontal-align: right;
+    vertical-align: center;
     pre-transform-scale2d: 1.0;
     opacity: 1.0;
 }

@@ -1388,6 +1388,13 @@ impl Dashboard {
         self.lobby.choice(&self.ui)
     }
 
+    /// Lets the player type the password of a lobby without a click on its field.
+    pub fn focus_lobby_password(&mut self) -> Result<(), Error> {
+        self.lobby.focus_password(&mut self.ui)?;
+        self.ui.flush();
+        Ok(())
+    }
+
     /// The mode of [`super::LOBBY_MODES`] that is chosen over the list of the lobbies, if one is.
     pub fn lobby_mode_filter(&self) -> Result<Option<usize>, Error> {
         self.lobby.mode_filter(&self.ui)

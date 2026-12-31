@@ -30,8 +30,10 @@ enum Asked {
     List,
     Create,
     Join(LobbyId),
-    /// Other terms for the own lobby.
-    Change,
+    /// Other terms for the own lobby, among them its password.
+    Terms,
+    /// The cheats of the own lobby alone.
+    Cheats,
     /// A seat, to be ready, or to remove somebody.
     Act,
     Leave,
@@ -44,6 +46,8 @@ struct Prompt {
     password: Secret,
     is_hidden: bool,
     problem: Option<&'static str>,
+    /// Whether the next frame puts what is typed into the field, before anybody clicks on it.
+    wants_focus: bool,
 }
 
 /// The lobby that the player is in.
@@ -81,6 +85,9 @@ pub(super) struct ServiceLobbies {
     room: Option<Room>,
     /// The password that the player gave to a lobby. The service tells nobody of it.
     own_password: Option<(LobbyId, Secret)>,
+    /// The one that was sent with the terms that have no answer yet. The dialog may hold another by
+    /// then, or be gone.
+    sent_password: Option<Secret>,
 }
 
 /// The terms that the player filled in.
@@ -149,7 +156,7 @@ impl ServiceLobbies {
 
     /// Whether the dialog with the settings of a lobby waits for the service to take them.
     pub fn waits_for_terms(&self) -> bool {
-        self.waits_for(|asked| matches!(asked, Asked::Create | Asked::Change))
+        self.waits_for(|asked| matches!(asked, Asked::Create | Asked::Terms | Asked::Cheats))
     }
 
     fn waits_to_join(&self) -> bool {
@@ -163,6 +170,28 @@ impl ServiceLobbies {
 
     pub fn close_prompt(&mut self) {
         self.prompt = None;
+    }
+
+    /// Whether the field of that dialog gets the focus now, which it is given once.
+    pub fn takes_focus(&mut self) -> bool {
+        let prompt = self.prompt.as_mut();
+        prompt.is_some_and(|prompt| std::mem::take(&mut prompt.wants_focus))
+    }
+
+    /// Whether the own lobby is known to have no cheats to turn on in this mode. For another mode
+    /// only the service can tell.
+    pub fn lacks_cheats(&self, mode: LobbyMode) -> bool {
+        let view = self.room.as_ref().map(|room| &room.view);
+        view.is_some_and(|view| {
+            !view.has_cheat_option && LobbyMode::ALL[place_of(view.terms.mode)] == mode
+        })
+    }
+
+    /// Keeps the password that was sent with terms that hold now. An empty one opened the lobby.
+    fn keep_sent_password(&mut self) {
+        let lobby = self.room.as_ref().map(|room| room.view.lobby);
+        let sent = self.sent_password.take().filter(|word| !word.is_empty());
+        self.own_password = lobby.zip(sent);
     }
 
     /// Asks for the list anew once there is a frame for that.
@@ -328,7 +357,8 @@ impl ServiceLobbies {
     /// service knows.
     fn change_to(&self, settings: &LobbySettings) -> Option<Command> {
         let (now, _) = self.own_settings()?;
-        let wanted = terms_of(settings);
+        let mut wanted = terms_of(settings);
+        wanted.has_cheats &= !self.lacks_cheats(settings.mode);
         let is_same = LobbyTerms {
             has_cheats: now.has_cheats,
             ..wanted.clone()
@@ -547,6 +577,7 @@ impl MenuStage {
             password: Secret::default(),
             is_hidden: true,
             problem: None,
+            wants_focus: true,
         });
         self.bump_dashboard_revision();
     }
@@ -556,9 +587,13 @@ impl MenuStage {
         let lobbies = &mut self.service_lobbies;
         let is_joining = lobbies.waits_to_join();
         let prompt = lobbies.prompt.as_mut();
-        let Some(prompt) = prompt.filter(|one| !one.password.is_empty() && !is_joining) else {
+        let Some(prompt) = prompt.filter(|_| !is_joining) else {
             return DashboardOutcome::None;
         };
+        if prompt.password.is_empty() {
+            prompt.wants_focus = true;
+            return DashboardOutcome::None;
+        }
         prompt.problem = None;
         let (lobby, password) = (prompt.lobby, prompt.password.clone());
         self.join_service_lobby(at, phase, lobby, Some(password))
@@ -594,13 +629,20 @@ impl MenuStage {
         let Some((settings, is_edit)) = self.lobbies.online_form() else {
             return DashboardOutcome::None;
         };
-        let (asked, command) = if is_edit {
-            let command = self.service_lobbies.change_to(settings);
-            (Asked::Change, command)
+        let command = if is_edit {
+            self.service_lobbies.change_to(settings)
         } else {
-            let command = Command::CreateLobby(terms_of(settings));
-            (Asked::Create, Some(command))
+            Some(Command::CreateLobby(terms_of(settings)))
         };
+        let asked = match command {
+            Some(Command::CreateLobby(_)) => Asked::Create,
+            Some(Command::SetCheats(_)) => Asked::Cheats,
+            _ => Asked::Terms,
+        };
+        if asked != Asked::Cheats {
+            let sent = Secret::new(settings.password.clone());
+            self.service_lobbies.sent_password = Some(sent);
+        }
         self.lobbies.set_problem(None);
         match command {
             Some(command) => self.ask_for_lobby(at, asked, command),
@@ -636,20 +678,24 @@ impl MenuStage {
         let known = lobbies.room.as_ref().map(|room| room.view.lobby);
         let is_new = known != Some(view.lobby);
         if is_new {
-            // The dialog told the password before the service gave the lobby its number.
-            let made = lobbies.waits_for(|asked| asked == Asked::Create);
-            let word = self.lobbies.online_form().filter(|_| made);
-            let word = word.map(|(settings, _)| Secret::new(settings.password.clone()));
-            lobbies.own_password = word.map(|word| (view.lobby, word));
+            lobbies.own_password = None;
             lobbies.prompt = None;
         }
+        let is_locked = view.is_locked;
         lobbies.room = Some(Room {
             view,
             told_at: at,
             is_forming: false,
         });
+        if !is_locked {
+            // Whoever locks it again may do so from elsewhere, with another one.
+            lobbies.own_password = None;
+        } else if is_new && lobbies.waits_for(|asked| asked == Asked::Create) {
+            lobbies.keep_sent_password();
+        }
         if is_new {
             self.lobbies.close_form();
+            self.direct_address = None;
             self.clear_notice();
             if !self.in_network_match {
                 self.set_dashboard_view(DashboardView::Lobbies);
@@ -658,7 +704,7 @@ impl MenuStage {
         self.bump_dashboard_revision();
     }
 
-    pub(super) fn on_lobby_left(&mut self, lobby: LobbyId, why: LobbyEnd) {
+    pub(super) fn on_lobby_left(&mut self, at: Instant, lobby: LobbyId, why: LobbyEnd) {
         let lobbies = &mut self.service_lobbies;
         let is_leaving = lobbies.waits_for(|asked| asked == Asked::Leave);
         let Some(room) = &mut lobbies.room else {
@@ -667,6 +713,12 @@ impl MenuStage {
         if room.view.lobby != lobby {
             return;
         }
+        // The match goes on without whoever has no seat, and all they are told is that the lobby
+        // closes, a little sooner or later than the countdown ends here.
+        let me = self.logged_in_me.as_ref().map(|me| me.player);
+        let own = room.view.members.iter().find(|one| Some(one.player) == me);
+        let is_left_behind = own.is_some_and(|own| own.slot.is_none())
+            && room.seconds_left(at).is_some_and(|seconds| seconds <= 1);
         if why == LobbyEnd::Started {
             room.is_forming = true;
             self.lobbies.close_form();
@@ -677,6 +729,9 @@ impl MenuStage {
         // A lobby closes when its owner leaves, who knows that.
         match why {
             LobbyEnd::Kicked => self.set_notice_of("DotaOSS_Lobbies_Kicked"),
+            LobbyEnd::Closed if is_left_behind => {
+                self.set_notice_of("DotaOSS_Lobbies_StartedWithout")
+            }
             LobbyEnd::Closed if !is_leaving => self.set_notice_of("DotaOSS_Lobbies_Closed"),
             _ => {}
         }
@@ -698,24 +753,33 @@ impl MenuStage {
                 self.service_lobbies.listed.clone_from(rows);
             }
             Ok(_) => {
-                if asked == Asked::Change {
-                    self.keep_own_password();
+                if asked == Asked::Terms {
+                    self.service_lobbies.keep_sent_password();
+                }
+                if matches!(asked, Asked::Terms | Asked::Cheats) {
                     self.lobbies.close_form();
                 }
             }
-            Err(fault) => self.on_lobby_refused(at, asked, fault.kind),
+            Err(fault) => {
+                if asked == Asked::Terms {
+                    self.on_terms_refused(fault.kind);
+                }
+                self.on_lobby_refused(at, asked, fault.kind);
+            }
         }
     }
 
-    /// The terms with the password in the dialog hold now.
-    fn keep_own_password(&mut self) {
-        let word = self.lobbies.online_form();
-        let word = word.map(|(settings, _)| Secret::new(settings.password.clone()));
+    /// The password may hold though the terms were refused, as the cheats come after it.
+    fn on_terms_refused(&mut self, kind: FaultKind) {
         let lobbies = &mut self.service_lobbies;
-        let lobby = lobbies.room.as_ref().map(|room| room.view.lobby);
-        // An empty one is that of a lobby whose password only the service knows.
-        if let Some(own) = lobby.zip(word.filter(|word| !word.is_empty())) {
-            lobbies.own_password = Some(own);
+        match kind {
+            FaultKind::NoCheats => lobbies.keep_sent_password(),
+            // Nobody knows which of the two holds, so the player is asked before the next change.
+            FaultKind::Unreachable
+            | FaultKind::Busy
+            | FaultKind::Throttled
+            | FaultKind::ServiceFault => lobbies.own_password = None,
+            _ => {}
         }
     }
 
@@ -723,7 +787,7 @@ impl MenuStage {
     fn on_lobby_refused(&mut self, at: Instant, asked: Asked, kind: FaultKind) {
         let problem = fault_notice_token(kind);
         match asked {
-            Asked::Create | Asked::Change if self.lobbies.is_form_online() => {
+            Asked::Create | Asked::Terms | Asked::Cheats if self.lobbies.is_form_online() => {
                 self.lobbies.set_problem(Some(problem));
             }
             Asked::Join(lobby) => {
@@ -734,6 +798,7 @@ impl MenuStage {
                         prompt.problem = Some(problem);
                         if is_word_wrong {
                             prompt.password = Secret::default();
+                            prompt.wants_focus = true;
                         }
                     }
                     // It got its password after the list was made.
@@ -741,7 +806,8 @@ impl MenuStage {
                     None => self.set_notice_of(problem),
                 }
             }
-            Asked::Leave if kind != FaultKind::LobbyStarting => {
+            // Any other refusal leaves the player in the lobby, who can try again.
+            Asked::Leave if matches!(kind, FaultKind::Unreachable | FaultKind::NoSuchLobby) => {
                 self.close_service_room();
                 self.set_notice_of(problem);
             }

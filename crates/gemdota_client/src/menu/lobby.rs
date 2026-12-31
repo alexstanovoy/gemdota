@@ -1,5 +1,8 @@
 //! What a player types and chooses in the lobbies of the menu, before the session hears of it.
-use super::{ClientError, DashboardOutcome, HostCommand, MenuStage, accounts::MAX_ADDRESS};
+use super::{
+    ClientError, DashboardOutcome, HostCommand, MenuStage, accounts::MAX_ADDRESS,
+    service_lobby::ServiceLobbies,
+};
 use dotaoss_proto::{MapId, SlotId};
 use gemdota_engine::api::{LobbyView, Phase};
 use gemdota_feed::{LobbyMode, LobbySettings, MAX_LOBBY_TEXT};
@@ -123,9 +126,11 @@ impl Lobbies {
 
     /// The dialog as it is filled in. The service can be offered for a new lobby, and may have what
     /// was sent to it still before it.
-    pub fn form(&self, has_service: bool, is_sent: bool) -> Option<LobbyForm<'_>> {
+    pub fn form(&self, has_service: bool, of_service: &ServiceLobbies) -> Option<LobbyForm<'_>> {
         let form = self.form.as_ref()?;
         let password = &form.settings.password;
+        let is_own = form.is_online && form.is_edit;
+        let has_cheat_option = !is_own || !of_service.lacks_cheats(form.settings.mode);
         Some(LobbyForm {
             name: &form.settings.name,
             password: if form.is_password_hidden {
@@ -135,7 +140,8 @@ impl Lobbies {
             },
             choice: choice(&form.settings, form.is_online),
             has_bots: form.settings.has_bots,
-            has_cheats: form.settings.has_cheats,
+            has_cheats: form.settings.has_cheats && has_cheat_option,
+            has_cheat_option,
             is_advanced: form.is_advanced,
             is_edit: form.is_edit,
             servers: if form.is_edit {
@@ -143,7 +149,7 @@ impl Lobbies {
             } else {
                 [true, has_service || form.is_online]
             },
-            is_sent,
+            is_sent: of_service.waits_for_terms(),
             problem: form.problem,
         })
     }

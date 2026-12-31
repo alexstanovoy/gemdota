@@ -2,7 +2,7 @@
 use super::menu_coordinator::{
     click_panel_path, connect_addresses, deliver_msg, dial_links, dual_endpoint_assignment,
     league_client, midnight_me, panel_phys_rect, panel_text, panel_visible, pointer_event,
-    send_key, step_frame, tick, type_at,
+    send_key, step_frame, tick, type_at, type_letters,
 };
 use gemdota_client::{Client as PresentationClient, MenuCapabilities};
 use gemdota_coordinator::{
@@ -90,6 +90,12 @@ impl Visitor {
         type_at(&mut self.client, &mut self.clock, path, text);
     }
 
+    /// Types without a click on any field before.
+    fn type_on(&mut self, text: &str) {
+        type_letters(&mut self.client, &mut self.clock, text);
+        self.wait(16);
+    }
+
     fn press(&mut self, code: &str) {
         for down in [true, false] {
             send_key(&mut self.client, &mut self.clock, code, down);
@@ -135,10 +141,25 @@ impl Visitor {
         command
     }
 
-    /// The service does what it was asked, and tells how the lobby is now.
+    /// The service does what it was asked, and tells how the lobby is now. A lobby that the player
+    /// goes into is told of with the answer, and any other news follow it.
     fn agree(&mut self, room: LobbyView) -> CoordinatorCommand {
-        self.service.push_event(Event::Lobby(room));
-        self.answer(Ok(Answer::Done))
+        let (request, command) = self.only_asked();
+        let result = Ok(Answer::Done);
+        let answer = Event::Answered { request, result };
+        let news = Event::Lobby(room);
+        let is_entry = matches!(
+            command,
+            CoordinatorCommand::CreateLobby(_) | CoordinatorCommand::JoinLobby { .. }
+        );
+        let [first, second] = if is_entry {
+            [news, answer]
+        } else {
+            [answer, news]
+        };
+        self.service.push_event(first);
+        self.tell(second);
+        command
     }
 
     fn answer_list(&mut self, rows: Vec<LobbyRow>) -> CoordinatorCommand {
@@ -364,6 +385,72 @@ fn a_wrong_password_of_a_lobby_can_be_typed_again() {
         Expected::contract(
             "the dialog says what was wrong and waits for another word",
             (true, "Wrong lobby password.".to_owned(), String::new()),
+        ),
+    );
+}
+
+#[test]
+fn the_password_of_a_lobby_is_typed_and_corrected_without_a_click() {
+    let mut visitor = at_locked_lobby(8340);
+    visitor.press("Enter");
+    visitor.wait(16);
+    let of_nothing = visitor.asked().len();
+    visitor.type_on("simsim");
+    visitor.press("Enter");
+    let wrong = visitor.answer(Err(FaultKind::BadLobbyPassword));
+    visitor.answer_list(two_lobbies());
+    visitor.type_on("sesame");
+    visitor.press("Enter");
+    let right = visitor.only_asked().1;
+    let join = |word| join_lobby(FRIDAY, Some(word));
+    expect(
+        (of_nothing, wrong, right),
+        Expected::contract(
+            "the field has the focus when the dialog opens, and has it again after each Enter",
+            (0, join("simsim"), join("sesame")),
+        ),
+    );
+}
+
+#[test]
+fn a_click_on_ok_leaves_the_field_ready_for_another_password() {
+    let mut visitor = at_locked_lobby(8345);
+    visitor.type_on("simsim");
+    visitor.click(&["LobbyPassword", "OKButton"], 2);
+    visitor.answer(Err(FaultKind::BadLobbyPassword));
+    visitor.answer_list(two_lobbies());
+    visitor.type_on("sesame");
+    visitor.press("Enter");
+    expect(
+        visitor.only_asked().1,
+        Expected::contract(
+            "the button does not keep the focus",
+            join_lobby(FRIDAY, Some("sesame")),
+        ),
+    );
+}
+
+#[test]
+fn a_press_on_a_lobby_chooses_no_other_one_that_slides_under_the_pointer() {
+    let mut visitor = Visitor::at_lobbies(8350, MenuCapabilities::default(), two_lobbies());
+    let mut can_join = Vec::new();
+    for rows in [vec![two_lobbies().remove(1)], two_lobbies(), two_lobbies()] {
+        visitor.click(&["LobbyListRefreshButton"], 1);
+        let [x, y, width, height] = panel_phys_rect(&visitor.client, &["LobbyRow0"]);
+        let pixel = [x + width / 2, y + height / 2];
+        for gesture in [Gesture::Move, Gesture::Down] {
+            pointer_event(&mut visitor.client, &mut visitor.clock, gesture, pixel);
+        }
+        visitor.answer_list(rows);
+        pointer_event(&mut visitor.client, &mut visitor.clock, Gesture::Up, pixel);
+        visitor.wait(16);
+        can_join.push(visitor.is_on(&["LobbyBrowser", "ConnectButton"]));
+    }
+    expect(
+        can_join,
+        Expected::contract(
+            "another lobby takes no click, and the same one takes it though the list is new",
+            vec![false, false, true],
         ),
     );
 }
@@ -828,6 +915,179 @@ fn the_dialog_of_the_own_lobby_waits_until_the_service_took_its_terms() {
     );
 }
 
+/// The own lobby after it was made with the password `sesame`.
+fn in_own_locked_lobby(doc: u32) -> (Visitor, LobbyView) {
+    let mut visitor = at_new_lobby(doc);
+    let mut room = own_room(false);
+    room.terms.has_cheats = true;
+    room.is_locked = true;
+    visitor.agree(room.clone());
+    (visitor, room)
+}
+
+#[test]
+fn a_new_password_is_kept_though_the_cheats_beside_it_are_refused() {
+    let (mut visitor, mut room) = in_own_locked_lobby(8355);
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    visitor.click(&["LobbySettings", "LobbyModeDropdown"], 20);
+    visitor.click(&["LobbyMode1"], 20);
+    visitor.type_at(&["LobbySettings", "PasswordTextEntry"], "beta");
+    visitor.click(&["LobbySettings", "OKButton"], 2);
+    // The service takes the terms before it is asked for the cheats, which these rules do not have.
+    room.terms.mode = Mode::SoloMid;
+    room.terms.has_cheats = false;
+    room.has_cheat_option = false;
+    visitor.service.push_event(Event::Lobby(room));
+    let asked = visitor.answer(Err(FaultKind::NoCheats));
+    let terms = |has_bots, has_cheats| {
+        CoordinatorCommand::ChangeLobby(LobbyTerms {
+            name: "Friday".into(),
+            mode: Mode::SoloMid,
+            password: Some(Secret::new("beta".into())),
+            has_bots,
+            has_cheats,
+        })
+    };
+    expect(
+        (
+            asked,
+            visitor.says(&["LobbySettings", "LobbyProblem"]),
+            visitor.is_on(&["LobbySettings", "CheatsToggleButton"]),
+        ),
+        Expected::contract(
+            "the player is told, and cannot ask for these cheats again",
+            (
+                terms(true, true),
+                "This service has no cheats for that lobby.".to_owned(),
+                false,
+            ),
+        ),
+    );
+    visitor.click(&["LobbySettings", "CancelButton"], 30);
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    visitor.click(&["LobbySettings", "AdvancedSettingsTitle"], 20);
+    visitor.click(&["LobbySettings", "FillWithBotsToggleButton"], 5);
+    visitor.click(&["LobbySettings", "OKButton"], 2);
+    expect(
+        visitor.only_asked().1,
+        Expected::contract(
+            "the next change does not bring the old password back",
+            terms(false, false),
+        ),
+    );
+}
+
+#[test]
+fn the_password_of_a_lobby_that_was_opened_is_forgotten() {
+    let (mut visitor, mut room) = in_own_locked_lobby(8360);
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    let password = ["LobbySettings", "PasswordTextEntry"];
+    let known = visitor.says(&password);
+    visitor.type_at(&password, "");
+    visitor.click(&["LobbySettings", "OKButton"], 2);
+    room.is_locked = false;
+    let asked = visitor.agree(room.clone());
+    let opened = CoordinatorCommand::ChangeLobby(LobbyTerms {
+        password: None,
+        ..terms_with_password("Friday")
+    });
+    // Another device of the host locks it again.
+    room.is_locked = true;
+    visitor.tell(Event::Lobby(room));
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    expect(
+        (
+            known,
+            asked,
+            visitor.says(&password),
+            visitor.says(&["LobbySettings", "LobbyProblem"]),
+        ),
+        Expected::contract(
+            "nobody is made to believe that the first one still holds",
+            (
+                "\u{25cf}".repeat(6),
+                opened,
+                String::new(),
+                "Type the password again to keep it.".to_owned(),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn the_password_is_forgotten_when_another_device_of_the_host_opens_the_lobby() {
+    let (mut visitor, mut room) = in_own_locked_lobby(8361);
+    for is_locked in [false, true] {
+        room.is_locked = is_locked;
+        visitor.tell(Event::Lobby(room.clone()));
+    }
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    expect(
+        (
+            visitor.says(&["LobbySettings", "PasswordTextEntry"]),
+            visitor.says(&["LobbySettings", "LobbyProblem"]),
+        ),
+        Expected::contract(
+            "the lock that is on it now may have another one",
+            (
+                String::new(),
+                "Type the password again to keep it.".to_owned(),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn a_change_of_only_the_cheats_leaves_the_password_known() {
+    let (mut visitor, mut room) = in_own_locked_lobby(8366);
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    visitor.click(&["LobbySettings", "CheatsToggleButton"], 2);
+    visitor.click(&["LobbySettings", "OKButton"], 2);
+    room.terms.has_cheats = false;
+    let asked = visitor.agree(room);
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    expect(
+        (
+            asked,
+            visitor.says(&["LobbySettings", "PasswordTextEntry"]),
+            visitor.says(&["LobbySettings", "LobbyProblem"]),
+        ),
+        Expected::contract(
+            "the request had no password in it, so the lock is as it was",
+            (
+                CoordinatorCommand::SetCheats(false),
+                "\u{25cf}".repeat(6),
+                String::new(),
+            ),
+        ),
+    );
+}
+
+#[test]
+fn a_password_that_nobody_knows_the_fate_of_is_asked_for_again() {
+    let (mut visitor, _) = in_own_locked_lobby(8365);
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    let password = ["LobbySettings", "PasswordTextEntry"];
+    visitor.type_at(&password, "beta");
+    visitor.click(&["LobbySettings", "OKButton"], 2);
+    visitor.answer(Err(FaultKind::Throttled));
+    visitor.click(&["LobbySettings", "CancelButton"], 30);
+    visitor.click(&["Lobby", "SettingsEditButton"], 30);
+    expect(
+        (
+            visitor.says(&password),
+            visitor.says(&["LobbySettings", "LobbyProblem"]),
+        ),
+        Expected::contract(
+            "neither the old nor the new one is taken for granted",
+            (
+                String::new(),
+                "Type the password again to keep it.".to_owned(),
+            ),
+        ),
+    );
+}
+
 #[test]
 fn the_host_of_a_lobby_removes_a_player() {
     let mut visitor = in_own_lobby(8295, own_room(false));
@@ -887,6 +1147,55 @@ fn whoever_leaves_a_lobby_is_back_at_a_new_list() {
         Expected::contract(
             "nobody has to be told what they did themselves",
             (CoordinatorCommand::LeaveLobby, search_for(""), 2, None),
+        ),
+    );
+}
+
+#[test]
+fn whoever_cannot_leave_a_lobby_just_now_stays_in_its_room() {
+    let mut visitor = in_open_lobby(8370, MenuCapabilities::default());
+    let mut seen = Vec::new();
+    for kind in [
+        FaultKind::Throttled,
+        FaultKind::Busy,
+        FaultKind::ServiceFault,
+        FaultKind::LobbyStarting,
+        FaultKind::Unreachable,
+    ] {
+        visitor.click(&["Lobby", "LeaveLobbyButton"], 1);
+        visitor.answer(Err(kind));
+        seen.push((visitor.sees(&["Lobby"]), visitor.notice().is_some()));
+    }
+    let (stays, leaves) = ((true, true), (false, true));
+    expect(
+        seen,
+        Expected::contract(
+            "only a service that is gone lets nobody try again, and each reason is told",
+            vec![stays, stays, stays, stays, leaves],
+        ),
+    );
+}
+
+#[test]
+fn whoever_has_no_seat_when_the_match_starts_is_told_that() {
+    let mut told = Vec::new();
+    for (doc, waited) in [(8375, 5_000), (8380, 1_000)] {
+        let mut visitor = in_open_lobby(doc, MenuCapabilities::default());
+        let mut starting = room_of_aurora(None, false);
+        starting.starts_in = Some(Duration::from_secs(5));
+        visitor.tell(Event::Lobby(starting));
+        visitor.wait(waited);
+        visitor.tell(Event::LobbyLeft(FRIDAY, LobbyEnd::Closed));
+        told.push(visitor.notice().map(str::to_owned));
+    }
+    expect(
+        told,
+        Expected::contract(
+            "a host who goes before that has closed it",
+            vec![
+                Some("The match started without you, as you had no seat.".to_owned()),
+                Some("The host closed the lobby.".to_owned()),
+            ],
         ),
     );
 }
@@ -1001,6 +1310,22 @@ fn a_player_who_connects_again_is_back_in_the_lobby_without_a_click() {
     expect(
         (visitor.sees(&["Lobby"]), visitor.seated(), visitor.notice()),
         Expected::contract("the service still had the seat", (true, seated, None)),
+    );
+}
+
+#[test]
+fn a_lobby_that_comes_back_closes_the_dialog_for_another_server() {
+    let mut visitor = Visitor::at_lobbies(8385, MenuCapabilities::default(), Vec::new());
+    visitor.click(&["DirectConnectButton"], 30);
+    let was_up = visitor.sees(&["DirectConnect"]);
+    visitor.tell(Event::Lobby(room_of_aurora(Some(5), false)));
+    expect(
+        (
+            was_up,
+            visitor.sees(&["DirectConnect"]),
+            visitor.sees(&["Lobby"]),
+        ),
+        Expected::contract("nothing lies over the room", (true, false, true)),
     );
 }
 

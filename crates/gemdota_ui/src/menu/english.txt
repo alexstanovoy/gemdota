@@ -25,6 +25,7 @@
 "DotaOSS_Lobbies_PasswordAgain" "Type the password again to keep it."
 "DotaOSS_Lobbies_Kicked" "The host removed you from the lobby."
 "DotaOSS_Lobbies_Closed" "The host closed the lobby."
+"DotaOSS_Lobbies_StartedWithout" "The match started without you, as you had no seat."
 "DotaOSS_Map_Dota" "Dota"
 "DotaOSS_Map_Demo" "Hero Demo"
 "DotaOSS_Ladder_Humans" "HUMANS"

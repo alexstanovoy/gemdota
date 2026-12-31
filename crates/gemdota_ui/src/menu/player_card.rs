@@ -167,7 +167,7 @@ pub(super) fn host_xml() -> Xml {
         None,
         &["Column", "Grow", "EntryText", "Inset"],
         vec![
-            text_panel("Label", Some("PlayerCardName"), &["SectionTitle"], None),
+            text_panel("Label", Some("PlayerCardName"), &["PaneTitle"], None),
             text_panel("Label", Some("PlayerCardStatus"), &["Hint"], None),
         ],
     );

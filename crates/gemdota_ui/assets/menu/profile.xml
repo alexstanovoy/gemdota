@@ -39,7 +39,7 @@
                 <TextButton id="AddService" class="ButtonBevel FormAction Spaced" text="#DotaOSS_Services_Add" />
             </Panel>
             <Panel id="ServiceForm" class="Column DashboardCard EntryForm Gutter">
-                <Label id="ServiceFormTitle" class="SectionTitle" />
+                <Label id="ServiceFormTitle" class="PaneTitle" />
                 <Label class="Caption Spaced" text="#DotaOSS_Services_Type" />
                 <Panel id="ServiceTypes" class="TabGroupContainer Choices" />
                 <Label id="ServiceOffers" class="Hint" />
@@ -65,7 +65,7 @@
                 <Label id="AccountsNotice" class="Hint Spaced" />
             </Panel>
             <Panel id="ProfileForm" class="Column DashboardCard EntryForm Gutter">
-                <Label id="ProfileFormTitle" class="SectionTitle" />
+                <Label id="ProfileFormTitle" class="PaneTitle" />
                 <Label class="Caption Spaced" text="#DotaOSS_Accounts_Service" />
                 <Panel id="ProfileServiceChoices" class="TabGroupContainer Choices" />
                 <Panel id="AvatarField" class="Row Spaced">

@@ -34,7 +34,7 @@
     <Panel id="QueuePage">
         <Panel class="QueueLayout">
             <Panel class="QueueHeading">
-                <Label class="SectionTitle" text="#DotaOSS_Queue_Unranked" />
+                <Label class="SectionTitle PaneTitle" text="#DotaOSS_Queue_Unranked" />
             </Panel>
             <Panel class="QueueRow">
                 <Panel id="solo_mid_unranked" class="QueueTileSlot" />
@@ -42,7 +42,7 @@
             </Panel>
             <Panel class="QueueRowGap" />
             <Panel class="QueueHeading">
-                <Label class="SectionTitle" text="#DotaOSS_Queue_Ranked" />
+                <Label class="SectionTitle PaneTitle" text="#DotaOSS_Queue_Ranked" />
             </Panel>
             <Panel class="QueueRow">
                 <Panel id="solo_mid" class="QueueTileSlot Ranked" />

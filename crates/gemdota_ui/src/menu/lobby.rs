@@ -128,6 +128,8 @@ pub struct LobbyForm<'a> {
     pub choice: LobbyChoice,
     pub has_bots: bool,
     pub has_cheats: bool,
+    /// Whether its rules may have cheats to turn on.
+    pub has_cheat_option: bool,
     pub is_advanced: bool,
     /// Whether there is such a lobby already, whose settings change.
     pub is_edit: bool,
@@ -362,6 +364,8 @@ pub(super) fn dialog(
     styles: &mut Vec<StyleInclude>,
 ) -> Result<(Xml, heatel::panorama::Layout), Error> {
     let mut layout = stock.layout("PopupLobbySettings")?;
+    // Before those of the game, which stay as they are where both have a rule.
+    layout.styles.insert(0, include("gemdota/pages.vcss"));
     let tree = root(&mut layout)?;
     let options = |name: &str, tokens: &[&str]| {
         let tokens = tokens.iter().enumerate();
@@ -387,10 +391,9 @@ pub(super) fn dialog(
     advanced.children = vec![bots];
     remove(tree, &["PlayerDraftEnabled", "ServerLocationRequired"]);
     remove_by_class(tree, &["InfoIcon"]);
-    // The stock mark of what is missing also tells why a service refuses a lobby.
-    let mut problem = element(tree, "GameNameRequired")?.clone();
-    problem.id = Some("LobbyProblem".into());
-    problem.attributes.clear();
+    // Why a service refuses a lobby, in the line of the buttons.
+    let problem = ["Hint", "Negative", "EntryText"];
+    let problem = text_panel("Label", Some("LobbyProblem"), &problem, None);
     by_class(tree, "ButtonFooter")?.children.push(problem);
     for label in leaves(tree) {
         if label.attr("text") == Some("#DOTA_Lobby_Settings_Visibility") {
@@ -766,8 +769,8 @@ impl LobbyPanels {
                 ui.string(panel, field, UiText::Token(token.clone()))?;
             }
             ui.string(panel, "lobby_region", row.region.clone())?;
-            // The row is told by its number, as another one may stand there before the click.
-            controls.bind(ui, panel, MenuAction::SelectLobby(row.id), 0)?;
+            // A press is for the lobby under it, and not for one that slides in before the release.
+            controls.bind(ui, panel, MenuAction::SelectLobby(row.id), row.id)?;
             ui.set_selected(panel, browser.chosen == Some(row.id))?;
             ui.toggle(panel, "LobbyPassworded", row.locked)?;
             ui.toggle(panel, "ConnectionQualityUnavailable", true)?;
@@ -799,11 +802,10 @@ impl LobbyPanels {
         let required = ui.resolve(dialog, "GameNameRequired")?;
         ui.toggle(required, "RequiredVisible", is_unnamed)?;
         let problem = ui.resolve(dialog, "LobbyProblem")?;
-        ui.toggle(problem, "RequiredVisible", form.problem.is_some())?;
-        // The words stay while it fades.
-        if let Some(words) = form.problem {
-            ui.set_token(problem, Some(ui.token(words)?))?;
-        }
+        let words = form.problem.map(|words| ui.token(words)).transpose()?;
+        ui.set_token(problem, words)?;
+        let cheats = ui.resolve(dialog, "CheatsToggleButton")?;
+        ui.set_enabled(cheats, form.has_cheat_option)?;
         ui.toggle(dialog, "CreateMsgInFlight", form.is_sent)?;
         for button in ["CreateButton", "OKButton"] {
             let button = ui.resolve(dialog, button)?;
@@ -872,6 +874,12 @@ impl LobbyPanels {
         ui.set_token(status, problem.transpose()?)
     }
 
+    /// Puts what is typed next into the field for the password of a lobby.
+    pub(super) fn focus_password(&self, ui: &mut Ui) -> Result<(), Error> {
+        let entry = ui.resolve(self.prompt, "PasswordTextEntry")?;
+        ui.set_focus(Some(entry))
+    }
+
     /// Bring the dialog up that asks for a server, or take it away.
     pub(super) fn bind_direct_connect(
         &self,
@@ -929,6 +937,8 @@ fn bind_seat(
     ui.set_token(mark, words)?;
     let cross = ui.resolve(row, "LobbyPlayerRemove")?;
     ui.set_visible(cross, seat.remove.is_some())?;
+    // To get up is not as grave as to remove somebody, so the own one is not red.
+    ui.toggle(cross, "LobbyPlayerLeaveButton", !seat.local)?;
     match seat.remove {
         Some(action) => controls.bind(ui, cross, action, revision),
         None => Ok(()),
