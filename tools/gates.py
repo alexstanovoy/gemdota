@@ -156,7 +156,6 @@ PERMANENT_DATA_TABLES = frozenset({
     "crates/gemdota_cooker/data/forms.tsv",
     "crates/gemdota_cooker/data/gestures.tsv",
     "crates/gemdota_engine/data/aims.tsv",
-    "crates/gemdota_engine/data/effect_forms.tsv",
 })
 
 # Client workaround TSV tables that must carry `# until: <dotaoss_proto symbol>` and be removed
@@ -164,6 +163,7 @@ PERMANENT_DATA_TABLES = frozenset({
 # Optional second tuple element scopes the check to rows containing that cell marker.
 WORKAROUND_TABLES = {
     "crates/gemdota_engine/data/latches.tsv": ("UnitView.latch", None),
+    "crates/gemdota_engine/data/effect_forms.tsv": ("EffectView.form", None),
     "crates/gemdota_client/data/hero_mimic.tsv": ("UnitView.visual_template", None),
     "crates/gemdota_client/data/airborne_poses.tsv": ("ActivityFlags::LEAPING", None),
     "crates/gemdota_client/data/opaque_invis.tsv": ("StatusFlags::OPAQUE_INVISIBLE", None),

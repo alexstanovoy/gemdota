@@ -1,3 +1,4 @@
+# until: EffectView.form
 # Which of its forms an effect is worn in, for each whose numbers hang on the unit that laid it. The match tells no form.
 # A form is its number in the rules of `dotaoss_core`.
 # own   effect  form  other          on the unit that laid it, and on any other
