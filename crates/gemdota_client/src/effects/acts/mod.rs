@@ -799,12 +799,9 @@ impl EffectStage {
             lasting.extend(seen.ready(unit));
             lasting.extend(seen.carried(unit));
         }
-        // Skip non-positional sentinel zones and unit-hosted zones (whose cues follow their host
-        // via unit effects rather than a stationary ground anchor).
-        let ground = frame
-            .ground_zones()
-            .iter()
-            .filter(|zone| zone.at != Vec2::ZERO && zone.host.is_none());
+        // The cues of a zone that a unit carries go with that unit, by its effects.
+        let ground = frame.ground_zones().iter();
+        let ground = ground.filter(|zone| zone.host.is_none());
         lasting.extend(ground.filter_map(|zone| seen.ground(zone)));
         lasting
     }
@@ -3314,6 +3311,15 @@ mod tests {
         assert!(
             stage.active[0].is_let_go(),
             "removing the ground zone must let go of its live effect"
+        );
+
+        let at_the_centre = (Vec2::ZERO, Vec2::from_ints(600, 0));
+        run_frame(&mut stage, 14, Some(at_the_centre));
+        let shown = stage.active.iter().filter(|item| !item.is_let_go());
+        assert_eq!(
+            shown.count(),
+            1,
+            "a zone at the centre of the map is shown like any other"
         );
     }
 
