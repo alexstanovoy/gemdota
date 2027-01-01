@@ -245,7 +245,7 @@ fn the_texts_are_word_for_word_those_of_the_game() {
     let filmed = [
         ("modifier_item_assault_negative_armor", "Armor reduced by 5"),
         (
-            "modifier_item_assault_positive_armor",
+            "modifier_item_assault_positive",
             "Armor enhanced by 5. Attack speed increased by 30.",
         ),
         (
@@ -503,7 +503,7 @@ fn the_aura_of_an_assault_cuirass_is_told_as_in_the_game() {
     for (harmful, key, said) in [
         (
             false,
-            "modifier_item_assault_positive_armor",
+            "modifier_item_assault_positive",
             [
                 "Assault Cuirass",
                 "Armor enhanced by 5. Attack speed increased by 30.",
@@ -580,7 +580,7 @@ fn the_aura_of_an_assault_cuirass_is_told_as_in_the_game() {
 const FILMED: &str = include_str!("effect_texts.tsv");
 
 /// The texts that read otherwise than filmed, with the numbers that they have to have.
-const EXPLAINED: [(&str, &str); 23] = [
+const EXPLAINED: [(&str, &str); 26] = [
     // The cast hands its number to the effect. Those filmed were laid without one, and say 0.
     ("modifier_item_bloodslinger_debuff", "15"),
     ("modifier_item_crellas_crozier_movespeed_debuff", "6"),
@@ -600,46 +600,65 @@ const EXPLAINED: [(&str, &str); 23] = [
     ("modifier_visage_grave_chill_buff", "12 40"),
     ("modifier_meepo_geostrike_debuff", "2"),
     ("modifier_nevermore_necromastery", "1"),
+    ("modifier_necrolyte_sadist_counter", "3 3"),
+    ("modifier_drow_ranger_marksmanship_aura_bonus", "1"),
     ("modifier_bottle_regeneration", "40 22"),
     ("modifier_item_glimmer_cape_fade", "20"),
     // Filmed for the thirty seconds that it was laid for.
     ("modifier_mars_spear_stun", "1.3"),
     // Filmed on another hero, who gets the half of what Ursa does.
     ("modifier_ursa_enrage", "80 50"),
+    // Filmed inside the 3x proximity radius, whereas the default form is the far ally aura.
+    ("modifier_crystal_maiden_brilliance_aura_effect", "0.4"),
     // It wears off from the first moment on, and was filmed after that.
     ("modifier_shadow_demon_purge_slow", "100"),
 ];
 
 /// The texts of effects that the game showed no icon for when they were laid by hand, with the numbers
 /// of their scripts.
-const UNSEEN: [(&str, &str); 30] = [
-    ("modifier_item_assault_positive_armor", "5 30"),
+const UNSEEN: [(&str, &str); 45] = [
+    ("modifier_item_assault_positive", "5 30"),
     ("modifier_item_dustofappearance", "20"),
+    ("modifier_item_ethereal_blade_ethereal", "30"),
+    ("modifier_item_harpoon_slow", "100"),
     ("modifier_item_invisibility_edge_windwalk", "16 175"),
-    ("modifier_item_orb_of_corrosion_debuff", "18 8 2"),
+    ("modifier_item_ring_of_basilius_effect", "1.0"),
+    ("modifier_orb_of_corrosion_debuff", "18 8 2"),
     ("modifier_sven_warcry_barrier", "5 6"),
     ("modifier_axe_battle_hunger_self_movespeed", "0"),
     ("modifier_axe_culling_blade_permanent", "1.0"),
     ("modifier_earthshaker_enchant_totem_leap", "100"),
     ("modifier_luna_lunar_blessing_aura", "1"),
     ("modifier_juggernaut_bladeform", "0 1"),
+    ("modifier_lina_fiery_soul", "7 1"),
     ("modifier_nevermore_presence", "2 4"),
+    ("modifier_storm_spirit_electric_rave", "40"),
     ("modifier_phantom_assassin_stiflingdagger", "50"),
     ("modifier_queenofpain_shadow_strike", "25.0"),
     ("modifier_riki_blinkstrike_slow", "100"),
-    ("modifier_slark_essence_shift_buff", "3"),
+    ("modifier_slark_essence_shift", "3"),
     ("modifier_cold_feet", "4"),
     ("modifier_spirit_breaker_bulldoze_barrier", "8 40"),
     ("modifier_spirit_breaker_greater_bash_speed", "17"),
+    ("modifier_rattletrap_junk_mail", "4"),
     ("modifier_bristleback_warpath", "2 12"),
     ("modifier_windrunner_focusfire", "18"),
-    ("modifier_troll_warlord_fervor_stacks", "15"),
+    ("modifier_troll_warlord_fervor", "15"),
     ("modifier_lycan_summon_wolves_hightail", "100 20"),
+    ("modifier_naga_siren_eelskin", "5"),
+    ("modifier_necrolyte_reapers_scythe_respawn_time", "1 1"),
+    ("modifier_undying_tombstone_zombie_deathlust", "35"),
     ("modifier_oracle_diviners_deck_death", "40"),
     ("modifier_oracle_diviners_deck_the_lovers", "40"),
     ("modifier_oracle_fates_edict_resistance", "100"),
+    ("modifier_arc_warden_magnetic_field_attack_speed", "30 100"),
     ("modifier_arc_warden_runic_infusion", "1.5"),
     ("modifier_brewmaster_cinder_brew_ignite", "24"),
+    ("modifier_brewmaster_liquid_courage_passive", "10"),
+    ("modifier_grimstroke_scepter_buff", "25"),
+    ("modifier_mars_arena_of_blood_buff", "0"),
+    ("modifier_kez_grappling_claw_slow", "70"),
+    ("modifier_largo_song_speed_burst_slowres", "70"),
     ("modifier_necronomicon_archer_aura", "5"),
     ("modifier_necronomicon_archer_purge", "100"),
     ("modifier_ogre_magi_frost_armor", "4"),

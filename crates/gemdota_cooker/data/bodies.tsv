@@ -16,7 +16,7 @@ modifier_bex_engorge	30	-	seconds=0.2
 modifier_black_king_bar_immune	30	-
 modifier_black_king_bar_immune	40	-	source=item_minotaur_horn
 modifier_bloodseeker_thirst_speed	-	thirst
-modifier_bristleback_bristleback_active	-	bristleback
+modifier_bristleback_active_conical_quill_spray	-	bristleback
 modifier_bristleback_warpath	1	-	per_stack=5
 modifier_broodmother_spin_web	-	web
 modifier_chaos_knight_armageddon_charge	-	armageddon_charge
@@ -31,14 +31,14 @@ modifier_kez_shodo_sai_parry	-	parry
 modifier_legion_commander_press_the_attack	-	press_the_attack
 modifier_marci_unleash_flurry	-	unleash
 modifier_marci_unleash_flurry_cooldown	-	unleash_recharge
-modifier_mars_arena_of_blood_regen	-	arena_of_blood
+modifier_mars_arena_of_blood_buff	-	arena_of_blood
 modifier_mars_bulwark_active	-	bulwark
 modifier_medusa_split_shot	-	split_shot
 modifier_metamorphic_mandible_active	-20	-
 modifier_monkey_king_fur_army_soldier	-	fur_army_soldier
 modifier_nyx_assassin_vendetta	-	vendetta
 modifier_ogre_magi_bloodlust	25	-
-modifier_phantom_lancer_doppelwalk_phase	-	doppelwalk
+modifier_phantomlancer_dopplewalk_phase	-	doppelwalk
 modifier_primal_beast_colossal	0	-	per_stack=1.1
 modifier_primal_beast_onslaught_movement_adjustable	-	onslaught_movement
 modifier_primal_beast_onslaught_windup	-	onslaught_windup

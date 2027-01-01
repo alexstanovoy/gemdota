@@ -876,8 +876,8 @@ particles/units/heroes/hero_centaur/centaur_double_edge.vpcf	bound	playable	effe
 particles/units/heroes/hero_centaur/centaur_double_edge_body.vpcf	bound	playable	effects: centaur_double_edge cast
 particles/units/heroes/hero_centaur/centaur_double_edge_phase.vpcf	bound	playable	effects: centaur_double_edge windup
 particles/units/heroes/hero_centaur/centaur_return_buff.vpcf	unbound_needed	playable	modifier_centaur_return_bonus_damage effect
-particles/units/heroes/hero_centaur/centaur_scepter_mount_despawn.vpcf	bound	playable	effects: modifier_centaur_cart effect_end
-particles/units/heroes/hero_centaur/centaur_scepter_mount_spawn.vpcf	bound	playable	effects: modifier_centaur_cart effect
+particles/units/heroes/hero_centaur/centaur_scepter_mount_despawn.vpcf	bound	playable	effects: modifier_centaur_mounted effect_end
+particles/units/heroes/hero_centaur/centaur_scepter_mount_spawn.vpcf	bound	playable	effects: modifier_centaur_mounted effect
 particles/units/heroes/hero_centaur/centaur_shard_buff_strength.vpcf	bound	playable	effects: modifier_centaur_doubleedge_buff effect
 particles/units/heroes/hero_centaur/centaur_stampede.vpcf	bound	playable	effects: modifier_centaur_stampede effect
 particles/units/heroes/hero_centaur/centaur_stampede_cast.vpcf	bound	playable	effects: centaur_stampede cast
@@ -1369,11 +1369,11 @@ particles/units/heroes/hero_kez/bird_samurai_plumage_parry_attack_dodge.vpcf	sea
 particles/units/heroes/hero_kez/hero_bird_samurai_msg_parry.vpcf	unbound_open	playable	kez_shodo_sai parry combat popup (libclient.so)
 particles/units/heroes/hero_kez/kez_damage_numbers.vpcf	bound	playable	effects: kez_kazurai_katana hit
 particles/units/heroes/hero_kez/kez_echostrike_cut.vpcf	bound	missing_ops:C_INIT_RemapInitialVisibilityScalar	effects: kez_echo_slash hit
-particles/units/heroes/hero_kez/kez_flutter_katana.vpcf	bound	playable	effects: modifier_kez_switch_weapons_katana_bonus effect
-particles/units/heroes/hero_kez/kez_flutter_sai.vpcf	bound	playable	effects: modifier_kez_switch_weapons_sai_bonus effect
+particles/units/heroes/hero_kez/kez_flutter_katana.vpcf	bound	playable	effects: modifier_kez_switch_weapons_flutter_katana effect
+particles/units/heroes/hero_kez/kez_flutter_sai.vpcf	bound	playable	effects: modifier_kez_switch_weapons_flutter_sai effect
 particles/units/heroes/hero_kez/kez_hungering_blades.vpcf	bound	missing_ops:snapshot (invalid snapshot influence)	effects: kez_raptor_dance cast
 particles/units/heroes/hero_kez/kez_hungering_blades_channel.vpcf	bound	missing_ops:SetFloat	effects: kez_raptor_dance windup
-particles/units/heroes/hero_kez/kez_katana_bleed.vpcf	bound	missing_ops:Continuous@strength,StopAfterDuration@strength	effects: modifier_kez_kazurai_katana_bleed effect
+particles/units/heroes/hero_kez/kez_katana_bleed.vpcf	bound	missing_ops:Continuous@strength,StopAfterDuration@strength	effects: modifier_kez_katana_bleed effect
 particles/units/heroes/hero_kez/kez_katana_echo_strike.vpcf	bound	missing_ops:CurlNoise,SetFloat	effects: kez_echo_slash cast
 particles/units/heroes/hero_kez/kez_katana_echo_strike_cast.vpcf	bound	playable	effects: kez_echo_slash cast
 particles/units/heroes/hero_kez/kez_katana_impale.vpcf	bound	playable	effects: kez_kazurai_katana cast
@@ -1397,7 +1397,7 @@ particles/units/heroes/hero_kez/kez_vulnerable_marker.vpcf	bound	missing_ops:Rop
 particles/units/heroes/hero_kez/kez_vulnerable_marker_alt.vpcf	unbound_needed	missing_ops:Ropes	modifier_kez_shodo_sai_mark cell 90
 particles/units/heroes/hero_kez/status_effect_kez_afterimage_buff.vpcf	bound	playable	effects: modifier_kez_falcon_rush effect
 particles/units/heroes/hero_kez/status_effect_kez_sai_ultimate_debuff.vpcf	bound	playable	effects: modifier_kez_ravens_veil_blind effect
-particles/units/heroes/hero_kez/status_effect_kez_shield.vpcf	bound	playable	effects: modifier_kez_raptor_dance effect
+particles/units/heroes/hero_kez/status_effect_kez_shield.vpcf	bound	playable	effects: modifier_kez_raptor_dance_immune effect
 particles/units/heroes/hero_kunkka/kunkka_admirals_rum.vpcf	bound	playable	effects: modifier_kunkka_ghost_ship_damage_absorb effect
 particles/units/heroes/hero_kunkka/kunkka_cannonball.vpcf	unbound_needed	playable	modifier_kunkka_ghost_ship_fire_cannons beat
 particles/units/heroes/hero_kunkka/kunkka_ghost_ship.vpcf	bound	missing_ops:C_OP_RemapNamedModelSequenceEndCap	effects: kunkka_ghostship flight
@@ -1518,7 +1518,7 @@ particles/units/heroes/hero_lone_druid/lone_druid_bear_spawn.vpcf	bound	playable
 particles/units/heroes/hero_lone_druid/lone_druid_entagle_buff.vpcf	unbound_needed	playable	modifier_lone_druid_spirit_bear_entangle_vfx effect
 particles/units/heroes/hero_lone_druid/lone_druid_entagle_counter.vpcf	unbound_needed	playable	modifier_lone_druid_entangle_counter effect
 particles/units/heroes/hero_lone_druid/lone_druid_entangle_aoe.vpcf	bound	playable	effects: lone_druid_entangle cast
-particles/units/heroes/hero_lone_druid/lone_druid_rabid_buff.vpcf	bound	playable	effects: modifier_lone_druid_savage_roar effect
+particles/units/heroes/hero_lone_druid/lone_druid_rabid_buff.vpcf	bound	playable	effects: modifier_lone_druid_rabid effect
 particles/units/heroes/hero_lone_druid/lone_druid_rabid_hero_effect.vpcf	unbound_needed	playable	modifier_lone_druid_spirit_bear_summon_druid_glow effect
 particles/units/heroes/hero_lone_druid/lone_druid_savage_roar.vpcf	bound	playable	effects: lone_druid_savage_roar cast
 particles/units/heroes/hero_lone_druid/lone_druid_savage_roar_debuff.vpcf	bound	playable	effects: modifier_lone_druid_savage_roar effect; modifier_nevermore_requiem_fear effect; modifier_spectre_haunt_fear effect; modifier_terrorblade_fear effect
@@ -1996,7 +1996,7 @@ particles/units/heroes/hero_ringmaster/ringmaster_illusion_created.vpcf	bound	pl
 particles/units/heroes/hero_ringmaster/ringmaster_innate_trinket_charge.vpcf	seasonal	playable	event_mode
 particles/units/heroes/hero_ringmaster/ringmaster_innate_whoopee_cushion.vpcf	bound	playable	effects: ringmaster_whoopee_cushion cast
 particles/units/heroes/hero_ringmaster/ringmaster_innate_whoopee_leap_trail.vpcf	bound	playable	effects: ringmaster_whoopee_cushion cast
-particles/units/heroes/hero_ringmaster/ringmaster_mesmerize_debuff.vpcf	bound	playable	effects: modifier_ringmaster_wheel_mesmerize_facing effect
+particles/units/heroes/hero_ringmaster/ringmaster_mesmerize_debuff.vpcf	bound	playable	effects: modifier_ringmaster_wheel_mesmerize_pull effect
 particles/units/heroes/hero_ringmaster/ringmaster_pie_consumable_impact_model_endcap.vpcf	seasonal	missing_ops:LockToBone@strength	event_mode
 particles/units/heroes/hero_ringmaster/ringmaster_pie_consumable_projectile.vpcf	seasonal	playable	event_mode
 particles/units/heroes/hero_ringmaster/ringmaster_souvenir_received.vpcf	bound	playable	effects: ringmaster_funhouse_mirror cast; ringmaster_strongman_tonic cast; ringmaster_summon_unicycle cast; ringmaster_whoopee_cushion cast
@@ -2077,7 +2077,7 @@ particles/units/heroes/hero_shredder/shredder_flame_thrower.vpcf	bound	playable	
 particles/units/heroes/hero_shredder/shredder_flame_thrower_debuff.vpcf	bound	playable	effects: modifier_shredder_flamethrower_damage effect
 particles/units/heroes/hero_shredder/shredder_flame_thrower_debuff_active.vpcf	bound	playable	effects: modifier_shredder_flamethrower_damage effect
 particles/units/heroes/hero_shredder/shredder_flame_thrower_tree_afterburn.vpcf	unbound_needed	playable	modifier_shredder_flamethrower beat
-particles/units/heroes/hero_shredder/shredder_reactive_hit.vpcf	bound	playable	effects: modifier_shredder_reactive_armor_stack effect
+particles/units/heroes/hero_shredder/shredder_reactive_hit.vpcf	bound	playable	effects: modifier_shredder_reactive_armor effect
 particles/units/heroes/hero_shredder/shredder_scepter_explode.vpcf	bound	playable	effects: modifier_shredder_reactive_armor_bomb effect_end
 particles/units/heroes/hero_shredder/shredder_scepter_timer.vpcf	bound	playable	effects: modifier_shredder_reactive_armor_bomb effect
 particles/units/heroes/hero_shredder/shredder_timber_chain_trail.vpcf	bound	playable	effects: modifier_shredder_timber_chain effect
@@ -2148,7 +2148,7 @@ particles/units/heroes/hero_slark/slark_dark_pact_start.vpcf	bound	playable	effe
 particles/units/heroes/hero_slark/slark_dredged_shiv_impact.vpcf	bound	playable	effects: modifier_slark_essence_shift_debuff_counter effect; modifier_slark_saltwater_shiv_effect effect
 particles/units/heroes/hero_slark/slark_dredged_trident_buff.vpcf	bound	playable	effects: modifier_slark_saltwater_shiv_effect effect
 particles/units/heroes/hero_slark/slark_dredged_trident_debuff.vpcf	bound	missing_ops:InitFloat@strength	effects: modifier_slark_saltwater_shiv_effect effect
-particles/units/heroes/hero_slark/slark_essence_shift.vpcf	bound	playable	effects: modifier_slark_essence_shift_buff effect; modifier_slark_pounce effect_end
+particles/units/heroes/hero_slark/slark_essence_shift.vpcf	bound	playable	effects: modifier_slark_essence_shift effect; modifier_slark_pounce effect_end
 particles/units/heroes/hero_slark/slark_fish_bait_slow.vpcf	deprecated	playable	modifier_slark_fish_bait_pre effect
 particles/units/heroes/hero_slark/slark_pounce_damage_slash.vpcf	unbound_open	playable	modifier_darkcarnival_slark_pounce cell 3
 particles/units/heroes/hero_slark/slark_pounce_ground.vpcf	bound	playable	effects: modifier_slark_pounce_leash effect
@@ -2402,7 +2402,7 @@ particles/units/heroes/hero_undying/undying_tombstone.vpcf	bound	playable	effect
 particles/units/heroes/hero_undying/undying_tower_destruction.vpcf	bound	playable	effects: npc_dota_unit_tombstone1 death
 particles/units/heroes/hero_undying/undying_zombie_bite.vpcf	bound	missing_ops:C_OP_SetPerChildControlPointFromAttribute	effects: undying_bite cast
 particles/units/heroes/hero_undying/undying_zombie_deathstrike.vpcf	unbound_needed	playable	modifier_undying_tombstone_zombie_deathstrike_slow effect
-particles/units/heroes/hero_undying/undying_zombie_spawn.vpcf	bound	playable	effects: modifier_undying_tombstone_zombie_modifier effect
+particles/units/heroes/hero_undying/undying_zombie_spawn.vpcf	bound	playable	effects: npc_dota_unit_undying_zombie spawn
 particles/units/heroes/hero_ursa/ursa_earthshock.vpcf	bound	playable	effects: modifier_ursa_earthshock_move effect_end
 particles/units/heroes/hero_ursa/ursa_earthshock_modifier.vpcf	bound	playable	effects: modifier_ursa_earthshock effect
 particles/units/heroes/hero_ursa/ursa_enrage_buff.vpcf	bound	playable	effects: modifier_ursa_enrage effect

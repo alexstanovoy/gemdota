@@ -25,6 +25,7 @@ pub(super) fn exercise_rare_facts(driver: &mut Driver) {
     a_level_gained(driver);
     a_shrine_taken(driver);
     cut_short(driver);
+    a_culling_kill(driver);
 }
 
 fn ability(key: &str) -> AbilityId {
@@ -456,11 +457,25 @@ fn a_shrine_taken(driver: &mut Driver) {
     }
 }
 
-/// A channel given up before it is over.
+/// A channel interrupted before it is over.
 fn cut_short(driver: &mut Driver) {
     let mut arena = Arena::open(hero_by_suffix("_dawnbreaker"), driver);
     let guardian = ability("dawnbreaker_solar_guardian");
-    arena.cast(guardian, Target::Pos(arena.ally_pos), 40);
-    arena.try_action(Action::Stop);
-    arena.step(10);
+    arena.cast(guardian, Target::Pos(arena.ally_pos), 6);
+    arena.suffer_a_bolt();
+}
+
+/// An execute below threshold, so the kill boost spreads to the caster and allies.
+fn a_culling_kill(driver: &mut Driver) {
+    let mut arena = Arena::open(hero_by_suffix("_axe"), driver);
+    let Some(enemy) = arena.own_hero().and_then(|own| arena.targets(own).enemy) else {
+        return;
+    };
+    let target = Target::Unit(enemy);
+    let hp = CheatHp::new(100).expect("low health");
+    arena.cheat_step(Cheat::SetVitals {
+        target,
+        vitals: CheatVitals::Hp(hp),
+    });
+    arena.cast(ability("axe_culling_blade"), target, 45);
 }

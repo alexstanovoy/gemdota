@@ -22,8 +22,8 @@ area	batrider_flamebreak	$explosion_radius
 area	batrider_sticky_napalm	$radius
 area	bex_cosmic_horrors	$impact_radius
 area	bex_tendril	$attack_range
+area	black_dragon_fireball	150
 area	bloodseeker_blood_bath	$radius
-area	bota_black_dragon_searing_swoop	150
 area	brewmaster_storm_dispel_magic	$radius
 area	bristleback_hairball	$radius
 area	broodmother_spin_web	$radius
