@@ -1,7 +1,9 @@
 //! Unified Pack v13 Content-Addressed Store (`store/`) serving BOTH native disk and static HTTP:
 //! ```text
 //! store/
-//!   current.json          # ONLY mutable file (Cache-Control: no-cache)
+//!   current.json          # mutable: the roots in use (Cache-Control: no-cache)
+//!   encoder.txt           # mutable: what encoded them, for the next cook alone (never immutable)
+//!   .store.lock           # lock between cooks and `gc`, for them alone (never immutable)
 //!   roots/<b3>.gd2m       # immutable manifest (Cache-Control: public, max-age=31536000, immutable)
 //!   blobs/<b3>.gd2b       # immutable logical bundles (Cache-Control: public, max-age=31536000, immutable)
 //! ```
@@ -318,7 +320,8 @@ impl Cache {
     }
 
     /// Remove unreferenced `roots/*.gd2m` and `blobs/*.gd2b` not reachable from `keep_roots`
-    /// or `current.json`. Refuses to run while an active cook holds a [`WriteLease`].
+    /// or `current.json`, and the staging files of killed cooks. Refuses to run while an active
+    /// cook holds a [`WriteLease`].
     pub fn gc(&self, keep_roots: &[[u8; 32]]) -> Result<GcStats> {
         let _gc_lock = if self.root.is_dir() {
             let file = OpenOptions::new()
@@ -368,11 +371,6 @@ impl Cache {
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                // Never delete in-progress `.tmp` staging files from concurrent writers;
-                // `replace()` cleans up its own staging file on error and renames on commit.
-                if name.ends_with(".tmp") {
-                    continue;
-                }
                 let Some(hex) = name.strip_suffix(ext) else {
                     continue;
                 };
@@ -402,6 +400,13 @@ impl Cache {
             &mut stats.removed_blobs,
             &mut stats.freed_bytes,
         )?;
+        for directory in [
+            &self.root,
+            &self.root.join("roots"),
+            &self.root.join("blobs"),
+        ] {
+            stats.freed_bytes += remove_staging(directory)?;
+        }
         Ok(stats)
     }
 }
@@ -415,45 +420,25 @@ pub struct Previous {
 
 impl Previous {
     /// Open the active pack for `tier` in `cache` ONLY if `encoder.txt` binds that exact root to
-    /// `expected_stamp`. Returns `Ok(None)` when no prior store exists, the schema/ABI changed,
-    /// or the recorded encoder stamp is missing or differs.
-    pub fn open_for_encoder(
-        cache: Cache,
-        tier: Tier,
-        expected_stamp: &str,
-    ) -> Result<Option<Self>> {
-        let current = match cache.read_current() {
-            Ok(current) => current,
-            Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(Error::Incompatible { .. }) => return Ok(None),
-            Err(err) => return Err(err),
-        };
-        let Some(&root_b3) = current.roots.get(&tier) else {
-            return Ok(None);
-        };
-        let stamps = match cache.read_encoders() {
-            Ok(stamps) => stamps,
-            Err(Error::Invalid(_)) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+    /// `expected_stamp`. Reuse is a shortcut and no more, so a store that is missing, damaged or of
+    /// another schema has nothing to reuse: the cook that asks writes it anew.
+    #[must_use]
+    pub fn open_for_encoder(cache: Cache, tier: Tier, expected_stamp: &str) -> Option<Self> {
+        let &root_b3 = cache.read_current().ok()?.roots.get(&tier)?;
+        let stamps = cache.read_encoders().ok()?;
         if stamps.get(&root_b3).map(String::as_str) != Some(expected_stamp) {
-            return Ok(None);
+            return None;
         }
-        let pack = match cache.open_root(root_b3) {
-            Ok(pack) => pack,
-            Err(Error::Io(err)) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(Error::Incompatible { .. }) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+        let pack = cache.open_root(root_b3).ok()?;
         if pack.identity().tier != tier {
-            return Ok(None);
+            return None;
         }
         let buckets = pack
             .buckets()
             .iter()
             .map(|b| (b.raw_digest, (b.codec, b.bundle_b3, b.stored_len)))
             .collect();
-        Ok(Some(Self { cache, buckets }))
+        Some(Self { cache, buckets })
     }
 
     /// Return the stored bundle bytes matching `raw_digest` rewritten for `bucket`, verifying
@@ -501,6 +486,41 @@ fn read(path: &Path, limit: usize) -> Result<Vec<u8>> {
         return Err(Error::Invalid("cache length changed"));
     }
     Ok(bytes)
+}
+
+/// Remove the staging files of [`write`] in `directory` and tell their size. Those of a writer at
+/// work look the same, so only the holder of the exclusive lock may call this.
+fn remove_staging(directory: &Path) -> Result<u64> {
+    let mut freed = 0;
+    if !directory.is_dir() {
+        return Ok(freed);
+    }
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_staging) && entry.file_type()?.is_file() {
+            freed += entry.metadata()?.len();
+            fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(freed)
+}
+
+/// Whether [`write`] gives this name to a staging file: that of a file of the store, the process
+/// and the attempt.
+fn is_staging(name: &str) -> bool {
+    let is_number = |part: &str| part.parse::<u32>().is_ok();
+    let target = name.strip_suffix(".tmp").and_then(|name| {
+        let (name, attempt) = name.rsplit_once('.')?;
+        let (target, process) = name.rsplit_once('.')?;
+        (is_number(process) && is_number(attempt)).then_some(target)
+    });
+    target.is_some_and(|target| {
+        let hex = target
+            .strip_suffix(".gd2m")
+            .or_else(|| target.strip_suffix(".gd2b"));
+        matches!(target, "current.json" | "encoder.txt")
+            || hex.is_some_and(|hex| parse_hex32(hex).is_ok())
+    })
 }
 
 /// Concurrent writers never share a staging file and readers see only complete files.

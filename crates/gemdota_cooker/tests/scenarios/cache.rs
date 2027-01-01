@@ -164,7 +164,6 @@ fn partitioned_streamed_and_reused_zstd_cook_is_bit_exact_and_refuses_encoder_mi
 
     // 3. Incremental cook reusing unchanged bundles with matching encoder stamp.
     let previous = Previous::open_for_encoder(Cache::new(&store_dir.0), Tier::Bc, &stamp)
-        .unwrap()
         .expect("matching encoder stamp must enable bundle reuse");
     let reused = {
         let _lease = cache.write_lease().unwrap();
@@ -197,7 +196,6 @@ fn partitioned_streamed_and_reused_zstd_cook_is_bit_exact_and_refuses_encoder_mi
             Tier::Bc,
             &encoder_stamp(Codec::Zstd, 5)
         )
-        .unwrap()
         .is_none()
     );
     assert!(
@@ -206,7 +204,6 @@ fn partitioned_streamed_and_reused_zstd_cook_is_bit_exact_and_refuses_encoder_mi
             Tier::Bc,
             &encoder_stamp(Codec::Lz4, DEFAULT_ZSTD_LEVEL)
         )
-        .unwrap()
         .is_none()
     );
 }

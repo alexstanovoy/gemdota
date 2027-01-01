@@ -478,18 +478,10 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         .stream_to_cache
         .as_ref()
         .map(gemdota_assets::Cache::new);
-    let previous = options
-        .reuse_cache
-        .as_ref()
-        .map(|dir| {
-            gemdota_assets::Previous::open_for_encoder(
-                gemdota_assets::Cache::new(dir),
-                options.tier,
-                &stamp,
-            )
-        })
-        .transpose()?
-        .flatten();
+    let previous = options.reuse_cache.as_ref().and_then(|dir| {
+        let cache = gemdota_assets::Cache::new(dir);
+        gemdota_assets::Previous::open_for_encoder(cache, options.tier, &stamp)
+    });
     let cooked = plan.cook_partitioned_with(
         &install,
         digest,

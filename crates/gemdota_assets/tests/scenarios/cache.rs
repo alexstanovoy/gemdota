@@ -102,18 +102,10 @@ fn cas_store_publishes_atomically_rejects_corrupt_blobs_and_gcs_unreferenced() {
     cache.store_encoded(&encoded_b).unwrap();
     assert!(cache.verify_root(encoded_b.root_b3).is_ok());
 
-    // A fresh in-progress `.tmp` staging file from another process must survive `gc`.
-    let foreign_tmp = cache.root().join("blobs").join("deadbeef.99999.0.tmp");
-    fs::write(&foreign_tmp, b"staging").unwrap();
-
     let gc = cache.gc(&[]).unwrap();
     assert_eq!(gc.kept_roots, 1);
     assert_eq!(gc.removed_roots, 1);
     assert!(gc.removed_blobs >= 1);
-    assert!(
-        foreign_tmp.is_file(),
-        "gc must not delete fresh foreign .tmp files"
-    );
     assert!(cache.verify_root(encoded_b.root_b3).is_ok());
 }
 
@@ -286,18 +278,12 @@ fn previous_reuses_unchanged_bundles_only_when_encoder_stamp_matches() {
     // Encoder mismatch must strictly refuse reuse.
     assert!(
         Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "zstd:v1:level=9:wlog=23")
-            .unwrap()
             .is_none()
     );
-    assert!(
-        Previous::open_for_encoder(Cache::new(&dir.0), Tier::Astc, "lz4-flex:v1")
-            .unwrap()
-            .is_none()
-    );
+    assert!(Previous::open_for_encoder(Cache::new(&dir.0), Tier::Astc, "lz4-flex:v1").is_none());
 
     // Exact stamp match enables reuse, even when bucket ordinals move (header bytes 14..16 rewritten).
     let prev = Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "lz4-flex:v1")
-        .unwrap()
         .expect("matching encoder stamp must open Previous");
     let held = |digest: &[u8; 32], bucket: u16| prev.bundle(digest, bucket);
 
@@ -325,9 +311,86 @@ fn previous_reuses_unchanged_bundles_only_when_encoder_stamp_matches() {
 
     // Verify unstamped publish clears the root's stamp and refuses reuse.
     cache.store_encoded(&reused).unwrap();
-    assert!(
-        Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "lz4-flex:v1")
-            .unwrap()
-            .is_none()
-    );
+    assert!(Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "lz4-flex:v1").is_none());
+}
+
+#[test]
+fn gc_removes_what_killed_cooks_left_half_written_but_nothing_of_a_cook_at_work() {
+    let dir = Scratch::new("gc_staging");
+    let cache = Cache::new(&dir.0);
+    let identity = Identity::new([3; 32], [4; 32], [5; 32], Tier::Bc);
+    let (writer, layout) = two_bucket_writer(identity, vec![1; 64], vec![2; 64], false);
+    let store = writer
+        .finish_partitioned(layout, compress_frame_lz4)
+        .unwrap();
+    cache.store_encoded(&store).unwrap();
+
+    let hex = "ab".repeat(32);
+    let left = [
+        format!("blobs/{hex}.gd2b.99999.0.tmp"),
+        format!("roots/{hex}.gd2m.99999.31.tmp"),
+        "current.json.99999.0.tmp".to_owned(),
+        "encoder.txt.99999.1.tmp".to_owned(),
+    ]
+    .map(|name| dir.0.join(name));
+    // The directory is the user's, who may keep files of their own there.
+    let own = ["notes.tmp", "current.json.old.0.tmp"].map(|name| dir.0.join(name));
+    for path in left.iter().chain(&own) {
+        fs::write(path, b"half").unwrap();
+    }
+
+    let lease = cache.write_lease().unwrap();
+    assert!(matches!(
+        cache.gc(&[]),
+        Err(Error::Invalid("cache busy with active store"))
+    ));
+    assert!(left.iter().all(|path| path.is_file()));
+    drop(lease);
+
+    let stats = cache.gc(&[]).unwrap();
+    assert_eq!((stats.removed_roots, stats.removed_blobs), (0, 0));
+    assert_eq!(stats.freed_bytes, 4 * 4);
+    assert!(left.iter().all(|path| !path.exists()));
+    assert!(own.iter().all(|path| path.is_file()));
+    cache.verify_root(store.root_b3).unwrap();
+}
+
+#[test]
+fn a_damaged_store_has_nothing_to_reuse_and_the_next_cook_replaces_it() {
+    let dir = Scratch::new("damaged_reuse");
+    let cache = Cache::new(&dir.0);
+    let identity = Identity::new([3; 32], [4; 32], [5; 32], Tier::Bc);
+    let (writer, layout) = two_bucket_writer(identity, vec![1; 64], vec![2; 64], false);
+    let store = writer
+        .finish_partitioned(layout, compress_frame_lz4)
+        .unwrap();
+    let publish = || {
+        let pack = cache.begin_store(&store).unwrap();
+        for bundle in &store.bundles {
+            cache.store_bundle(&pack, bundle).unwrap();
+        }
+        cache
+            .finish_store_with_encoder(&store, Some("encoder"))
+            .unwrap();
+    };
+    let can_reuse =
+        || Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "encoder").is_some();
+
+    publish();
+    for path in [
+        cache.current_path(),
+        cache.manifest_path(store.root_b3),
+        cache.encoder_path(),
+    ] {
+        let whole = fs::read(&path).unwrap();
+        for damaged in [&whole[..whole.len() / 2], b"\xff\xfe", b""] {
+            assert!(can_reuse());
+            fs::write(&path, damaged).unwrap();
+            assert!(!can_reuse(), "{} was damaged", path.display());
+            publish();
+            assert_eq!(fs::read(&path).unwrap(), whole);
+        }
+    }
+    assert!(can_reuse());
+    cache.verify_root(store.root_b3).unwrap();
 }
