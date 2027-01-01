@@ -39,8 +39,8 @@ gemdota_audio.workspace = true
 gemdota_particles.workspace = true
 gemdota_scratch.workspace = true
 gemdota_ui.workspace = true
-heatel_dota.workspace = true
-heatel = { workspace = true, features = ["world", "panorama", "particle", "talker", "locate"] }
+heatel_dota = { workspace = true, features = ["kv"] }
+heatel = { workspace = true, features = ["vpk"] }
 gemdota_engine = { workspace = true, features = ["snapshot"] }
 gemdota_feed = { workspace = true, features = ["snapshot"] }
 dotaoss_proto.workspace = true

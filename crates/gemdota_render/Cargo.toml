@@ -41,7 +41,7 @@ gemdota_cooker.workspace = true
 gemdota_ui.workspace = true
 resvg.workspace = true
 serde_json = { workspace = true, features = ["std"] }
-heatel_dota.workspace = true
+heatel_dota = { workspace = true, features = ["material", "world"] }
 glam = { workspace = true, features = ["std"] }
 pollster.workspace = true
 png.workspace = true
