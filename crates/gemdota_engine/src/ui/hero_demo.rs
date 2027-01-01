@@ -5,8 +5,14 @@
 use super::{DisplayedHud, HudPress, MatchHud};
 use crate::api::{Action, Control, Input, MatchSnapshot, PauseRight, WorldFrame};
 use crate::upgrade::{UPGRADES, chooses, is_held};
-use alloc::{borrow::ToOwned, collections::BTreeMap, format, string::String, vec::Vec};
-use dotaoss_proto::{Attribute, Cheat, CheatSwitches, HeroId, Vec2};
+use alloc::{
+    borrow::ToOwned,
+    collections::{BTreeMap, BTreeSet},
+    format,
+    string::String,
+    vec::Vec,
+};
+use dotaoss_proto::{Attribute, Cheat, CheatSwitches, EntityId, HeroId, Vec2};
 use gemdota_assets::{HeroDemoAddon, HeroDemoArgKind};
 use gemdota_ui::{ActionId, Error, Image, PlayerText, Ui, UiText, hud};
 
@@ -124,7 +130,10 @@ pub(super) struct HeroDemoState {
     active_lane_units: Vec<String>,
     active_neutral_units: [Vec<String>; hud::DEMO_NEUTRAL_CAMP_COUNT],
     demo_ctx: Option<DemoContext>,
-    invulnerable: bool,
+    /// The units in hand: what the demo does to the selected ones, it does to them.
+    hand: Vec<EntityId>,
+    /// The units that the demo's button keeps from all damage. The match tells that of none of them.
+    invulnerable: BTreeSet<EntityId>,
     paused: bool,
     can_pause: bool,
     revision: u64,
@@ -229,14 +238,14 @@ impl HeroDemoState {
         } = input;
         let Some(cheats) = frame.cheats() else {
             self.visible = false;
-            self.invulnerable = false;
+            self.invulnerable.clear();
             return hud::HeroDemoView::default();
         };
         let visible =
             snap.authority.seat.is_some() && snap.authority.seek.is_none() && frame.is_hero_demo();
         self.visible = visible;
         if !visible {
-            self.invulnerable = false;
+            self.invulnerable.clear();
             self.advanced = hud::HeroDemoAdvanced::None;
             self.close_picker();
             return hud::HeroDemoView::default();
@@ -244,7 +253,7 @@ impl HeroDemoState {
         let stamp = frame.presented();
         if shown.is_some_and(|d| d.stamp.match_id != stamp.match_id) {
             self.minimized = false;
-            self.invulnerable = false;
+            self.invulnerable.clear();
             self.advanced = hud::HeroDemoAdvanced::None;
             self.close_picker();
             self.creep_tier = 0;
@@ -264,9 +273,11 @@ impl HeroDemoState {
             .or_else(|| dotaoss_core::HEROES.first().map(|h| h.id));
         self.spawn_hero = spawn_hero;
 
-        // Demo invulnerability (`take_no_damage`) does not set `StatusFlags::INVULNERABLE` so the
-        // hero remains targetable and stunnable; track the toggle directly across demo actions.
-        let invulnerable = self.invulnerable;
+        // The button asks the active unit, as the order goes to the hand and not to who is looked at.
+        self.hand.clear();
+        self.hand.extend_from_slice(snap.squad.units());
+        let active = snap.squad.active();
+        let invulnerable = active.is_some_and(|unit| self.invulnerable.contains(&unit));
         let upgrades_to_get = unit.zip(player).map_or([false; 2], |(unit, player)| {
             UPGRADES.map(|upgrade| chooses(player, unit) && !is_held(player, unit, upgrade))
         });
@@ -656,11 +667,6 @@ impl HeroDemoState {
         if !resolved.supported {
             return None;
         }
-        for cheat in &resolved.cheats {
-            if let dotaoss_proto::Cheat::Invulnerable { on } = *cheat {
-                self.invulnerable = on;
-            }
-        }
         match resolved.host_command {
             Some(DemoHostCommand::Pause) => {
                 let ctrl = if self.paused {
@@ -675,6 +681,15 @@ impl HeroDemoState {
         }
         let displayed = shown?;
         displayed.command_seat?;
+        for cheat in &resolved.cheats {
+            match *cheat {
+                Cheat::Invulnerable { on: true } => self.invulnerable.extend(&self.hand),
+                Cheat::Invulnerable { on: false } => {
+                    self.invulnerable.retain(|unit| !self.hand.contains(unit));
+                }
+                _ => {}
+            }
+        }
         let stamp = displayed.stamp;
         let skip_own = arg_kind == HeroDemoArgKind::SelectedNonOwnEntity;
         let mut inputs: Vec<Input> = resolved

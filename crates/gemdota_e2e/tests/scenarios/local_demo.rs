@@ -2036,3 +2036,71 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
         ),
     );
 }
+
+/// The script of the game asks each selected unit whether it has `lm_take_no_damage`, and puts it on
+/// that one or takes it off.
+#[test]
+fn invulnerability_in_a_demo_is_switched_for_each_hero_by_itself() {
+    use super::{
+        hud_demo::{hero, press_control, select, wait},
+        screen::Screen,
+    };
+
+    let _gpu = super::gpu_permit();
+    let mut screen = super::hud_heroes::demo_of(HeroId::AXE);
+    let own = hero(&screen, HeroId::AXE);
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::SVEN,
+        enemy: true,
+        at: Vec2::from_ints(own.pos.x.to_int() + 320, own.pos.y.to_int()),
+    }));
+    wait(&mut screen, 60);
+    screen.act(Action::Setup(Cheat::Levels { count: 10 }));
+    screen.act(Action::Setup(Cheat::LevelBots { count: 10 }));
+    let enemy = hero(&screen, HeroId::SVEN).id;
+    let is_hurt = |screen: &mut Screen, id: HeroId| {
+        let before = hero(screen, id);
+        select(screen, before.id);
+        screen.act(Action::UnitCheat {
+            cheat: Cheat::Damage {
+                target: dotaoss_proto::Target::None,
+                amount: dotaoss_proto::CheatDamage::new(60).expect("damage"),
+                kind: dotaoss_proto::DamageKind::Pure,
+            },
+            skip_own_hero: false,
+        });
+        hero(screen, id).hp <= before.hp - 50
+    };
+    let are_hurt = |screen: &mut Screen| {
+        let [own, enemy] = [HeroId::AXE, HeroId::SVEN];
+        (is_hurt(screen, own), is_hurt(screen, enemy))
+    };
+    let mut seen = vec![("nobody", are_hurt(&mut screen))];
+    for (what, units) in [
+        ("Axe", vec![own.id]),
+        ("Sven", vec![enemy]),
+        ("Axe again", vec![own.id]),
+        ("Sven again", vec![enemy]),
+        ("both at once", vec![own.id, enemy]),
+        ("Sven alone", vec![enemy]),
+    ] {
+        super::hotkeys::select(&mut screen, &units);
+        press_control(&mut screen, "ToggleInvulnerability");
+        seen.push((what, are_hurt(&mut screen)));
+    }
+    expect(
+        seen,
+        Expected::contract(
+            "whether Axe and Sven are hurt, after the button was pressed with who is named in hand",
+            vec![
+                ("nobody", (true, true)),
+                ("Axe", (false, true)),
+                ("Sven", (false, false)),
+                ("Axe again", (true, false)),
+                ("Sven again", (true, true)),
+                ("both at once", (false, false)),
+                ("Sven alone", (false, true)),
+            ],
+        ),
+    );
+}

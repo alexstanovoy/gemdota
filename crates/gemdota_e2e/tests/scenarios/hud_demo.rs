@@ -78,7 +78,7 @@ pub(super) fn hero(screen: &Screen, hero: HeroId) -> UnitView {
     found.expect("the hero is in sight").clone()
 }
 
-fn select(screen: &mut Screen, id: EntityId) {
+pub(super) fn select(screen: &mut Screen, id: EntityId) {
     let moment = now(screen);
     let seen = screen.presenter.match_snapshot(moment);
     let stamp = seen.frame.as_ref().unwrap().presented();
