@@ -2241,7 +2241,9 @@ impl LaidEffect<'_> {
             let radius = self.held.growth.width(ability, radius, level)?;
             Some(wearer.pos.within(self.caster?.pos, radius))
         };
-        let form = super::forms::worn(self.def.key, laying.on_caster, is_near)?;
+        // A caster that the match leaves out is out of sight, so it is not the wearer.
+        let is_own = effect.caster == Some(wearer.id);
+        let form = super::forms::worn(self.def.key, is_own, is_near)?;
         Some(laying.with_form(form))
     }
 
@@ -2575,6 +2577,47 @@ mod tests {
             checked_caster_level >= 16,
             "expected >= 16 caster!=wearer ability-level lookups checked, got {checked_caster_level}"
         );
+    }
+
+    /// The match leaves out a caster that is not in the view, and whoever wears the effect is in it.
+    #[test]
+    fn an_effect_of_an_unseen_caster_is_told_as_one_that_another_unit_laid() {
+        let wearer = test_unit(1, Vec::new());
+        let another = EntityId::new(2, 0);
+        let held = HeroBonusContext::of_growth(Growth {
+            hero_level: 10,
+            ..Growth::default()
+        });
+        let values = |value: &Lv, rank| held.value(value.value, rank);
+        let told = |def: &EffectDef, caster: Option<EntityId>| {
+            let laid = LaidEffect {
+                effect: &effect_view(def.id, caster, None),
+                wearer: &wearer,
+                caster: None,
+                def,
+                held: &held,
+                laid_by: None,
+                level: Some(4),
+                max_level: 4,
+            };
+            let laying = laid.laying(laid.level, &values).expect(def.key);
+            let text = "%dMODIFIER_PROPERTY_PREATTACK_BONUS_DAMAGE%";
+            let mut numbers = Vec::new();
+            synthesize_modifier_properties(text, &laid, &mut numbers);
+            (laying.form::<super::super::forms::Form>(), numbers)
+        };
+        let form_if =
+            |def: &EffectDef, is_own| super::super::forms::worn(def.key, is_own, |_| None);
+        let effects = (0..4000).filter_map(|id| dotaoss_core::effect_def(EffectId(id)));
+        let mut other_numbers = 0;
+        for def in effects.filter(|def| form_if(def, true) != form_if(def, false)) {
+            let by_another = told(def, Some(another));
+            assert_eq!(told(def, None), by_another, "{}", def.key);
+            let by_itself = told(def, Some(wearer.id));
+            assert_ne!(by_itself.0, by_another.0, "{}", def.key);
+            other_numbers += usize::from(by_itself.1 != by_another.1);
+        }
+        assert!(other_numbers > 0, "no damage hangs on who laid the effect");
     }
 
     #[test]
