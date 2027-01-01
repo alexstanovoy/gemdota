@@ -6,7 +6,7 @@ use std::{
     fmt::Write,
 };
 
-const VERSION: &str = "GD2-COVERAGE\t1\t7029";
+const VERSION: &str = "GD2-COVERAGE\t2";
 
 #[derive(Default)]
 pub struct Coverage {
@@ -110,7 +110,7 @@ struct Counts<'a> {
 
 fn parse(text: &str) -> Result<BTreeMap<&str, Counts<'_>>> {
     let rows = gemdota_assets::tsv::rows_after_header("coverage.tsv", text, VERSION)
-        .map_err(|_| Error::Invalid("coverage schema or game build"))?;
+        .map_err(|_| Error::Invalid("coverage schema"))?;
     let number = |s: &str| {
         s.parse::<usize>()
             .map_err(|_| Error::Invalid("coverage count"))

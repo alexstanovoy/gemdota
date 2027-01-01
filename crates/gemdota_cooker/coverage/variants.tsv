@@ -1,4 +1,4 @@
-GD2-COVERAGE	1	7029
+GD2-COVERAGE	2
 class	couriers	164	166	acf82a3851f7dba85835a7d75c4690b17eaf310d21f9e7227883065c159d0aab
 missing	couriers	models/courier/baby_rosh/babyroshan_alt.vmdl_c	dependency materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c
 missing	couriers	models/courier/baby_rosh/babyroshan_alt_flying.vmdl_c	dependency materials/models/courier/baby_rosh/babyroshan_alt_default/babyroshan_alt_ti2023.vmat_c

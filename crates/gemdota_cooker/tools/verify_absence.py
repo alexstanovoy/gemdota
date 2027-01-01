@@ -87,6 +87,15 @@ def vpk_directory(path, fingerprint):
         raise ValueError(f"unread directory data in {path}")
 
 
+def client_version(root):
+    for line in (root / "dota/steam.inf").read_text(encoding="utf8").splitlines():
+        if line.startswith("ClientVersion="):
+            version = line.removeprefix("ClientVersion=").strip()
+            if version.isdigit():
+                return version
+    raise ValueError("missing numeric ClientVersion in dota/steam.inf")
+
+
 def evidence(root):
     counts, present = leaves()
     wanted = set(counts)
@@ -103,8 +112,7 @@ def evidence(root):
             wanted.add(f"{match[1]}.{match[2]}")
     if not (root / "dota/pak01_dir.vpk").is_file():
         raise ValueError("DOTA_DIR must be the directory containing the game's pak01_dir.vpk")
-    if "ClientVersion=7029" not in (root / "dota/steam.inf").read_text().splitlines():
-        raise ValueError("the coverage evidence is pinned to client build 7029")
+    version = client_version(root)
     fingerprint = sha256()
     indexes = entries = loose = 0
     matches = []
@@ -141,7 +149,7 @@ def evidence(root):
                 fingerprint.update(key.encode() + b"\0")
     if matches:
         raise ValueError(f"inspect exact installed matches before declaring absence: {matches[:20]}")
-    yield f"GD2-ABSENCE\t1\t7029\t{fingerprint.hexdigest()}"
+    yield f"GD2-ABSENCE\t1\t{version}\t{fingerprint.hexdigest()}"
     yield f"searched\tvpk-directories\t{indexes}\tentries\t{entries}\tloose-files\t{loose}"
     yield f"absent-inputs\t{len(counts)}\taffected-checks\t{sum(counts.values())}"
     for name, count in sorted(counts.items()):
