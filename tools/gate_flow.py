@@ -490,10 +490,9 @@ class Runner:
         raise RuntimeError(f"unknown per-unit mode {step.per_unit_mode!r} for {step.name}")
 
     def counted_units(self, logs: list[Path], result: run_scenarios.RunResult) -> str:
-        outputs = "\n".join(path.read_text(errors="replace") for path in logs if path.is_file())
-        results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", outputs, re.MULTILINE)
+        results = [told[-1] for path in logs if path.is_file() and (told := run_scenarios.test_results(path.read_text(errors="replace")))]
         if results:
-            passed, failed, ignored = (sum(int(row[column]) for row in results) for column in range(3))
+            passed, failed, ignored = (sum(column) for column in zip(*results))
             extra = f"; {len(result.ran)} ran, {len(result.reused)} passed earlier" if result.reused else ""
             return f" ({passed} passed, {failed} failed, {ignored} ignored{extra})"
         if result.reused:
@@ -541,8 +540,8 @@ class Runner:
         output = self.log(step).read_text(errors="replace")
         if step.summary and (said := re.search(step.summary, output)):
             return f" ({said[1]})"
-        results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", output, re.MULTILINE)
-        passed, failed, ignored = (sum(int(row[column]) for row in results) for column in range(3))
+        results = run_scenarios.test_results(output)
+        passed, failed, ignored = (sum(row[column] for row in results) for column in range(3))
         return f" ({passed} passed, {failed} failed, {ignored} ignored)" if results else ""
 
     def time_step(self, step: Step, seconds: float, problem: str | None) -> None:

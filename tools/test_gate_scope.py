@@ -96,6 +96,10 @@ class ChangeOfACrate(flow.GateRepository):
     def change(self):
         self.write("crates/gemdota_ui/src/lib.rs", "fn changed() {}\n")
 
+    def change_the_scenarios(self):
+        root = "crates/gemdota_e2e/tests/scenarios.rs"
+        self.write(root, (self.repo / root).read_text() + "fn changed() {}\n")
+
     def of_crates(self, *arguments) -> dict[str, set[str]]:
         """The crates that each step would take."""
         told = self.gate(*arguments, "--dry-run")
@@ -118,7 +122,7 @@ class ChangeOfACrate(flow.GateRepository):
 
     def test_standard_runs_the_scenarios_when_they_changed_and_the_tests_of_no_other_crate(self):
         self.back()
-        self.write("crates/gemdota_e2e/tests/scenarios.rs", "fn changed() {}\n")
+        self.change_the_scenarios()
         self.assertEqual(self.passes(), self.calls(STATIC, {
             "scenarios-build": tests(("gemdota_e2e",), SCENARIOS_BUILD),
             "scenarios": NATIVE_SCENARIO_CALLS,
@@ -126,7 +130,7 @@ class ChangeOfACrate(flow.GateRepository):
         }))
 
     def test_a_crate_that_changed_with_the_scenarios_is_built_once_for_both(self):
-        self.write("crates/gemdota_e2e/tests/scenarios.rs", "fn changed() {}\n")
+        self.change_the_scenarios()
         both = ("gemdota_e2e", "gemdota_ui")
         self.assertEqual(self.passes(), self.calls(STATIC, {
             "scenarios-build": tests(both, SCENARIOS_BUILD),

@@ -19,9 +19,9 @@ Used both by `tools/gate` (`scenarios`, `browser-tests`, `tests`) and directly f
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 import contextlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import fcntl
 import hashlib
 import json
@@ -55,6 +55,10 @@ MODES = ("browser", "native", "all", "tests")
 BUILD_MEMORY = "4G"
 # (governed_slots, ungoverned_or_nested_slots). Browser defaults to 2 matching chromium.rs `MOST_AT_ONCE = 2`.
 DEFAULT_JOBS: dict[str, tuple[int, int]] = {"browser": (2, 2), "native": (6, 3), "tests": (6, 4), "wanted": (6, 4)}
+# Which builds the OPEN rows of the RED ledger need that `--red-open` runs, by `--mode`: without one it runs every row.
+RED_PARTS: dict[str | None, tuple[str, ...]] = {
+    None: ("native", "browser", "tests"), "all": ("native", "browser"), "native": ("native",), "browser": ("browser",), "tests": ("tests",),
+}
 LIB_KINDS = frozenset({"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"})
 SHOWN_LINES = 40
 STOP_SECONDS = 10
@@ -92,6 +96,7 @@ class Unit:
     gpu_memory: str | None = None
     crate: str = ""
     manifest_dir: Path | None = None
+    tests: tuple[str, ...] = ()  # what it has to run: a process that ends well but told of fewer has failed
 
 
 @dataclass(frozen=True)
@@ -108,6 +113,7 @@ class RunResult:
     reused: tuple[str, ...]
     failures: tuple[UnitFailure, ...] = ()
     stopped: bool = False
+    tests: int = 0  # how many the units in `ran` have run
 
     @property
     def failure(self) -> UnitFailure | None:
@@ -247,6 +253,23 @@ def parse_test_list(output: str, *, required: str = "") -> list[str]:
     found = [name for line in output.splitlines() if line.endswith(": test")
              and (name := line.removesuffix(": test").strip()) and (not required or required in name)]
     return sorted(set(found))
+
+
+_TEST_RESULT_RE = re.compile(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored", re.MULTILINE)
+
+
+def test_results(output: str) -> list[tuple[int, int, int]]:
+    """How many tests passed, failed and were ignored, as each test binary tells at its end."""
+    return [(int(passed), int(failed), int(ignored)) for passed, failed, ignored in _TEST_RESULT_RE.findall(output)]
+
+
+def shortfall(unit: Unit, log: Path) -> str | None:
+    """What is wrong with a process that ended well, if it did not run all of its tests."""
+    if not unit.tests:
+        return None
+    results = test_results(log.read_text(errors="replace"))
+    passed = results[-1][0] if results else 0  # the last is its own: a test may start a test binary as well
+    return None if passed == len(unit.tests) else f"ran {passed} of its {counted(len(unit.tests), 'test')}"
 
 
 def unit_log_name(unit_key: str) -> str:
@@ -453,6 +476,20 @@ def module_group(test_name: str) -> tuple[str, bool]:
     return (f"{parts[0]}::{parts[1]}::", False) if len(parts) >= 3 else (test_name, True)
 
 
+def require_listed(selected: Iterable[str], listed: Iterable[str], where: object) -> None:
+    """Refuses a selection that the binary has not all of: libtest runs what it knows of `--exact` names and passes."""
+    if missing := sorted(set(selected) - set(listed)):
+        raise RuntimeError(f"{where} is missing {len(missing)} selected test(s): {named(missing)}")
+
+
+def named(names: Sequence[str], most: int = 5) -> str:
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def counted(count: int, what: str) -> str:
+    return f"{count} {what}{'' if count == 1 else 's'}"
+
+
 def browser_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequence[str] = (), *,
                             exact_tests: Collection[str] | None = None,
                             skip_tests: Collection[str] = (),
@@ -460,6 +497,7 @@ def browser_units_from_list(binary: Path, all_tests: Sequence[str], filters: Seq
                             gpu_memory: str | None = gate_steps.BROWSER_SCENE_GPU_MEMORY,
                             manifest_dir: Path | None = None) -> list[Unit]:
     """Builds one `Unit` per `::chromium::` test."""
+    require_listed(exact_tests or (), all_tests, binary.name)
     skipped = set(skip_tests)
     exact_set = set(exact_tests) if exact_tests is not None else None
     scenes = sorted({name for name in all_tests if gate_steps.IN_A_BROWSER in name and name not in skipped})
@@ -468,7 +506,7 @@ def browser_units_from_list(binary: Path, all_tests: Sequence[str], filters: Seq
     if filters:
         scenes = [name for name in scenes if any(part in name for part in filters)]
     return [Unit(name, (str(binary), "--exact", name, "--test-threads=1", "--include-ignored"),
-                 memory, gpu_memory, gate_steps.END_TO_END, manifest_dir) for name in scenes]
+                 memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, (name,)) for name in scenes]
 
 
 def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequence[str] = (), *,
@@ -483,6 +521,7 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
     Omits `--skip ::chromium::` for modules with no `::chromium::` tests so pure-CPU modules never carry `chromium`
     in argv and never match the resource governor's `gpu_capture` rule.
     """
+    require_listed(exact_tests or (), all_tests, binary.name)
     unique = sorted(set(all_tests))
     skipped = set(skip_tests)
     exact_set = set(exact_tests) if exact_tests is not None else None
@@ -508,12 +547,12 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
             if not is_exact and not has_skipped and len(matched) == len(all_members):
                 skip = ("--skip", gate_steps.IN_A_BROWSER) if any(group_key in name for name in chromium_tests) else ()
                 units.append(Unit(group_key, (str(binary), group_key, "--include-ignored", *skip, f"--test-threads={test_threads}"),
-                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, tuple(matched)))
             else:
                 threads = test_threads if len(matched) > 1 else 1
                 key = group_key if not is_exact else matched[0]
                 units.append(Unit(key, (str(binary), "--exact", *matched, "--include-ignored", f"--test-threads={threads}"),
-                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, tuple(matched)))
             continue
 
         if filters:
@@ -522,48 +561,67 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
                 continue
             if not is_exact and (len(matched) < len(all_members) or has_skipped):
                 units.extend(Unit(name, (str(binary), "--exact", name, "--include-ignored", "--test-threads=1"),
-                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir) for name in matched)
+                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, (name,)) for name in matched)
                 continue
         if is_exact:
             units.append(Unit(group_key, (str(binary), "--exact", group_key, "--include-ignored", "--test-threads=1"),
-                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, (group_key,)))
         elif has_skipped:
             threads = test_threads if len(runnable) > 1 else 1
             units.append(Unit(group_key, (str(binary), "--exact", *runnable, "--include-ignored", f"--test-threads={threads}"),
-                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, tuple(runnable)))
         else:
             skip = ("--skip", gate_steps.IN_A_BROWSER) if any(group_key in name for name in chromium_tests) else ()
             units.append(Unit(group_key, (str(binary), group_key, "--include-ignored", *skip, f"--test-threads={test_threads}"),
-                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, tuple(runnable)))
     return units
 
 
+def red_part(entry: red_ledger.RedEntry) -> str:
+    """Which of `RED_PARTS` the test of a row belongs to."""
+    if entry.crate != gate_steps.END_TO_END:
+        return "tests"
+    return "browser" if gate_steps.IN_A_BROWSER in entry.test else "native"
+
+
+def red_rows(parts: Collection[str], filters: Sequence[str] = (), *, root: Path = ROOT) -> list[red_ledger.RedEntry]:
+    """The OPEN rows that a run is for. It tells which it leaves out, and refuses to look at none of them or at what it cannot check."""
+    entries = red_ledger.open_entries(root)
+    rows = [entry for entry in entries if red_part(entry) in parts and (not filters or any(part in entry.test or part in entry.path for part in filters))]
+    if left := [entry.entry_id for entry in entries if entry not in rows]:
+        print(f"run-scenarios: --mode or a filter leaves out {counted(len(left), 'OPEN row')}: {named(left)}", flush=True)
+    if entries and not rows:
+        raise RuntimeError("no OPEN row of tools/red_ledger.tsv is left to run")
+    if unable := [entry.entry_id for entry in rows if red_part(entry) == "tests" and gate_steps.IN_A_BROWSER in entry.test]:
+        raise RuntimeError(f"--red-open starts a browser for scenarios alone: {named(unable)}")
+    return rows
+
+
 def red_open_units_from_list(binary: Path, all_tests: Sequence[str], open_entries: Sequence[red_ledger.RedEntry],
-                             *, crate: str = gate_steps.END_TO_END, filters: Sequence[str] = (),
-                             include_browser: bool = False,
-                             memory: str = gate_steps.NATIVE_SCENE_MEMORY,
-                             gpu_memory: str | None = gate_steps.NATIVE_SCENE_GPU_MEMORY,
+                             *, crate: str = gate_steps.END_TO_END, label: str = "",
+                             resources: tuple[str, str | None] | None = None,
                              test_threads: int = gate_steps.NATIVE_SCENARIO_THREADS,
-                             manifest_dir: Path | None = None) -> tuple[list[Unit], dict[str, tuple[str, ...]]]:
-    """Builds module-batched `--ignored` units for OPEN RED ledger tests and returns `(units, expected_by_unit_key)`."""
-    matched = [
-        name for name in sorted(set(all_tests))
-        if (include_browser or gate_steps.IN_A_BROWSER not in name)
-        and red_ledger.open_red_matches_test(name, crate, open_entries)
-        and (not filters or any(part in name for part in filters))
-    ]
-    grouped: dict[tuple[str, bool], list[str]] = {}
-    for name in matched:
-        grouped.setdefault(module_group(name), []).append(name)
+                             manifest_dir: Path | None = None) -> list[Unit]:
+    """Builds `--ignored` units for the tests of OPEN rows that this binary has: one per module, and one per test in a browser."""
+    grouped: dict[str, list[str]] = {}
+    for name in sorted(set(all_tests)):
+        if red_ledger.open_red_matches_test(name, crate, open_entries):
+            grouped.setdefault(name if gate_steps.IN_A_BROWSER in name else module_group(name)[0], []).append(name)
     units: list[Unit] = []
-    expected: dict[str, tuple[str, ...]] = {}
-    for (group_key, is_exact), members in sorted(grouped.items()):
-        key = group_key if not is_exact else members[0]
+    for group, members in sorted(grouped.items()):
+        scene = ((gate_steps.BROWSER_SCENE_MEMORY, gate_steps.BROWSER_SCENE_GPU_MEMORY) if gate_steps.IN_A_BROWSER in group
+                 else (gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY))
         threads = test_threads if len(members) > 1 else 1
-        units.append(Unit(key, (str(binary), "--exact", *members, "--ignored", f"--test-threads={threads}"),
-                          memory, gpu_memory, crate, manifest_dir))
-        expected[key] = tuple(members)
-    return units, expected
+        units.append(Unit(f"{label}{group}", (str(binary), "--exact", *members, "--ignored", f"--test-threads={threads}"),
+                          *(resources or scene), crate, manifest_dir, tuple(members)))
+    return units
+
+
+def require_rows_matched(rows: Sequence[red_ledger.RedEntry], units: Sequence[Unit]) -> None:
+    """Refuses a row whose test no binary has: nothing would say that it still fails."""
+    known = {(unit.crate, test) for unit in units for test in unit.tests}
+    if lost := [f"{row.entry_id} ({row.test})" for row in rows if (row.crate, row.test) not in known]:
+        raise RuntimeError(f"no test binary has the test of {counted(len(lost), 'OPEN row')}: {named(lost)}")
 
 
 _LIBTEST_RESULT_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+(ok|FAILED)\s*$", re.MULTILINE)
@@ -618,7 +676,20 @@ def native_units(binary: Path, filters: Sequence[str] = (), *, cwd: Path = ROOT,
     if not units:
         detail = f" matched {', '.join(filters)}" if filters else ""
         raise RuntimeError(f"no native scenarios{detail} found in {binary}")
+    require_index_matches(tests, root, binary)
     return units
+
+
+def require_index_matches(listed: Collection[str], root: Path, binary: Path) -> None:
+    """Refuses scenarios that tools/scenario_index.py does not see as they are, for what it misses `pregate` and `--hero` never select.
+
+    It reads the sources, so a test that a macro makes is unknown to it, and one that a `cfg` leaves out is not.
+    """
+    indexed = scenario_index.build_index(root).by_path.keys()
+    wrong = [f"{counted(len(names), 'test')} only {where}: {named(sorted(names))}"
+             for names, where in ((indexed - set(listed), "in the sources"), (set(listed) - indexed, "in the binary")) if names]
+    if wrong:
+        raise RuntimeError(f"tools/scenario_index.py does not match {binary.name}: {'; '.join(wrong)}")
 
 
 def _verify_expected_targets(binaries: Sequence[TestBinary], expected_crates: Sequence[gate_scope.Crate]) -> None:
@@ -683,7 +754,7 @@ def crate_test_units(build_output: str, *, crates: Sequence[str] | None = None,
         default_mem, default_vram = gate_steps.crate_test_resources(binary.crate)
         unit_vram: str | None = default_vram if gpu_memory is _UNSET else gpu_memory  # type: ignore[assignment]
         units.append(Unit(binary.key, tuple(argv), default_mem if memory is None else memory,
-                          unit_vram, binary.crate, binary.manifest_dir))
+                          unit_vram, binary.crate, binary.manifest_dir, tuple(runnable)))
     if filters and not units:
         raise RuntimeError(f"no crate test binaries matched {', '.join(filters)}")
     return units
@@ -700,7 +771,6 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
             raise RuntimeError(f"no compiled {each.binary} in cargo output")
         list_cwd = binary.manifest_dir if (binary.manifest_dir and binary.manifest_dir.is_dir()) else root
         tests = list_tests(binary.path, cwd=list_cwd, env=env, stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
-        available = set(tests)
         red_skips = _open_red_skips(tests, binary.crate, root, open_red)
         is_scenarios = binary.target_name == gate_steps.SCENARIOS
         resources = (gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY) if is_scenarios else gate_steps.crate_test_resources(binary.crate)
@@ -716,12 +786,10 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
                 if names:
                     covered.update(names)
                     units.append(Unit(f"{each.binary}{f' {module.path}' if module else ''}", (str(binary.path), "--exact", *names, "--include-ignored", *threads),
-                                      *resources, binary.crate, binary.manifest_dir))
+                                      *resources, binary.crate, binary.manifest_dir, tuple(names)))
 
         if each.tests:
-            missing = sorted(name for name in each.tests if name not in available)
-            if missing:
-                raise RuntimeError(f"{each.binary} is missing selected test(s): {', '.join(missing[:5])}")
+            require_listed(each.tests, tests, each.binary)
             remaining = [
                 name for name in sorted(set(each.tests))
                 if name not in covered and gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name and name not in red_skips
@@ -733,7 +801,7 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
                 unit_threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS if len(batch) > 1 else 1}",) if is_scenarios else ()
                 label = group_key if not is_exact else batch[0]
                 units.append(Unit(f"{each.binary} {label}", (str(binary.path), "--exact", *batch, "--include-ignored", *unit_threads),
-                                  *resources, binary.crate, binary.manifest_dir))
+                                  *resources, binary.crate, binary.manifest_dir, tuple(batch)))
     return units
 
 
@@ -803,6 +871,7 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
     work = iter(pending)
     lock = threading.Lock()
     ran: list[str] = []
+    tests_ran = 0
     failures: list[UnitFailure] = []
 
     def trigger_local_stop() -> None:
@@ -819,6 +888,7 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
             on_fail(failed)
 
     def worker() -> None:
+        nonlocal tests_ran
         current_unit: Unit | None = None
         current_log: Path = log_dir
         began = time.monotonic()
@@ -867,6 +937,8 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
                         problem = check_status(unit, status, current_log)
                     elif status != 0:
                         problem = f"exit status {status}"
+                    else:
+                        problem = shortfall(unit, current_log)
                     if problem is None and verify_unit is not None:
                         problem = verify_unit(unit)
                 if problem is not None:
@@ -878,6 +950,7 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
                     on_pass(unit, seconds, str(queue), current_log)
                 with lock:
                     ran.append(unit.key)
+                    tests_ran += len(unit.tests)
         except BaseException as error:
             name = current_unit.key if current_unit is not None else "<worker>"
             record_failure(UnitFailure(name, time.monotonic() - began, f"runner error: {error!r}", current_log))
@@ -895,7 +968,7 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
     stopped = is_stopped(stop_fds)
     if not failures and not stopped and len(ran) + len(reused) != len(units):
         failures.append(UnitFailure("<incomplete>", 0.0, f"incomplete run: {len(ran) + len(reused)} of {len(units)} units accounted for", log_dir))
-    return RunResult(tuple(ran), tuple(reused), tuple(failures), stopped=stopped)
+    return RunResult(tuple(ran), tuple(reused), tuple(failures), stopped, tests_ran)
 
 
 # --- standalone CLI ----------------------------------------------------------------------------------------------------------
@@ -909,10 +982,6 @@ def positive_int(raw: str) -> int:
     if value < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return value
-
-
-def _split_csv(values: Sequence[str]) -> list[str]:
-    return [part.strip() for item in values for part in item.split(",") if part.strip()]
 
 
 def _has_scenario_selectors(options: argparse.Namespace) -> bool:
@@ -938,7 +1007,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--area", action="append", default=[], dest="areas", metavar="AREA",
                         help="select scenarios in the named functional area (repeatable)")
     parser.add_argument("--red-open", action="store_true",
-                        help="run only OPEN rows in tools/red_ledger.tsv with --ignored and verify each still fails")
+                        help="run only the tests of OPEN rows in tools/red_ledger.tsv, of every crate unless --mode names a part, and verify each still fails")
     parser.add_argument("--list-selection", action="store_true",
                         help="print the resolved exact test list and summary count without building or running")
     parser.add_argument("-j", "--jobs", type=positive_int, default=None,
@@ -958,8 +1027,9 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
                         help="directory for per-unit logs (default: <target>/gate/run-scenarios)")
     options = parser.parse_args(argv)
     has_sel = _has_scenario_selectors(options)
+    options.red_parts = RED_PARTS[options.mode]
     if options.mode is None:
-        options.mode = "native" if (has_sel or options.red_open) else "all"
+        options.mode = "native" if has_sel else "all"
     if options.binary is not None and options.mode == "tests":
         parser.error("argument --bin: not allowed with --mode tests")
     if has_sel and options.mode == "tests":
@@ -983,25 +1053,30 @@ def _vram_override(raw: str | None) -> object:
     return _UNSET if raw is None else (None if raw.strip().lower() == "none" else raw)
 
 
-def _package_args(options: argparse.Namespace) -> tuple[str, ...]:
-    if options.workspace or not options.packages:
-        return ("--workspace",)
-    return tuple(word for name in dict.fromkeys(options.packages) for word in ("-p", name))
+def _with_overrides(units: Sequence[Unit], options: argparse.Namespace) -> list[Unit]:
+    vram = _vram_override(options.vram)
+    return [replace(unit, memory=options.mem or unit.memory, gpu_memory=unit.gpu_memory if vram is _UNSET else vram) for unit in units]  # type: ignore[arg-type]
 
 
-def _tests_mode_plan(options: argparse.Namespace) -> tuple[tuple[str, ...], tuple[str, ...], tuple[gate_scope.Crate, ...]]:
-    all_crates = gate_scope.workspace(ROOT)
-    by_name = {crate.name: crate for crate in all_crates}
-    if options.workspace or not options.packages:
-        chosen = all_crates
-    else:
-        if missing := [name for name in options.packages if name not in by_name]:
-            raise Refusal(2, f"run-scenarios: unknown workspace package(s): {', '.join(missing)}")
-        chosen = tuple(by_name[name] for name in dict.fromkeys(options.packages))
+def _packages(options: argparse.Namespace) -> tuple[str, ...]:
+    """The crates that are named, or none for all."""
+    return () if options.workspace else tuple(dict.fromkeys(options.packages))
+
+
+def _package_args(packages: Sequence[str]) -> tuple[str, ...]:
+    return tuple(word for name in packages for word in ("-p", name)) or ("--workspace",)
+
+
+def _tests_mode_plan(packages: Sequence[str]) -> tuple[tuple[str, ...], tuple[gate_scope.Crate, ...]]:
+    """What builds the tests of these crates, and those of them that have any."""
+    by_name = {crate.name: crate for crate in gate_scope.workspace(ROOT)}
+    if missing := [name for name in packages if name not in by_name]:
+        raise Refusal(2, f"run-scenarios: unknown workspace package(s): {', '.join(missing)}")
+    chosen = [by_name[name] for name in packages or by_name]
     tested = tuple(crate for crate in chosen if gate_steps.test_targets([crate]))
     if not tested:
         raise Refusal(2, "run-scenarios: selected package(s) have no non-scenario test targets")
-    return _package_args(options), gate_steps.test_targets(list(tested)), tested
+    return gate_steps.tests_build_command(_package_args(packages), gate_steps.test_targets(list(tested))), tested
 
 
 def resolve_exact_selection(options: argparse.Namespace, filters: Sequence[str] = (), *, root: Path = ROOT) -> list[str] | None:
@@ -1010,14 +1085,16 @@ def resolve_exact_selection(options: argparse.Namespace, filters: Sequence[str] 
         return None
     index = scenario_index.build_index(root)
     include_browser = options.mode in ("browser", "all")
+    table = root / "tools/scenario_showcase.tsv"
+    if options.showcase and (stale := scenario_index.showcase_errors(index, scenario_index.load_showcase(table), table)):
+        raise Refusal(2, "\n".join(f"run-scenarios: {error}" for error in stale))
     try:
         tests = index.select(
             showcase=options.showcase,
-            heroes=_split_csv(options.heroes),
-            kinds=_split_csv(options.kinds),
-            areas=_split_csv(options.areas),
+            heroes=scenario_index.split_csv(options.heroes),
+            kinds=scenario_index.split_csv(options.kinds),
+            areas=scenario_index.split_csv(options.areas),
             include_browser=include_browser,
-            include_ignored=False,
         )
     except ValueError as error:
         raise Refusal(2, f"run-scenarios: {error}") from None
@@ -1029,15 +1106,13 @@ def resolve_exact_selection(options: argparse.Namespace, filters: Sequence[str] 
 
 def _list_selection(options: argparse.Namespace, filters: Sequence[str], *, root: Path = ROOT) -> int:
     if options.red_open:
-        entries = red_ledger.open_entries(root)
-        if filters:
-            entries = [e for e in entries if any(part in e.test or part in e.path for part in filters)]
-        for entry in entries:
-            print(f"{entry.entry_id}\t{entry.area}\t{entry.path}:{entry.line}\t{entry.test}")
-        print(f"selection: {len(entries)} OPEN red ledger test{'' if len(entries) == 1 else 's'}")
+        rows = red_rows(options.red_parts, filters, root=root)
+        for row in rows:
+            print(f"{row.entry_id}\t{row.area}\t{row.path}:{row.line}\t{row.test}")
+        print(f"selection: {counted(len(rows), 'OPEN red ledger test')}")
         return 0
     if options.mode == "tests":
-        _, _, tested = _tests_mode_plan(options)
+        _, tested = _tests_mode_plan(_packages(options))
         for crate in tested:
             print(crate.name)
         print(f"selection: {len(tested)} crate{'' if len(tested) == 1 else 's'}")
@@ -1046,7 +1121,7 @@ def _list_selection(options: argparse.Namespace, filters: Sequence[str], *, root
     if exact is None:
         index = scenario_index.build_index(root)
         include_browser = options.mode in ("browser", "all")
-        tests = index.select(include_browser=include_browser, include_ignored=False)
+        tests = index.select(include_browser=include_browser)
         exact = [t.test_path for t in tests if options.mode != "browser" or t.is_browser]
         if filters:
             exact = [p for p in exact if any(part in p for part in filters)]
@@ -1078,12 +1153,40 @@ def _scenario_units_for_mode(mode: str, binary: Path, all_tests: Sequence[str], 
     return native, browser
 
 
+def _print_units(units: Sequence[Unit], governor: Path | None, env: Mapping[str, str]) -> None:
+    for unit in units:
+        extra = (("CARGO_MANIFEST_DIR", str(unit.manifest_dir)),) if unit.manifest_dir else ()
+        print(f"  would   {unit.key}: {shlex.join(governed_command(unit.command, governor=governor, memory=unit.memory, gpu_memory=unit.gpu_memory, env=env, extra_env=extra))}")
+
+
+def _dry_run_red(options: argparse.Namespace, filters: Sequence[str], governor: Path | None, env: Mapping[str, str]) -> int:
+    rows = red_rows(options.red_parts, filters)
+    print(f"red-open:    {counted(len(rows), 'OPEN row')} in tools/red_ledger.tsv")
+    scenes = [row for row in rows if row.crate == gate_steps.END_TO_END]
+    crates = sorted({row.crate for row in rows} - {gate_steps.END_TO_END})
+    builds = [gate_steps.scenarios_build_command(_package_args(_packages(options)))] if scenes and options.binary is None else []
+    builds += [_tests_mode_plan(crates)[0]] if crates else []
+    for build in builds:
+        print(f"would build: {shlex.join(governed_command(build, governor=governor, memory=BUILD_MEMORY, gpu_memory='0', env=env))}")
+    for row in rows:
+        print(f"would run:   {row.entry_id} {row.crate} {row.test}")
+    if scenes and options.binary is not None:
+        binary = options.binary.absolute()
+        units = red_open_units_from_list(binary, list_tests(binary, cwd=ROOT, env=env), scenes, manifest_dir=default_scenarios_manifest_dir(ROOT))
+        require_rows_matched(scenes, units)
+        _print_units(_with_overrides(units, options), governor, env)
+        print(f"run-scenarios: dry run of {counted(len(units), 'red-open unit')}")
+    return 0
+
+
 def _dry_run(options: argparse.Namespace, filters: Sequence[str], governor: Path | None, env: Mapping[str, str]) -> int:
+    if options.red_open:
+        return _dry_run_red(options, filters, governor, env)
     vram_override = _vram_override(options.vram)
-    packages = _package_args(options)
+    packages = _package_args(_packages(options))
     if options.mode == "tests":
-        pkg_args, targets, tested = _tests_mode_plan(options)
-        build = governed_command(gate_steps.tests_build_command(pkg_args, targets), governor=governor, memory=BUILD_MEMORY, gpu_memory="0", env=env)
+        command, tested = _tests_mode_plan(_packages(options))
+        build = governed_command(command, governor=governor, memory=BUILD_MEMORY, gpu_memory="0", env=env)
         jobs = default_jobs("tests", governor, env) if options.jobs is None else options.jobs
         print(f"would build: {shlex.join(build)}")
         print(f"would run:   per-binary tests for {', '.join(c.name for c in tested)}"
@@ -1094,11 +1197,6 @@ def _dry_run(options: argparse.Namespace, filters: Sequence[str], governor: Path
     binary = options.binary.absolute() if options.binary is not None else None
     manifest_dir = default_scenarios_manifest_dir(ROOT)
     if binary is None:
-        if options.red_open:
-            entries = red_ledger.open_entries(ROOT)
-            print(f"red-open:    {len(entries)} OPEN row{'' if len(entries) == 1 else 's'} in tools/red_ledger.tsv")
-            if not entries:
-                return 0
         print(f"would build: {shlex.join(governed_command(gate_steps.scenarios_build_command(packages), governor=governor, memory=BUILD_MEMORY, gpu_memory='0', env=env))}")
         if options.mode in ("browser", "all") and not options.no_build:
             print(f"would build (capture): {shlex.join(governed_command(gate_steps.capture_build_command(), governor=governor, memory=BUILD_MEMORY, gpu_memory='0', env=env))}")
@@ -1106,11 +1204,10 @@ def _dry_run(options: argparse.Namespace, filters: Sequence[str], governor: Path
             modules = {module_group(p)[0] for p in exact}
             print(f"selection:   {len(exact)} scenario{'' if len(exact) == 1 else 's'} across {len(modules)} module batch{'' if len(modules) == 1 else 'es'}")
         for mode, sample_args, def_mem, def_vram in (
-            ("native", ("<scenarios_bin>", "scenarios::<module>::", "--ignored" if options.red_open else "--include-ignored",
+            ("native", ("<scenarios_bin>", "scenarios::<module>::", "--include-ignored",
                         f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS}"),
              gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY),
-            ("browser", ("<scenarios_bin>", "--exact", "<test_name>", "--test-threads=1",
-                         "--ignored" if options.red_open else "--include-ignored"),
+            ("browser", ("<scenarios_bin>", "--exact", "<test_name>", "--test-threads=1", "--include-ignored"),
              gate_steps.BROWSER_SCENE_MEMORY, gate_steps.BROWSER_SCENE_GPU_MEMORY),
         ):
             if options.mode in (mode, "all"):
@@ -1123,29 +1220,12 @@ def _dry_run(options: argparse.Namespace, filters: Sequence[str], governor: Path
         return 0
 
     all_tests = list_tests(binary, required=gate_steps.IN_A_BROWSER if options.mode == "browser" else "", cwd=ROOT, env=env)
-    if options.red_open:
-        entries = red_ledger.open_entries(ROOT)
-        vram = gate_steps.NATIVE_SCENE_GPU_MEMORY if vram_override is _UNSET else vram_override
-        red_units, _ = red_open_units_from_list(binary, all_tests, entries, filters=filters,
-                                                include_browser=options.mode in ("browser", "all"),
-                                                memory=options.mem or gate_steps.NATIVE_SCENE_MEMORY,
-                                                gpu_memory=vram, manifest_dir=manifest_dir)  # type: ignore[arg-type]
-        for unit in red_units:
-            extra = (("CARGO_MANIFEST_DIR", str(unit.manifest_dir)),) if unit.manifest_dir else ()
-            cmd = governed_command(unit.command, governor=governor, memory=unit.memory, gpu_memory=unit.gpu_memory, env=env, extra_env=extra)
-            print(f"  would   {unit.key}: {shlex.join(cmd)}")
-        print(f"run-scenarios: dry run of {len(red_units)} red-open unit{'' if len(red_units) == 1 else 's'}")
-        return 0
-
     native, browser = _scenario_units_for_mode(options.mode, binary, all_tests, filters, options, manifest_dir, exact_tests=exact)
     shown = 0
     for label, unit_list in (("native", native), ("browser", browser)):
         if unit_list:
             jobs = default_jobs(label, governor, env) if options.jobs is None else options.jobs
-            for unit in unit_list:
-                extra = (("CARGO_MANIFEST_DIR", str(unit.manifest_dir)),) if unit.manifest_dir else ()
-                cmd = governed_command(unit.command, governor=governor, memory=unit.memory, gpu_memory=unit.gpu_memory, env=env, extra_env=extra)
-                print(f"  would   {unit.key}: {shlex.join(cmd)}")
+            _print_units(unit_list, governor, env)
             print(f"run-scenarios: dry run of {len(unit_list)} {label} unit{'' if len(unit_list) == 1 else 's'} (jobs={jobs})")
             shown += len(unit_list)
     if shown == 0:
@@ -1211,13 +1291,18 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"  FAIL    {failed.unit} after {failed.seconds:.1f} s ({failed.problem}; full output: {failed.log})", flush=True)
 
     def run_phase(label: str, units: Sequence[Unit], phase_env: Mapping[str, str], phase_dir: Path,
-                  *, check_status: Callable[[Unit, int, Path], str | None] | None = None) -> RunResult:
+                  *, check_status: Callable[[Unit, int, Path], str | None] | None = None) -> None:
+        nonlocal total_ran, total_tests
+        if not units or (all_failures and fail_fast):
+            return
         jobs = default_jobs(label, governor, phase_env) if options.jobs is None else options.jobs
-        print(f"run-scenarios: running {len(units)} {label} unit{'' if len(units) == 1 else 's'} (jobs={jobs})", flush=True)
+        print(f"run-scenarios: running {counted(len(units), f'{label} unit')} with {counted(sum(len(unit.tests) for unit in units), 'test')} (jobs={jobs})", flush=True)
         res = run_units(units, phase_dir, env=phase_env, cwd=ROOT, governor=governor, mode=label, jobs=jobs,
                         fail_fast=fail_fast, stop_fds=(stopped_fd,), check_status=check_status, on_pass=on_pass, on_fail=on_fail)
         check_signal()
-        return res
+        total_ran += len(res.ran)
+        total_tests += res.tests
+        all_failures.extend(res.failures)
 
     def build_once(name: str, cmd: Sequence[str], *, json_stdout: bool = False) -> str:
         try:
@@ -1229,91 +1314,95 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  ok      {name} {secs:.1f} s{queue_note}", flush=True)
         return text
 
-    try:
-        all_failures: list[UnitFailure] = []
-        total_ran = 0
-        if options.red_open:
-            entries = red_ledger.open_entries(ROOT)
-            if not entries:
-                print("run-scenarios: no OPEN red ledger tests")
-                return 0
-            binary = options.binary.absolute() if options.binary is not None else None
-            manifest_dir = default_scenarios_manifest_dir(ROOT)
-            if binary is None:
-                build_out = build_once("scenarios-build", gate_steps.scenarios_build_command(_package_args(options)), json_stdout=True)
-                artifact = parse_scenarios_artifact(build_out, root=ROOT)
-                binary, manifest_dir = artifact.path, artifact.manifest_dir or manifest_dir
-            elif not binary.is_file():
-                print(f"run-scenarios: binary not found: {binary}", file=sys.stderr)
-                return 2
-            all_tests = list_tests(binary, required="", cwd=manifest_dir or ROOT, env=env, stop_fds=(stopped_fd,))
+    def scenarios_binary() -> tuple[Path, Path | None]:
+        """The binary of the scenarios, built unless one is given, and the directory of its manifest."""
+        manifest_dir = default_scenarios_manifest_dir(ROOT)
+        if options.binary is None:
+            command = gate_steps.scenarios_build_command(_package_args(_packages(options)))
+            artifact = parse_scenarios_artifact(build_once("scenarios-build", command, json_stdout=True), root=ROOT)
+            return artifact.path, artifact.manifest_dir or manifest_dir
+        if not options.binary.is_file():
+            raise Refusal(2, f"run-scenarios: binary not found: {options.binary.absolute()}")
+        return options.binary.absolute(), manifest_dir
+
+    def prepare_browser() -> None:
+        if options.binary is None and not options.no_build:
+            build_once("capture-build", gate_steps.capture_build_command())
+        if bindgen_error := ensure_capture_pkg(ROOT, env, stop_fds=(stopped_fd,)):
             check_signal()
-            vram_override = _vram_override(options.vram)
-            vram = gate_steps.NATIVE_SCENE_GPU_MEMORY if vram_override is _UNSET else vram_override
-            red_units, expected_map = red_open_units_from_list(
-                binary, all_tests, entries, filters=filters, include_browser=options.mode in ("browser", "all"),
-                memory=options.mem or gate_steps.NATIVE_SCENE_MEMORY, gpu_memory=vram, manifest_dir=manifest_dir,  # type: ignore[arg-type]
-            )
-            if not red_units:
-                print("run-scenarios: no OPEN red ledger scenarios matched in binary")
+            raise RuntimeError(bindgen_error)
+
+    def listed(binary: Path, manifest_dir: Path | None, required: str = "") -> list[str]:
+        tests = list_tests(binary, required=required, cwd=manifest_dir or ROOT, env=env, stop_fds=(stopped_fd,))
+        check_signal()
+        return tests
+
+    def red_units(rows: Sequence[red_ledger.RedEntry]) -> list[Unit]:
+        """Builds what holds the tests of these rows, and refuses a row whose test is nowhere in it."""
+        units: list[Unit] = []
+        if scenes := [row for row in rows if row.crate == gate_steps.END_TO_END]:
+            binary, manifest_dir = scenarios_binary()
+            units += red_open_units_from_list(binary, listed(binary, manifest_dir), scenes, manifest_dir=manifest_dir)
+        if crates := sorted({row.crate for row in rows} - {gate_steps.END_TO_END}):
+            command, tested = _tests_mode_plan(crates)
+            binaries = parse_test_binaries(build_once("tests-build", command, json_stdout=True), crates=set(crates), exclude_targets=(gate_steps.SCENARIOS,))
+            _verify_expected_targets(binaries, tested)
+            for each in binaries:
+                units += red_open_units_from_list(each.path, listed(each.path, each.manifest_dir), rows, crate=each.crate, label=f"{each.key} ",
+                                                  resources=gate_steps.crate_test_resources(each.crate), manifest_dir=each.manifest_dir)
+        require_rows_matched(rows, units)
+        return _with_overrides(units, options)
+
+    all_failures: list[UnitFailure] = []
+    total_ran = total_tests = 0
+    try:
+        if options.red_open:
+            rows = red_rows(options.red_parts, filters)
+            if not rows:
+                print("run-scenarios: no OPEN red ledger tests")
                 return 0
 
             def verify_red(unit: Unit, _status: int, log_path: Path) -> str | None:
-                return still_red_problem(log_path, expected_map[unit.key])
+                return still_red_problem(log_path, unit.tests)
 
-            res = run_phase("native", red_units, env | gate_steps.NO_BROWSER, log_dir / "red-open", check_status=verify_red)
-            total_ran += len(res.ran)
-            all_failures.extend(res.failures)
+            units = red_units(rows)
+            scenes = [unit for unit in units if unit.crate == gate_steps.END_TO_END]
+            in_a_browser = [unit for unit in scenes if gate_steps.IN_A_BROWSER in unit.key]
+            for label, part in (("native", [unit for unit in scenes if unit not in in_a_browser]), ("tests", [unit for unit in units if unit not in scenes])):
+                run_phase(label, part, env | gate_steps.NO_BROWSER, log_dir / "red-open", check_status=verify_red)
+            if in_a_browser and (not all_failures or not fail_fast):
+                prepare_browser()
+                run_phase("browser", in_a_browser, env, log_dir / "red-open", check_status=verify_red)
         elif options.mode == "tests":
-            pkg_args, targets, tested = _tests_mode_plan(options)
-            build_out = build_once("tests-build", gate_steps.tests_build_command(pkg_args, targets), json_stdout=True)
+            command, tested = _tests_mode_plan(_packages(options))
+            build_out = build_once("tests-build", command, json_stdout=True)
             test_env = env | gate_steps.NO_BROWSER
             units = crate_test_units(build_out, expected_crates=tested, filters=filters, root=ROOT, env=test_env,
                                      memory=options.mem, gpu_memory=_vram_override(options.vram), stop_fds=(stopped_fd,))
             check_signal()
-            res = run_phase("tests", units, test_env, log_dir / "tests")
-            total_ran += len(res.ran)
-            all_failures.extend(res.failures)
+            run_phase("tests", units, test_env, log_dir / "tests")
         else:
             exact = resolve_exact_selection(options, filters, root=ROOT)
             if exact is not None and not exact:
                 raise RuntimeError("no scenarios matched the requested selector(s)")
-            binary = options.binary.absolute() if options.binary is not None else None
-            manifest_dir = default_scenarios_manifest_dir(ROOT)
-            if binary is None:
-                build_out = build_once("scenarios-build", gate_steps.scenarios_build_command(_package_args(options)), json_stdout=True)
-                artifact = parse_scenarios_artifact(build_out, root=ROOT)
-                binary, manifest_dir = artifact.path, artifact.manifest_dir or manifest_dir
-            elif not binary.is_file():
-                print(f"run-scenarios: binary not found: {binary}", file=sys.stderr)
-                return 2
-            all_tests = list_tests(binary, required=gate_steps.IN_A_BROWSER if options.mode == "browser" else "",
-                                   cwd=manifest_dir or ROOT, env=env, stop_fds=(stopped_fd,))
-            check_signal()
+            binary, manifest_dir = scenarios_binary()
+            all_tests = listed(binary, manifest_dir, gate_steps.IN_A_BROWSER if options.mode == "browser" else "")
             native, browser = _scenario_units_for_mode(options.mode, binary, all_tests, filters, options, manifest_dir, exact_tests=exact)
             if not native and not browser:
                 what = f" matched {', '.join(filters)}" if filters else ""
                 raise RuntimeError(f"no {options.mode} scenarios{what} in {binary}")
-            if native:
-                res = run_phase("native", native, env | gate_steps.NO_BROWSER, log_dir / "native")
-                total_ran += len(res.ran)
-                all_failures.extend(res.failures)
+            run_phase("native", native, env | gate_steps.NO_BROWSER, log_dir / "native")
             if browser and (not all_failures or not fail_fast):
-                if options.binary is None and not options.no_build:
-                    build_once("capture-build", gate_steps.capture_build_command())
-                if bindgen_error := ensure_capture_pkg(ROOT, env, stop_fds=(stopped_fd,)):
-                    check_signal()
-                    raise RuntimeError(bindgen_error)
-                res = run_phase("browser", browser, env, log_dir / "browser")
-                total_ran += len(res.ran)
-                all_failures.extend(res.failures)
+                prepare_browser()
+                run_phase("browser", browser, env, log_dir / "browser")
 
         elapsed = time.monotonic() - began
         if all_failures:
             names = ", ".join(f.unit for f in all_failures)
-            print(f"run-scenarios: {len(all_failures)} failed ({names}), {total_ran} passed in {elapsed:.1f} s", flush=True)
+            print(f"run-scenarios: {len(all_failures)} failed ({names}), {total_ran} passed ({counted(total_tests, 'test')}) in {elapsed:.1f} s", flush=True)
             return 1
-        print(f"run-scenarios: {total_ran} passed in {elapsed:.1f} s", flush=True)
+        told = "still red as the ledger says" if options.red_open else "passed"
+        print(f"run-scenarios: {counted(total_tests, 'test')} in {counted(total_ran, 'unit')} {told} in {elapsed:.1f} s", flush=True)
         return 0
     except _Interrupted:
         assert signalled is not None

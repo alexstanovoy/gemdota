@@ -16,7 +16,6 @@ from dataclasses import dataclass, field
 import functools
 import hashlib
 from pathlib import Path, PurePosixPath
-import posixpath
 import re
 
 import gate_rules
@@ -24,6 +23,7 @@ import gate_scope
 from gate_scope import Crate, Scope
 import gate_steps
 from gate_steps import Module, Wanted
+import rust_source
 
 MANIFEST = re.compile(r"(?:.*/)?Cargo\.(?:toml|lock)|deny\.toml")
 SCENARIOS = f"{gate_steps.END_TO_END}/test:{gate_steps.SCENARIOS}"
@@ -194,17 +194,6 @@ def of_a_module(choice: Choice, file: str, binary: str, tree: dict[str, Source])
 # --- the modules of an integration test --------------------------------------------------------------------------------------
 
 
-# What a source declares. Comments, strings and characters come first, for they may hold the same words and declare nothing.
-DECLARED = re.compile(r"""
-    //[^\n]* | /\*.*?\*/ | \bb?r(?P<hashes>\#*)".*?"(?P=hashes)
-  | \#\[\s*path\s*=\s*"(?P<path>[^"]+)"\s*\]
-  | "(?:\\.|[^"\\])*" | '(?:\\u\{\w+\}|\\x..|\\.|[^'\\])'
-  | \#\[\s*(?P<test>(?:\w+::)*test)\b
-  | \bmod\s+(?P<module>\w+)\s*(?P<opens>[;{])
-  | (?P<brace>[{}])
-""", re.VERBOSE | re.DOTALL)
-
-
 @dataclass(frozen=True)
 class Source:
     """A file of an integration test."""
@@ -215,48 +204,13 @@ class Source:
 
 
 def modules_of(crate: Crate, target: str, root: Path) -> dict[str, Source]:
-    """The files that a test target is compiled from, found from its root as the compiler does, whatever they are named."""
-    top = f"{crate.directory}/tests"
-    left = [(name, "", True) for name in (f"{top}/{target}.rs", f"{top}/{target}/main.rs") if (root / name).is_file()]
+    """The files that a test target is compiled from."""
     found: dict[str, Source] = {}
-    while left:
-        file, module, is_directory = left.pop()  # whether its modules lie beside it, and not in a directory of its name
-        if file in found or not (root / file).is_file():
-            continue
-        found[file], children = read_source((root / file).read_text(errors="replace"), module)
-        here = PurePosixPath(file).parent
-        for inline, name, path in children:
-            within = (here if is_directory else here / PurePosixPath(file).stem).joinpath(*inline)
-            path_in = within if inline else here
-            places = [(path_in / path, True)] if path else [(within / f"{name}.rs", False), (within / name / "mod.rs", True)]
-            left += [(posixpath.normpath(place), "::".join(filter(None, (module, *inline, name))), directory) for place, directory in places]
+    for entry in (f"{crate.directory}/tests/{target}.rs", f"{crate.directory}/tests/{target}/main.rs"):
+        for file, module, source in rust_source.files_of(root, entry):
+            names = [test.path_in(module) for test in source.tests]
+            found.setdefault(file, Source(module, bool(names), any(gate_steps.IN_A_BROWSER in name for name in names)))
     return found
-
-
-def read_source(text: str, module: str) -> tuple[Source, list[tuple[tuple[str, ...], str, str]]]:
-    """What a file is, and the modules that it takes from other files: the inline modules around each, its name and its `#[path]`."""
-    children, inline, depth, path = [], [], 0, ""  # `inline`: the modules that are open, each with the depth it opened at
-    has_tests = in_a_browser = False
-    for declared in DECLARED.finditer(text):
-        if declared["path"]:
-            path = declared["path"]
-        elif declared["test"]:
-            has_tests = True
-        elif name := declared["module"]:
-            in_a_browser |= name == "chromium"
-            if declared["opens"] == "{":
-                inline.append((name, depth))
-                depth += 1
-            else:
-                children.append((tuple(name for name, _ in inline), name, path))
-            path = ""
-        elif declared["brace"] == "{":
-            depth += 1
-        elif declared["brace"] == "}":
-            depth -= 1
-            if inline and inline[-1][1] == depth:
-                inline.pop()
-    return Source(module, has_tests, in_a_browser), children
 
 
 # --- the tools ---------------------------------------------------------------------------------------------------------------

@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
@@ -49,12 +50,33 @@ class LiveRepositoryIndex(unittest.TestCase):
             with self.subTest(area=area):
                 self.assertTrue(index.select(areas=[area]), f"no scenarios indexed for area={area}")
 
+    def test_every_tag_is_a_hero_that_can_be_asked_for(self):
+        index = si.build_index(ROOT)
+        heroes = {hero for test in index.tests for hero in test.heroes}
+        self.assertGreater(len(heroes), 90)
+        self.assertEqual(heroes - index.registry.canonical, set())
+
+    def test_the_aliases_are_only_what_the_registry_does_not_know(self):
+        with mock.patch.object(si, "HERO_ALIASES", {}):
+            stock = si.load_hero_registry.__wrapped__(ROOT)
+        self.assertEqual(len(stock.canonical), 128)
+        self.assertEqual({name for name in si.HERO_ALIASES if stock.find(name)}, set())
+        self.assertEqual(set(si.HERO_ALIASES.values()) - stock.canonical, set())
+        self.assertEqual(stock.resolve("skeleton_king"), "wraith_king")
+
+    def test_the_areas_of_modules_name_modules_and_areas_that_there_are(self):
+        self.assertEqual(si.MODULE_AREAS.keys() - {test.top_module for test in si.build_index(ROOT).tests}, set())
+        self.assertEqual({area for areas in si.MODULE_AREAS.values() for area in areas} - set(si.AREAS), set())
+
 
 class SyntheticIndexAndValidation(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        areas = mock.patch.dict(si.MODULE_AREAS, {"fx_custom": ("fx",), "heroes": ("fx",)})
+        areas.start()
+        self.addCleanup(areas.stop)
         _write(
             self.root,
             "crates/gemdota_e2e/tests/scenarios.rs",
@@ -142,6 +164,40 @@ class SyntheticIndexAndValidation(unittest.TestCase):
             si.normalize_kind("not_a_kind")
         with self.assertRaises(ValueError):
             si.normalize_area("not_an_area")
+
+    def test_a_hero_kind_or_area_that_there_is_not_is_refused(self):
+        index = si.build_index(self.root)
+        for selector, wrong, told in (
+            ("heroes", "nevermor", r"^unknown hero 'nevermor' \(did you mean nevermore\?\)$"), ("heroes", "", "^unknown hero ''"),
+            ("heroes", "npc_dota_hero_", "^unknown hero 'npc_dota_hero_'"), ("kinds", "", "^unknown entity kind ''"), ("areas", "", "^unknown area ''"),
+        ):
+            with self.subTest(selector=selector, wrong=wrong), self.assertRaisesRegex(ValueError, told):
+                index.select(**{selector: si.split_csv([wrong])})
+        self.assertEqual(si.split_csv(["axe, lina", "io"]), ["axe", "lina", "io"])
+
+    def test_a_table_of_a_known_size_and_a_helper_that_takes_an_array_are_read_to_their_end(self):
+        _write(self.root, "crates/gemdota_e2e/tests/scenarios/fx_custom.rs",
+               'const HEROES: [&str; 2] = ["npc_dota_hero_axe", "npc_dota_hero_lina"];\nfn look(at: [i32; 2]) { let _ = HeroId::SVEN; }\n'
+               '#[test]\nfn rows() { let _ = HEROES; look([0, 0]); }\n')
+        self.assertEqual(si.build_index(self.root).by_path["scenarios::fx_custom::rows"].heroes, {"axe", "lina", "sven"})
+
+    def test_the_bare_prefix_of_heroes_and_a_name_of_none_tag_no_test(self):
+        _write(self.root, "crates/gemdota_e2e/tests/scenarios/fx_custom.rs",
+               '#[test]\nfn rows() { let _ = name.strip_prefix("npc_dota_hero_"); let _ = "npc_dota_hero_nobody"; }\n')
+        self.assertEqual(si.build_index(self.root).by_path["scenarios::fx_custom::rows"].heroes, frozenset())
+
+    def test_an_ignored_test_is_selected_as_the_runner_takes_it_unless_it_is_red(self):
+        _write(self.root, "crates/gemdota_e2e/tests/scenarios/fx_custom.rs",
+               '#[test]\n#[ignore = "requires the installed game"]\nfn sven_cooks() {}\n#[test]\n#[ignore = "pv3 RED: why"]\nfn sven_fails() {}\n')
+        index = si.build_index(self.root)
+        self.assertEqual([test.test_path for test in index.select(heroes=["sven"])], ["scenarios::fx_custom::sven_cooks"])
+        self.assertEqual(len(index.select(heroes=["sven"], include_red=True)), 2)
+
+    def test_a_module_without_areas_fails_the_showcase_check(self):
+        showcase = _write(self.root, "tools/scenario_showcase.tsv",
+                          "test_path\tcategory\tnotes\nscenarios::buildings::tower_renders\tcombat\tValid building scenario\n")
+        _write(self.root, "crates/gemdota_e2e/tests/scenarios.rs", "mod scenarios {\n    mod buildings;\n    mod newcomer { #[test] fn a() {} }\n}\n")
+        self.assertEqual(si.validate_showcase(self.root, showcase), ["scenarios::newcomer has no areas: add it to MODULE_AREAS in tools/scenario_index.py"])
 
     def test_validate_showcase_rejects_stale_duplicate_ignored_and_browser_rows(self):
         showcase = _write(

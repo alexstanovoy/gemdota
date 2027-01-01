@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """RED scenario ledger checker and stats reporter for `gemdota2`.
 
+A RED test is one that is known to fail: `#[ignore = "red: why"]`, in any spelling that Rust takes, with `red:` in any case and after
+any word. Its row names it in full, as libtest does (`scenarios::hud_match::chromium::title`), by its file and by the line that its
+`ignore` begins on. So a row stands for one test, and never for another of the same name beside it.
+
 Subcommands:
-  check   Verify a 1-to-1 bijection between `status=OPEN` rows in `tools/red_ledger.tsv`
-          and `#[ignore = "red: ..."]` tests across `crates/`, verify `CLOSED` rows are
-          no longer RED-ignored, and reject duplicate IDs or `(path, test)` pairs.
+  check   Verify a 1-to-1 bijection between `status=OPEN` rows in `tools/red_ledger.tsv` and the RED tests across `crates/`,
+          verify that `CLOSED` rows name tests that are RED no more, and reject duplicate IDs or `(path, test)` pairs, a RED `ignore`
+          that belongs to no test of a target, and a row whose name another test of the crate has as well.
   stats   Print total, open, closed, and per-area counts from `tools/red_ledger.tsv`.
 """
 
@@ -14,33 +18,19 @@ import argparse
 from collections import Counter
 from collections.abc import Sequence
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import functools
 from pathlib import Path
-import re
 import sys
 
 sys.dont_write_bytecode = True
+
+import rust_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LEDGER = ROOT / "tools" / "red_ledger.tsv"
 LEDGER_COLUMNS = ["id", "status", "area", "path", "test", "line", "reason"]
 VALID_STATUSES = frozenset({"OPEN", "CLOSED"})
-
-# Matches `#[ignore = "red: ..."]` (with optional whitespace inside the attribute).
-_RED_IGNORE_LINE_RE = re.compile(r'^\s*#\[\s*ignore\s*=\s*"red:\s*([^"]*)"\s*\]\s*$')
-_RED_IGNORE_ATTR_RE = re.compile(r'#\[\s*ignore\s*=\s*"red:\s*([^"]*)"\s*\]')
-_TEST_ATTR_RE = re.compile(r"#\[\s*(?:\w+::)*test\b")
-_FN_LINE_RE = re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
-_COMMENT_OR_STRING_RE = re.compile(
-    r"""
-    (?P<line_comment>//[^\n]*)
-  | (?P<block_comment>/\*(?:[^*]|\*(?!/))*\*/)
-  | (?P<raw_str>\bb?r(?P<hashes>\#*)".*?"(?P=hashes))
-  | (?P<str>"(?:\\.|[^"\\])*")
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-
 
 @dataclass(frozen=True)
 class RedEntry:
@@ -53,49 +43,57 @@ class RedEntry:
     reason: str
 
     @property
-    def fn_name(self) -> str:
-        return self.test.rsplit("::", 1)[-1]
-
-    @property
     def crate(self) -> str:
-        parts = Path(self.path).parts
-        return parts[1] if len(parts) >= 2 and parts[0] == "crates" else ""
+        return crate_of(self.path)
 
 
-@dataclass(frozen=True)
-class ScannedRedTest:
-    path: str
-    fn_name: str
-    ignore_line: int
-    fn_line: int
-    reason: str
+def crate_of(path: str) -> str:
+    parts = Path(path).parts
+    return parts[1] if len(parts) >= 2 and parts[0] == "crates" else ""
 
 
-def _mask_comments_only(text: str) -> str:
-    """Replaces Rust comments with spaces while keeping strings and line numbers exact."""
+@dataclass
+class Scan:
+    """Every test of the crates, by its file and by its name in libtest, and the RED ones that no row could name."""
 
-    def replace(match: re.Match[str]) -> str:
-        if match.group("line_comment") or match.group("block_comment"):
-            return re.sub(r"[^\n]", " ", match.group(0))
-        return match.group(0)
+    tests: dict[tuple[str, str], rust_source.Test] = field(default_factory=dict)
+    files: dict[tuple[str, str], set[str]] = field(default_factory=dict)  # by the crate and the name in libtest, where such a test is
+    strays: set[tuple[str, int, str]] = field(default_factory=set)  # file, line, and what is wrong there
 
-    return _COMMENT_OR_STRING_RE.sub(replace, text)
+    def add(self, file: str, name: str, test: rust_source.Test) -> None:
+        self.files.setdefault((crate_of(file), name), set()).add(file)
+        twin = self.tests.setdefault((file, name), test)
+        if twin is not test:  # a `cfg` takes one of them, and a row could stand for the other
+            self.strays |= {(file, each.ignore.line, f"is on one of two tests named {name}") for each in (twin, test) if each.ignore is not None and each.ignore.is_red}
+
+    def red(self) -> dict[tuple[str, str], rust_source.Ignore]:
+        return {key: test.ignore for key, test in self.tests.items() if test.ignore is not None and test.ignore.is_red}
 
 
-def _mask_comments_and_strings(text: str) -> str:
-    """Replaces Rust comments and string literals with spaces while keeping line numbers exact."""
-
-    def replace(match: re.Match[str]) -> str:
-        return re.sub(r"[^\n]", " ", match.group(0))
-
-    return _COMMENT_OR_STRING_RE.sub(replace, text)
+def scan_tests(root: Path = ROOT) -> Scan:
+    """Reads `crates/` target by target, as cargo does, and then each source that no target has, so that no RED test goes unseen."""
+    scan = Scan()
+    read = functools.cache(functools.partial(rust_source.read, root))
+    seen: dict[str, rust_source.Source] = {}
+    for crate in sorted(path.relative_to(root).as_posix() for path in root.glob("crates/*") if path.is_dir()):
+        for entry in rust_source.target_roots(root, crate):
+            for file, module, source in rust_source.files_of(root, entry, read):
+                seen[file] = source
+                for test in source.tests:
+                    scan.add(file, test.path_in(module), test)
+    for file, source in seen.items():
+        scan.strays |= {(file, ignore.line, "is on no #[test] fn that libtest could name") for ignore in source.stray_ignores if ignore.is_red}
+    for file in sorted(path.relative_to(root).as_posix() for path in root.glob("crates/**/*.rs")):
+        if file not in seen and (source := read(file)) is not None:
+            scan.strays |= {(file, ignore.line, "is in a file that no target of its crate compiles") for ignore in source.ignores if ignore.is_red}
+    return scan
 
 
 def load_ledger(path: Path = DEFAULT_LEDGER) -> list[dict[str, str]]:
     if not path.is_file():
         raise FileNotFoundError(f"missing red ledger: {path}")
     with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+        reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
         if reader.fieldnames != LEDGER_COLUMNS:
             raise ValueError(f"{path}: unexpected header {reader.fieldnames!r}, expected {LEDGER_COLUMNS!r}")
         return [dict(row) for row in reader]
@@ -128,206 +126,75 @@ def open_entries(root: Path = ROOT, ledger_path: Path | None = None) -> list[Red
     return [entry for entry in parse_entries(path) if entry.status == "OPEN"]
 
 
-def _attr_block_for_fn(lines: list[str], fn_idx: int) -> tuple[str, int | None]:
-    """Collects outer attributes immediately preceding `lines[fn_idx]` and any RED ignore line."""
-    attr_lines: list[str] = []
-    red_line: int | None = None
-    k = fn_idx - 1
-    in_multiline = False
-    while k >= 0:
-        raw = lines[k]
-        stripped = raw.strip()
-        if in_multiline:
-            attr_lines.append(raw)
-            if "#[" in stripped:
-                in_multiline = False
-            k -= 1
-            continue
-        if not stripped:
-            k -= 1
-            continue
-        if stripped.startswith("#["):
-            attr_lines.append(raw)
-            if _RED_IGNORE_LINE_RE.match(raw):
-                red_line = k + 1
-            k -= 1
-            continue
-        if stripped.endswith("]") and not stripped.startswith(("}", ";", "fn ", "let ", "return ")):
-            attr_lines.append(raw)
-            if "#[" not in stripped:
-                in_multiline = True
-            k -= 1
-            continue
-        break
-    return "\n".join(reversed(attr_lines)), red_line
+def _row_errors(row: dict[str, str], line_num: int) -> list[str]:
+    """What is wrong with a row whatever the sources say."""
+    errors = [f"empty {name}" for name in LEDGER_COLUMNS if not (row.get(name) or "").strip()]
+    if None in row:
+        errors.append("more columns than the header")
+    status = (row.get("status") or "").strip()
+    if status and status not in VALID_STATUSES:
+        errors.append(f"invalid status {status!r} (expected OPEN or CLOSED)")
+    if line_num < 1:
+        errors.append(f"invalid line number {(row.get('line') or '').strip()!r}")
+    return errors
 
 
-def scan_red_ignored_tests(root: Path = ROOT) -> dict[tuple[str, str], ScannedRedTest]:
-    """Scans `crates/**/*.rs` for `#[ignore = "red: ..."]` tests, ignoring comments and string literals."""
-    crates_dir = root / "crates"
-    found: dict[tuple[str, str], ScannedRedTest] = {}
-    if not crates_dir.is_dir():
-        return found
-
-    for rs_path in sorted(crates_dir.rglob("*.rs")):
-        raw_text = rs_path.read_text(encoding="utf-8", errors="replace")
-        if "red:" not in raw_text:
-            continue
-        rel = rs_path.relative_to(root).as_posix()
-        no_comments = _mask_comments_only(raw_text)
-        no_strings = _mask_comments_and_strings(raw_text)
-        raw_lines = no_comments.splitlines()
-        code_lines = no_strings.splitlines()
-
-        for idx, code_line in enumerate(code_lines):
-            fn_match = _FN_LINE_RE.match(code_line)
-            if not fn_match:
-                continue
-            attrs, red_line = _attr_block_for_fn(raw_lines, idx)
-            if red_line is None:
-                continue
-            reason_match = _RED_IGNORE_ATTR_RE.search(attrs)
-            if reason_match is None:
-                continue
-            fn_name = fn_match.group(1)
-            found[(rel, fn_name)] = ScannedRedTest(
-                path=rel,
-                fn_name=fn_name,
-                ignore_line=red_line,
-                fn_line=idx + 1,
-                reason=reason_match.group(1).strip(),
-            )
-    return found
-
-
-def _find_test_fn(root: Path, rel_path: str, fn_name: str) -> tuple[bool, bool, bool]:
-    """Checks whether `rel_path` defines `fn <fn_name>`, returning `(exists, has_test_attr, has_red_ignore)`."""
-    full_path = root / rel_path
-    if not full_path.is_file():
-        return False, False, False
-    raw_text = full_path.read_text(encoding="utf-8", errors="replace")
-    raw_lines = _mask_comments_only(raw_text).splitlines()
-    code_lines = _mask_comments_and_strings(raw_text).splitlines()
-    pat = re.compile(rf"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+{re.escape(fn_name)}\s*\(")
-    for idx, code_line in enumerate(code_lines):
-        if pat.match(code_line):
-            attrs, red_line = _attr_block_for_fn(raw_lines, idx)
-            return True, bool(_TEST_ATTR_RE.search(attrs)), red_line is not None
-    return False, False, False
+def _source_errors(entry: RedEntry, scan: Scan) -> list[str]:
+    """Where a row and the sources disagree."""
+    row = f"{entry.status} row {entry.entry_id}"
+    test = scan.tests.get((entry.path, entry.test))
+    if test is None:
+        name = entry.test.rpartition("::")[2]
+        near = sorted(other for file, other in scan.tests if file == entry.path and other.rpartition("::")[2] == name)
+        meant = f" (its tests of that name: {', '.join(near)})" if near else ""
+        return [f"{row} points to a missing test: {entry.path} has no {entry.test}{meant}"]
+    red = test.ignore if test.ignore is not None and test.ignore.is_red else None
+    if entry.status == "CLOSED":
+        return [f"{row} still has #[ignore = \"red: ...\"] on {entry.test} ({entry.path}:{red.line})"] if red else []
+    if red is None:
+        return [f"{row} ({entry.test}) has no #[ignore = \"red: ...\"] in {entry.path}:{test.line}"]
+    errors = []
+    if entry.line > 0 and red.line != entry.line:
+        errors.append(f"{row} ({entry.test}) records line {entry.line}, but #[ignore = \"red: ...\"] is on line {red.line}")
+    # The runners know a test by its crate and name alone, and would leave out its namesake in another target as well.
+    errors += (f"{row} ({entry.test}) also names a test of {file}, which would not run either: rename one"
+               for file in sorted(scan.files[entry.crate, entry.test] - {entry.path}))
+    return errors
 
 
 def check_ledger(root: Path = ROOT, ledger_path: Path | None = None) -> list[str]:
     """Validates `tools/red_ledger.tsv` against `crates/**/*.rs` and returns all error messages."""
     path = ledger_path if ledger_path is not None else (root / "tools" / "red_ledger.tsv")
     try:
-        rows = load_ledger(path)
+        rows, entries = load_ledger(path), parse_entries(path)
     except (FileNotFoundError, ValueError) as error:
         return [str(error)]
 
     errors: list[str] = []
-    seen_ids: dict[str, int] = {}
-    seen_pairs: dict[tuple[str, str], int] = {}
-    open_by_key: dict[tuple[str, str], tuple[int, str, int, str]] = {}
+    scan = scan_tests(root)
+    ids: dict[str, int] = {}
+    tests: dict[tuple[str, str], int] = {}
+    for line_no, (row, entry) in enumerate(zip(rows, entries, strict=True), start=2):
+        found = _row_errors(row, entry.line)
+        if (first := ids.setdefault(entry.entry_id, line_no)) != line_no and entry.entry_id:
+            found.append(f"duplicate id {entry.entry_id!r} (first on line {first})")
+        if (first := tests.setdefault((entry.path, entry.test), line_no)) != line_no:
+            found.append(f"duplicate (path, test) ({entry.path}, {entry.test}) (first on line {first})")
+        elif entry.path and entry.test and entry.status in VALID_STATUSES:
+            found += _source_errors(entry, scan)
+        errors += (f"{path}:{line_no}: {error}" for error in found)
 
-    for line_no, row in enumerate(rows, start=2):
-        entry_id = (row.get("id") or "").strip()
-        status = (row.get("status") or "").strip()
-        area = (row.get("area") or "").strip()
-        rel_path = (row.get("path") or "").strip()
-        test_name = (row.get("test") or "").strip()
-        line_raw = (row.get("line") or "").strip()
-        reason = (row.get("reason") or "").strip()
-
-        for field_name, value in (
-            ("id", entry_id),
-            ("status", status),
-            ("area", area),
-            ("path", rel_path),
-            ("test", test_name),
-            ("line", line_raw),
-            ("reason", reason),
-        ):
-            if not value:
-                errors.append(f"{path}:{line_no}: empty {field_name}")
-
-        if status and status not in VALID_STATUSES:
-            errors.append(f"{path}:{line_no}: invalid status {status!r} (expected OPEN or CLOSED)")
-
-        if not line_raw.isdigit() or int(line_raw) < 1:
-            errors.append(f"{path}:{line_no}: invalid line number {line_raw!r}")
-            line_num = -1
-        else:
-            line_num = int(line_raw)
-
-        if entry_id:
-            if entry_id in seen_ids:
-                errors.append(f"{path}:{line_no}: duplicate id {entry_id!r} (first on line {seen_ids[entry_id]})")
-            else:
-                seen_ids[entry_id] = line_no
-
-        fn_name = test_name.rsplit("::", 1)[-1]
-        pair_key = (rel_path, fn_name)
-        if rel_path and fn_name:
-            if pair_key in seen_pairs:
-                errors.append(
-                    f"{path}:{line_no}: duplicate (path, test) ({rel_path}, {fn_name}) (first on line {seen_pairs[pair_key]})"
-                )
-            else:
-                seen_pairs[pair_key] = line_no
-
-        if status == "OPEN" and rel_path and fn_name:
-            open_by_key[pair_key] = (line_no, entry_id, line_num, test_name)
-        elif status == "CLOSED" and rel_path and fn_name:
-            exists, has_test, has_red = _find_test_fn(root, rel_path, fn_name)
-            if not exists:
-                errors.append(f"{path}:{line_no}: CLOSED row {entry_id} points to missing fn {fn_name} in {rel_path}")
-            elif has_red:
-                errors.append(f"{path}:{line_no}: CLOSED row {entry_id} still has #[ignore = \"red: ...\"] in {rel_path}")
-            elif not has_test:
-                errors.append(f"{path}:{line_no}: CLOSED row {entry_id} fn {fn_name} in {rel_path} is not marked #[test]")
-
-    scanned = scan_red_ignored_tests(root)
-
-    for key, (row_line, entry_id, expected_line, _raw_test) in sorted(open_by_key.items()):
-        rel_path, fn_name = key
-        match = scanned.get(key)
-        if match is None:
-            errors.append(
-                f"{path}:{row_line}: OPEN row {entry_id} ({rel_path}::{fn_name}) has no #[ignore = \"red: ...\"] in source"
-            )
-        elif expected_line > 0 and match.ignore_line != expected_line:
-            errors.append(
-                f"{path}:{row_line}: OPEN row {entry_id} ({rel_path}::{fn_name}) records line {expected_line}, "
-                f"but #[ignore = \"red: ...\"] is on line {match.ignore_line}"
-            )
-
-    for key, info in sorted(scanned.items()):
-        if key not in open_by_key:
-            errors.append(
-                f"{info.path}:{info.ignore_line}: unlogged #[ignore = \"red: ...\"] test {info.fn_name} "
-                f"(add an OPEN row to {path.name})"
-            )
-
+    logged = {(entry.path, entry.test) for entry in entries if entry.status == "OPEN"}
+    closed = {(entry.path, entry.test) for entry in entries if entry.status == "CLOSED"}  # told above
+    errors += (f"{file}:{ignore.line}: unlogged #[ignore = \"red: ...\"] test {test} (add an OPEN row to {path.name})"
+               for (file, test), ignore in sorted(scan.red().items(), key=lambda item: item[0]) if (file, test) not in logged | closed)
+    errors += (f"{file}:{line}: #[ignore = \"red: ...\"] {wrong}" for file, line, wrong in sorted(scan.strays))
     return errors
 
 
 def open_red_matches_test(test_name: str, crate: str, entries: Sequence[RedEntry]) -> bool:
-    """Whether a libtest `test_name` in `crate` matches any `OPEN` RED ledger entry."""
-    if not entries:
-        return False
-    tail = test_name.rsplit("::", 1)[-1]
-    for entry in entries:
-        if entry.crate and crate and entry.crate != crate:
-            continue
-        if "::" in entry.test:
-            if test_name == entry.test:
-                return True
-        elif tail == entry.fn_name:
-            # Verify path stem aligns with a module segment when possible to avoid cross-file collisions.
-            stem = Path(entry.path).stem
-            if stem in ("lib", "main", "mod", "scenarios") or f"::{stem}::" in f"::{test_name}" or test_name == tail:
-                return True
-    return False
+    """Whether an `OPEN` row names this very test: its crate, and its whole path in libtest."""
+    return any(entry.test == test_name and entry.crate == crate for entry in entries)
 
 
 def format_stats(entries: Sequence[RedEntry]) -> str:

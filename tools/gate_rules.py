@@ -355,8 +355,6 @@ def evaluate(
             heroes=sorted(heroes),
             kinds=sorted(kinds),
             areas=sorted(areas),
-            include_browser=False,
-            include_ignored=False,
         )
         resolved = tuple(t.test_path for t in selected)
 

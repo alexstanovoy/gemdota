@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Deterministic unit and integration tests for `tools/run_scenarios.py` (no Rust compilation, no wall-clock sleeps)."""
+import contextlib
 import errno
+import io
 import json
 import os
 from pathlib import Path
@@ -16,7 +18,9 @@ TOOLS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TOOLS))
 import gate_scope
 import gate_steps
+import red_ledger
 import run_scenarios
+import scenario_index
 
 BUILD_HASH = "0123456789abcdef"
 
@@ -389,6 +393,7 @@ class ExecutionAndTeardown(unittest.TestCase):
             "    f.write(json.dumps({'scene': scene, 'pid': os.getpid(), 'mmap': os.environ.get('MALLOC_MMAP_THRESHOLD_'), 'trim': os.environ.get('MALLOC_TRIM_THRESHOLD_')}) + '\\n')\n"
             "if scene == os.environ.get('FAIL_SCENE'):\n"
             "    sys.exit(1)\n"
+            "print('test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out')\n"
         )
         script.chmod(0o755)
         scenes = ["scenarios::a::chromium::one", "scenarios::b::chromium::two", "scenarios::c::chromium::three"]
@@ -578,7 +583,9 @@ class ExecutionAndTeardown(unittest.TestCase):
         self.assertEqual(os.read(alive_fd, 64), b"", "child process group outlived signalled CLI")
 
 
-class StandaloneCli(unittest.TestCase):
+class MockedCli(unittest.TestCase):
+    """The command line, with mocks of cargo, of heavy.py and of the scenarios."""
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -590,22 +597,29 @@ class StandaloneCli(unittest.TestCase):
             "#!/usr/bin/env python3\n"
             "import json, os, sys\n"
             "args = sys.argv[1:]\n"
-            "scenes = [\n"
+            "scenes = os.environ.get('MOCK_SCENES', '').split(';') if os.environ.get('MOCK_SCENES') else [\n"
             "    'scenarios::clock::ticks',\n"
             "    'scenarios::menu_screens::title',\n"
             "    'scenarios::menu_screens::chromium::title',\n"
             "    'scenarios::hud::chromium::draws',\n"
             "]\n"
+            "skip = [b for a, b in zip(args, args[1:]) if a == '--skip']\n"
+            "filt = [a for a in args if not a.startswith('-') and a not in skip]\n"
+            "taken = [s for s in scenes if (not filt or (s in filt if '--exact' in args else any(p in s for p in filt))) and not any(p in s for p in skip)]\n"
             "if '--list' in args:\n"
-            "    filt = [a for a in args if not a.startswith('-')]\n"
-            "    for s in scenes:\n"
-            "        if not filt or any(p in s for p in filt):\n"
-            "            print(f'{s}: test')\n"
+            "    for s in taken:\n"
+            "        print(f'{s}: test')\n"
             "    sys.exit(0)\n"
             f"with open({str(self.trace)!r}, 'a') as f:\n"
             "    f.write(json.dumps({'args': args, 'no_browser': os.environ.get('GEMDOTA_NO_BROWSER'), 'mmap': os.environ.get('MALLOC_MMAP_THRESHOLD_')}) + '\\n')\n"
+            "if '--ignored' in args:\n"
+            "    for s in taken:\n"
+            "        print(f'test {s} ... ' + ('ok' if s in os.environ.get('MOCK_MENDED', '') else 'FAILED'))\n"
+            "    sys.exit(101)\n"
             "if any(p in ' '.join(args) for p in os.environ.get('MOCK_FAIL', '').split(';') if p):\n"
             "    sys.exit(1)\n"
+            "ran = len(taken) - int(os.environ.get('MOCK_LEAVES_OUT', '0'))\n"
+            "print(f'test result: ok. {ran} passed; 0 failed; 0 ignored; 0 measured; {len(scenes) - ran} filtered out')\n"
         )
         self.mock_bin.chmod(0o755)
         self.heavy_trace = self.root / "heavy_trace"
@@ -629,6 +643,51 @@ class StandaloneCli(unittest.TestCase):
             env=self.clean_env | extra_env, capture_output=True, text=True, timeout=600,
         )
 
+    def fake_cargo(self) -> tuple[Path, dict[str, str]]:
+        """A cargo that builds the mock of the scenarios and a test binary of `gemdota_cooker`, and the environment that finds it."""
+        bin_dir = self.root / "fake-bin"
+        bin_dir.mkdir()
+        cooker_bin = self.root / f"gemdota_cooker-{BUILD_HASH}"
+        cooker_bin.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "if '--list' in sys.argv:\n"
+            "    print('pack::cooks: test')\n"
+            "    sys.exit(0)\n"
+            f"with open({str(self.trace)!r}, 'a') as f:\n"
+            "    f.write(json.dumps({'bin': 'cooker', 'args': sys.argv[1:], 'no_browser': os.environ.get('GEMDOTA_NO_BROWSER')}) + '\\n')\n"
+            "print('test pack::cooks ... FAILED' if '--ignored' in sys.argv else 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out')\n"
+        )
+        cooker_bin.chmod(0o755)
+        fake_cargo = bin_dir / "cargo"
+        fake_cargo.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, sys\n"
+            "args = sys.argv[1:]\n"
+            "if args[:1] == ['metadata']:\n"
+            "    print(json.dumps({'packages': [{'name': 'gemdota_cooker', 'manifest_path': "
+            f"{str((TOOLS.parent / 'crates/gemdota_cooker/Cargo.toml').resolve())!r}, "
+            "'targets': [{'kind': ['lib'], 'doctest': True, 'name': 'gemdota_cooker'}], 'dependencies': []}]}))\n"
+            "    sys.exit(0)\n"
+            "if args[:1] == ['build']:\n"
+            "    sys.exit(0)\n"
+            "if '--test' in args and 'scenarios' in args:\n"
+            "    print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota_e2e#0.1.0', "
+            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota_e2e/Cargo.toml').resolve())!r}, "
+            "'target': {'name': 'scenarios', 'kind': ['test']}, "
+            f"'profile': {{'test': True}}, 'executable': {str(self.mock_bin)!r}}}))\n"
+            "    sys.exit(0)\n"
+            "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota_cooker#0.1.0', "
+            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota_cooker/Cargo.toml').resolve())!r}, "
+            "'target': {'name': 'gemdota_cooker', 'kind': ['lib']}, "
+            f"'profile': {{'test': True}}, 'executable': {str(cooker_bin)!r}}}))\n"
+        )
+        fake_cargo.chmod(0o755)
+        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HEAVY": str(self.fake_heavy)}
+        return cooker_bin, env
+
+
+class StandaloneCli(MockedCli):
     def test_dry_run_with_bin_prints_per_unit_commands_and_runs_nothing(self):
         e2e_dir = f"CARGO_MANIFEST_DIR={TOOLS.parent / 'crates/gemdota_e2e'}"
         done = self.run_cli("--mode", "all", "--bin", str(self.mock_bin), "--dry-run", HEAVY=str(self.fake_heavy))
@@ -694,47 +753,10 @@ class StandaloneCli(unittest.TestCase):
             MOCK_FAIL="scenarios::clock::;scenarios::hud::chromium::draws",
         )
         self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
-        self.assertIn("2 failed (scenarios::clock::, scenarios::hud::chromium::draws), 2 passed", done.stdout)
+        self.assertIn("2 failed (scenarios::clock::, scenarios::hud::chromium::draws), 2 passed (2 tests) in ", done.stdout)
 
     def test_cli_builds_capture_wasm_and_scenarios_via_cargo_json(self):
-        bin_dir = self.root / "fake-bin"
-        bin_dir.mkdir()
-        cooker_bin = self.root / f"gemdota_cooker-{BUILD_HASH}"
-        cooker_bin.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, os, sys\n"
-            "if '--list' in sys.argv:\n"
-            "    print('pack::cooks: test')\n"
-            "    sys.exit(0)\n"
-            f"with open({str(self.trace)!r}, 'a') as f:\n"
-            "    f.write(json.dumps({'bin': 'cooker', 'args': sys.argv[1:], 'no_browser': os.environ.get('GEMDOTA_NO_BROWSER')}) + '\\n')\n"
-        )
-        cooker_bin.chmod(0o755)
-        fake_cargo = bin_dir / "cargo"
-        fake_cargo.write_text(
-            "#!/usr/bin/env python3\n"
-            "import json, sys\n"
-            "args = sys.argv[1:]\n"
-            "if args[:1] == ['metadata']:\n"
-            "    print(json.dumps({'packages': [{'name': 'gemdota_cooker', 'manifest_path': "
-            f"{str((TOOLS.parent / 'crates/gemdota_cooker/Cargo.toml').resolve())!r}, "
-            "'targets': [{'kind': ['lib'], 'doctest': True, 'name': 'gemdota_cooker'}], 'dependencies': []}]}))\n"
-            "    sys.exit(0)\n"
-            "if args[:1] == ['build']:\n"
-            "    sys.exit(0)\n"
-            "if '--test' in args and 'scenarios' in args:\n"
-            "    print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota_e2e#0.1.0', "
-            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota_e2e/Cargo.toml').resolve())!r}, "
-            "'target': {'name': 'scenarios', 'kind': ['test']}, "
-            f"'profile': {{'test': True}}, 'executable': {str(self.mock_bin)!r}}}))\n"
-            "    sys.exit(0)\n"
-            "print(json.dumps({'reason': 'compiler-artifact', 'package_id': 'path+file:///repo/crates/gemdota_cooker#0.1.0', "
-            f"'manifest_path': {str((TOOLS.parent / 'crates/gemdota_cooker/Cargo.toml').resolve())!r}, "
-            "'target': {'name': 'gemdota_cooker', 'kind': ['lib']}, "
-            f"'profile': {{'test': True}}, 'executable': {str(cooker_bin)!r}}}))\n"
-        )
-        fake_cargo.chmod(0o755)
-        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "HEAVY": str(self.fake_heavy)}
+        cooker_bin, env = self.fake_cargo()
 
         # Default `--mode browser` builds BOTH `scenarios` AND `gemdota_web` capture wasm before running scenes.
         done_browser = self.run_cli("--mode", "browser", "--log-dir", str(self.root / "b-logs"), "hud", **env)
@@ -801,28 +823,26 @@ class StandaloneCli(unittest.TestCase):
         )
 
     def test_red_open_units_and_still_red_verification(self):
-        import red_ledger
-
         binary = Path("/target/deps/scenarios-0123456789abcdef")
         all_tests = ["scenarios::fx::red_a", "scenarios::fx::red_b", "scenarios::fx::green"]
         open_rows = [
-            red_ledger.RedEntry("RED-1", "OPEN", "fx", "crates/gemdota_e2e/tests/scenarios/fx.rs", "red_a", 2, "a"),
-            red_ledger.RedEntry("RED-2", "OPEN", "fx", "crates/gemdota_e2e/tests/scenarios/fx.rs", "red_b", 5, "b"),
+            red_ledger.RedEntry("RED-1", "OPEN", "fx", "crates/gemdota_e2e/tests/scenarios/fx.rs", "scenarios::fx::red_a", 2, "a"),
+            red_ledger.RedEntry("RED-2", "OPEN", "fx", "crates/gemdota_e2e/tests/scenarios/fx.rs", "scenarios::fx::red_b", 5, "b"),
         ]
-        units, expected = run_scenarios.red_open_units_from_list(binary, all_tests, open_rows)
+        units = run_scenarios.red_open_units_from_list(binary, all_tests, open_rows)
         self.assertEqual(len(units), 1)
         self.assertEqual(
             units[0].command,
             (str(binary), "--exact", "scenarios::fx::red_a", "scenarios::fx::red_b", "--ignored", "--test-threads=4"),
         )
-        self.assertEqual(expected["scenarios::fx::"], ("scenarios::fx::red_a", "scenarios::fx::red_b"))
+        self.assertEqual((units[0].key, units[0].tests), ("scenarios::fx::", ("scenarios::fx::red_a", "scenarios::fx::red_b")))
 
         log = self.root / "red.log"
         log.write_text("test scenarios::fx::red_a ... FAILED\ntest scenarios::fx::red_b ... FAILED\n")
-        self.assertIsNone(run_scenarios.still_red_problem(log, expected["scenarios::fx::"]))
+        self.assertIsNone(run_scenarios.still_red_problem(log, units[0].tests))
 
         log.write_text("test scenarios::fx::red_a ... ok\ntest scenarios::fx::red_b ... FAILED\n")
-        problem = run_scenarios.still_red_problem(log, expected["scenarios::fx::"])
+        problem = run_scenarios.still_red_problem(log, units[0].tests)
         self.assertIsNotNone(problem)
         self.assertIn("passed unexpectedly", problem)
         self.assertIn("scenarios::fx::red_a", problem)
@@ -839,6 +859,150 @@ class StandaloneCli(unittest.TestCase):
                 done = self.run_cli(*args)
                 self.assertEqual(done.returncode, 0, done.stderr)
                 self.assertIn("selection:", done.stdout)
+
+
+    def test_a_selected_test_that_the_binary_does_not_have_is_refused_in_every_way_to_run_it(self):
+        binary = Path("/target/deps/scenarios-0123456789abcdef")
+        listed = ["scenarios::clock::ticks", "scenarios::hud::chromium::draws"]
+        told = r"is missing 1 selected test\(s\): scenarios::clock::gone$"
+        for build in (run_scenarios.native_units_from_list, run_scenarios.browser_units_from_list):
+            with self.subTest(build.__name__), self.assertRaisesRegex(RuntimeError, told):
+                build(binary, listed, exact_tests=[*listed, "scenarios::clock::gone"])
+        wanted = gate_steps.Wanted("gemdota_e2e/test:scenarios", tests=("scenarios::clock::gone", "scenarios::clock::ticks"))
+        with self.assertRaisesRegex(RuntimeError, told):
+            run_scenarios.wanted_units(artifact_json("gemdota_e2e", "test", "scenarios", self.mock_bin), (wanted,), env=self.clean_env)
+        # The mock has none of the showcase, and a run says so instead of passing with what is left.
+        done = self.run_cli("--showcase", "--bin", str(self.mock_bin), "--no-heavy", "--log-dir", str(self.root / "logs"))
+        self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+        count = len(scenario_index.load_showcase())
+        self.assertRegex(done.stderr, rf"scenarios-{BUILD_HASH} is missing {count} selected test\(s\): (scenarios::\S+, ){{4}}scenarios::\S+ and {count - 5} more\n")
+        self.assertEqual(self.trace.read_text(), "")
+
+    def test_a_run_tells_how_many_tests_ran_and_fails_when_a_process_ran_fewer(self):
+        arguments = ("--mode", "native", "--bin", str(self.mock_bin), "--no-heavy", "--log-dir", str(self.root / "logs"))
+        scenes = "scenarios::clock::ticks;scenarios::clock::stops;scenarios::menu::opens"
+        done = self.run_cli(*arguments, MOCK_SCENES=scenes)
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn("run-scenarios: running 2 native units with 3 tests (jobs=", done.stdout)
+        self.assertRegex(done.stdout, r"run-scenarios: 3 tests in 2 units passed in \S+ s\n$")
+        fewer = self.run_cli(*arguments, "clock", MOCK_SCENES=scenes, MOCK_LEAVES_OUT="1")
+        self.assertEqual(fewer.returncode, 1, fewer.stdout + fewer.stderr)
+        self.assertIn("FAIL    scenarios::clock:: after", fewer.stdout)
+        self.assertIn("(ran 1 of its 2 tests;", fewer.stdout)
+        silent = self.root / "silent.log"
+        silent.write_text("running 1 test\n")
+        self.assertEqual(run_scenarios.shortfall(run_scenarios.Unit("u", (), "1G", tests=("a",)), silent), "ran 0 of its 1 test")
+        silent.write_text("test result: ok. 9 passed; 0 failed; 0 ignored\ntest result: ok. 1 passed; 0 failed; 0 ignored\n")
+        self.assertIsNone(run_scenarios.shortfall(run_scenarios.Unit("u", (), "1G", tests=("a",)), silent), "a test may start a test binary as well")
+
+    def test_the_index_and_the_binary_have_to_know_the_same_tests(self):
+        root = self.root / "checkout"
+        source = root / "crates/gemdota_e2e/tests/scenarios.rs"
+        source.parent.mkdir(parents=True)
+        source.write_text("mod scenarios { mod clock { #[test] fn ticks() {}\n#[cfg(windows)] #[test] fn elsewhere() {} } }\n")
+        listed = "scenarios::clock::ticks;scenarios::clock::made_by_a_macro"
+        with self.assertRaisesRegex(RuntimeError, rf"^tools/scenario_index\.py does not match scenarios-{BUILD_HASH}: 1 test only in the sources: "
+                                                  r"scenarios::clock::elsewhere; 1 test only in the binary: scenarios::clock::made_by_a_macro$"):
+            run_scenarios.native_units(self.mock_bin, root=root, env=self.clean_env | {"MOCK_SCENES": listed})
+        source.write_text("mod scenarios { mod clock { #[test] fn ticks() {} } }\n")
+        units = run_scenarios.native_units(self.mock_bin, root=root, env=self.clean_env | {"MOCK_SCENES": "scenarios::clock::ticks"})
+        self.assertEqual([unit.tests for unit in units], [("scenarios::clock::ticks",)])
+
+    def test_a_name_that_selects_nothing_is_refused_before_anything_runs(self):
+        for arguments, told in (
+            (("--hero", "notahero"), "run-scenarios: unknown hero 'notahero'"), (("--hero", "notahero", "--area", "hud"), "run-scenarios: unknown hero 'notahero'"),
+            (("--hero", ""), "run-scenarios: unknown hero ''"), (("--kind", "axe"), "run-scenarios: unknown entity kind 'axe'"), (("--area", "axe"), "run-scenarios: unknown area 'axe'"),
+        ):
+            for how in (("--list-selection",), ("--dry-run",), ("--bin", str(self.mock_bin), "--log-dir", str(self.root / "logs"))):
+                with self.subTest(arguments=arguments, how=how[0]):
+                    done = self.run_cli(*arguments, *how, "--no-heavy")
+                    self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+                    self.assertIn(told, done.stderr)
+
+    def test_a_showcase_with_a_row_that_cannot_run_is_refused(self):
+        table = self.root / "tools/scenario_showcase.tsv"
+        table.parent.mkdir()
+        table.write_text("test_path\tcategory\tnotes\nscenarios::clock::gone\treplay\tClock\n")
+        with self.assertRaisesRegex(run_scenarios.Refusal, r"run-scenarios: \S+:2: stale or missing scenario test scenarios::clock::gone"):
+            run_scenarios.resolve_exact_selection(run_scenarios.parse_args(["--showcase"]), root=self.root)
+
+
+class RedOpen(MockedCli):
+    """`--red-open`: every OPEN row is shown to fail still, or the run fails."""
+
+    NATIVE = red_ledger.RedEntry("RED-1", "OPEN", "replay", "crates/gemdota_e2e/tests/scenarios/clock.rs", "scenarios::clock::ticks", 2, "x")
+    BROWSER = red_ledger.RedEntry("RED-2", "OPEN", "hud", "crates/gemdota_e2e/tests/scenarios/hud.rs", "scenarios::hud::chromium::draws", 2, "x")
+    CRATE = red_ledger.RedEntry("RED-3", "OPEN", "cooker", "crates/gemdota_cooker/src/pack.rs", "pack::cooks", 2, "x")
+
+    def setUp(self):
+        super().setUp()
+        _, self.found = self.fake_cargo()
+
+    def red(self, *arguments: str, rows: tuple[red_ledger.RedEntry, ...] = (NATIVE, BROWSER, CRATE), **env: str) -> tuple[int, str]:
+        """The status and the output of a run with these OPEN rows."""
+        told = io.StringIO()
+        with mock.patch.object(red_ledger, "open_entries", return_value=list(rows)), mock.patch.dict(os.environ, self.clean_env | self.found | env, clear=True), \
+                contextlib.redirect_stdout(told), contextlib.redirect_stderr(told):
+            status = run_scenarios.main(["--red-open", "--log-dir", str(self.root / "red-logs"), *arguments])
+        return status, told.getvalue()
+
+    def ran(self) -> list[tuple[list[str], str | None]]:
+        return sorted((row["args"], row["no_browser"]) for row in map(json.loads, self.trace.read_text().splitlines()))
+
+    def test_every_open_row_is_run_where_its_test_is_and_only_a_browser_test_may_start_one(self):
+        status, told = self.red()
+        self.assertEqual(status, 0, told)
+        self.assertEqual(self.ran(), [
+            (["--exact", "pack::cooks", "--ignored", "--test-threads=1"], "1"),
+            (["--exact", "scenarios::clock::ticks", "--ignored", "--test-threads=1"], "1"),
+            (["--exact", "scenarios::hud::chromium::draws", "--ignored", "--test-threads=1"], None),
+        ])
+        self.assertIn("  ok      capture-build ", told)
+        self.assertRegex(told, r"run-scenarios: 3 tests in 3 units still red as the ledger says in \S+ s\n$")
+
+    def test_a_row_that_matches_no_test_fails_the_run_before_it_starts(self):
+        for gone in (red_ledger.RedEntry("RED-7", "OPEN", "hud", self.NATIVE.path, "scenarios::clock::gone", 2, "x"),
+                     red_ledger.RedEntry("RED-7", "OPEN", "cooker", self.CRATE.path, "pack::gone", 2, "x")):
+            for rows in ((gone,), (self.NATIVE, self.CRATE, gone)):
+                with self.subTest(test=gone.test, rows=len(rows)):
+                    status, told = self.red(rows=rows)
+                    self.assertEqual(status, 1, told)
+                    self.assertIn(f"run-scenarios: no test binary has the test of 1 OPEN row: RED-7 ({gone.test})\n", told)
+                    self.assertEqual(self.ran(), [])
+
+    def test_a_test_that_passes_again_fails_the_run(self):
+        status, told = self.red(rows=(self.NATIVE,), MOCK_MENDED=self.NATIVE.test)
+        self.assertEqual(status, 1, told)
+        self.assertIn("OPEN RED test(s) passed unexpectedly (close in tools/red_ledger.tsv): scenarios::clock::ticks", told)
+
+    def test_rows_that_a_mode_or_a_filter_leaves_out_are_told(self):
+        for arguments, ran, left in ((("--mode", "native"), "RED-1", "2 OPEN rows: RED-2, RED-3"), (("--mode", "tests"), "RED-3", "2 OPEN rows: RED-1, RED-2"),
+                                     (("--mode", "all"), "RED-1", "1 OPEN row: RED-3"), (("clock",), "RED-1", "2 OPEN rows: RED-2, RED-3")):
+            with self.subTest(arguments):
+                status, told = self.red(*arguments, "--list-selection")
+                self.assertEqual(status, 0, told)
+                self.assertIn(f"{ran}\t", told)
+                self.assertIn(f"run-scenarios: --mode or a filter leaves out {left}\n", told)
+        status, told = self.red("nothing_of_this_name")
+        self.assertEqual((status, "no OPEN row of tools/red_ledger.tsv is left to run" in told), (1, True), told)
+        self.assertEqual(self.ran(), [])
+
+    def test_a_test_that_needs_a_browser_outside_of_the_scenarios_is_refused(self):
+        """Without one it would fail for that, and count as still red."""
+        row = red_ledger.RedEntry("RED-9", "OPEN", "render", "crates/gemdota_testkit/src/capture/chromium_tests.rs", "capture::chromium::opens", 2, "x")
+        status, told = self.red(rows=(row,))
+        self.assertEqual(status, 1, told)
+        self.assertIn("--red-open starts a browser for scenarios alone: RED-9", told)
+
+    def test_a_dry_run_names_every_build_and_row_and_an_empty_ledger_passes(self):
+        status, told = self.red("--dry-run")
+        self.assertEqual(status, 0, told)
+        self.assertEqual(told.count("would build: "), 2, told)
+        self.assertIn("would run:   RED-3 gemdota_cooker pack::cooks\n", told)
+        status, told = self.red("--dry-run", "--bin", str(self.mock_bin))
+        self.assertIn("run-scenarios: dry run of 2 red-open units\n", told)
+        self.assertEqual(self.ran(), [])
+        self.assertEqual(self.red(rows=()), (0, "run-scenarios: no OPEN red ledger tests\n"))
 
 
 if __name__ == "__main__":

@@ -26,6 +26,8 @@ def binary(name: str, *tests: str) -> str:
 
 
 class AfterAnEdit(flow.GateRepository):
+    DECLARED = ()  # each test writes the scenarios that it is about
+
     def change(self):
         self.write("crates/gemdota_ui/src/lib.rs", "fn changed() {}\n")
 
@@ -75,7 +77,7 @@ class AfterAnEdit(flow.GateRepository):
 
     def test_a_file_of_the_scenarios_runs_its_own_tests_and_none_in_a_browser(self):
         self.back()
-        self.write("crates/gemdota_e2e/tests/scenarios/menu_screens.rs", A_TEST + "mod chromium {}\n")
+        self.write("crates/gemdota_e2e/tests/scenarios/menu_screens.rs", A_TEST + "mod chromium { #[test] fn title() {} }\n")
         self.write("crates/gemdota_e2e/tests/scenarios.rs", "mod scenarios {\n    mod menu_screens;\n}\n")
         self.assertEqual(self.passes("pregate"), self.calls(STATIC, {
             "clippy": scoped.clippy("gemdota_e2e"), "pregate-build": scoped.tests(("gemdota_e2e",), scoped.SCENARIOS_BUILD),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Static zero-boilerplate indexer and showcase validator for `crates/gemdota_e2e/tests/scenarios/`.
 
-Parses the scenario module tree and Rust `#[test]` functions in <0.5 s to support selective
+Reads the scenario module tree and its `#[test]` functions (tools/rust_source.py) in <0.5 s to support selective
 execution by hero, entity kind, functional area, and curated showcase list (`tools/scenario_showcase.tsv`).
 """
 
@@ -12,13 +12,15 @@ from collections import Counter
 from collections.abc import Iterable, Sequence
 import csv
 from dataclasses import dataclass
+import difflib
 import functools
-from pathlib import Path, PurePosixPath
-import posixpath
+from pathlib import Path
 import re
 import sys
 
 sys.dont_write_bytecode = True
+
+import rust_source  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_SHOWCASE = ROOT / "tools" / "scenario_showcase.tsv"
@@ -61,7 +63,7 @@ AREAS: tuple[str, ...] = (
     "tooltip",
 )
 
-# Friendly / internal aliases resolved onto canonical snake_case hero names.
+# What players call a hero beside its canonical name. The stock names come from the registry of `dotaoss_proto`.
 HERO_ALIASES: dict[str, str] = {
     "anti_mage": "antimage",
     "centaur_warrunner": "centaur",
@@ -71,18 +73,12 @@ HERO_ALIASES: dict[str, str] = {
     "lifestealer": "life_stealer",
     "magnus": "magnataur",
     "natures_prophet": "furion",
-    "necrolyte": "necrophos",
-    "nevermore": "shadow_fiend",
     "outworld_destroyer": "obsidian_destroyer",
-    "queenofpain": "queen_of_pain",
     "sf": "shadow_fiend",
-    "skeleton_king": "wraith_king",
     "timbersaw": "shredder",
     "treant_protector": "treant",
     "underlord": "abyssal_underlord",
-    "vengefulspirit": "vengeful_spirit",
     "windranger": "windrunner",
-    "zuus": "zeus",
 }
 
 # Short hero tokens that appear in unrelated identifiers and must not match test function names alone.
@@ -314,29 +310,6 @@ _HERO_ID_RE = re.compile(r"\bHeroId::([A-Z][A-Z0-9_]*)\b")
 _IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 _PACK_HELPER_TOKENS = frozenset({"CookOptions", "ensure_dual_pack", "HeroSelection"})
 
-_COMMENT_STR_RE = re.compile(
-    r"""
-    (?P<comment>//[^\n]*|/\*(?:[^*]|\*(?!/))*\*/)
-  | (?P<str>\bb?r(?P<hashes>\#*)".*?"(?P=hashes)|"(?:\\.|[^"\\])*"|'(?:\\u\{\w+\}|\\x..|\\.|[^'\\])')
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-_BRACE_RE = re.compile(r"[{}]")
-_BRACE_OR_SEMI_RE = re.compile(r"[{;]")
-
-_DECL_SCAN_RE = re.compile(
-    r"""
-    \#\[\s*(?P<attr>(?:[^\[\]]|\[[^\]]*\])*)\s*\]
-  | \bmod\s+(?P<module>\w+)\s*(?P<mod_end>[;{])
-  | \b(?P<fn_kw>(?:pub(?:\([^)]*\))?\s+)?(?:const\s+)?(?:unsafe\s+)?(?:async\s+)?fn)\s+(?P<fn_name>\w+)\b
-  | \b(?P<val_kw>(?:pub(?:\([^)]*\))?\s+)?(?:const|static))\s+(?P<val_name>[A-Z][A-Z0-9_]*)\b
-  | (?P<brace>[{}])
-    """,
-    re.VERBOSE | re.DOTALL,
-)
-_TEST_ATTR_RE = re.compile(r"(?:^|[,\s(])(?:\w+::)*test\b")
-_IGNORE_ATTR_RE = re.compile(r'(?:^|[,\s(])ignore(?:\s*=\s*"((?:\\.|[^"\\])*)")?(?:\s*$|\s*[,)])')
-
 
 @dataclass(frozen=True)
 class HeroRegistry:
@@ -349,6 +322,17 @@ class HeroRegistry:
             if key.startswith(prefix):
                 key = key[len(prefix):]
         return self.aliases.get(key, key)
+
+    def find(self, raw: str) -> str | None:
+        """The canonical name of a hero, or none if no hero has this name."""
+        name = self.normalize(raw)
+        return name if name in self.canonical else None
+
+    def resolve(self, raw: str) -> str:
+        if hero := self.find(raw):
+            return hero
+        near = difflib.get_close_matches(self.normalize(raw), sorted(self.canonical | self.aliases.keys()), n=3)
+        raise ValueError(f"unknown hero {raw!r}" + (f" (did you mean {' or '.join(near)}?)" if near else " (heroes are read from ../dotaoss/crates/dotaoss_proto/registry)"))
 
 
 @dataclass(frozen=True)
@@ -366,12 +350,16 @@ class ScenarioTest:
     file: str
     line: int
     is_browser: bool
-    ignored: bool
-    ignore_reason: str | None
+    ignore: rust_source.Ignore | None
     heroes: frozenset[str]
     kinds: frozenset[str]
     areas: frozenset[str]
     in_showcase: bool = False
+
+    @property
+    def top_module(self) -> str:
+        """The name that `MODULE_AREAS` knows its module by."""
+        return self.module.rpartition("::")[2]
 
 
 @dataclass(frozen=True)
@@ -389,17 +377,21 @@ class ScenarioIndex:
         kinds: Sequence[str] = (),
         areas: Sequence[str] = (),
         include_browser: bool = False,
-        include_ignored: bool = False,
+        include_red: bool = False,
     ) -> list[ScenarioTest]:
-        want_heroes = {self.registry.normalize(h) for h in heroes if h.strip()}
-        want_kinds = {normalize_kind(k) for k in kinds if k.strip()}
-        want_areas = {normalize_area(a) for a in areas if a.strip()}
+        """The tests that any selector names, or all without one. Raises `ValueError` for a hero, kind or area that there is not.
+
+        An ignored test counts, for the runner takes those as well (`--include-ignored`), unless it is known to fail.
+        """
+        want_heroes = {self.registry.resolve(h) for h in heroes}
+        want_kinds = {normalize_kind(k) for k in kinds}
+        want_areas = {normalize_area(a) for a in areas}
         has_selector = showcase or bool(want_heroes) or bool(want_kinds) or bool(want_areas)
         selected: list[ScenarioTest] = []
         for test in self.tests:
             if not include_browser and test.is_browser:
                 continue
-            if not include_ignored and test.ignored:
+            if not include_red and test.ignore is not None and test.ignore.is_red:
                 continue
             if not has_selector:
                 selected.append(test)
@@ -493,7 +485,7 @@ def load_showcase(path: Path = DEFAULT_SHOWCASE) -> list[ShowcaseRow]:
         return []
     rows: list[ShowcaseRow] = []
     with path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+        reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
         if reader.fieldnames != SHOWCASE_COLUMNS:
             raise ValueError(f"{path}: unexpected header {reader.fieldnames!r}, expected {SHOWCASE_COLUMNS!r}")
         for line_no, row in enumerate(reader, start=2):
@@ -508,200 +500,26 @@ def load_showcase(path: Path = DEFAULT_SHOWCASE) -> list[ShowcaseRow]:
     return rows
 
 
-def _blank_same_len(text: str) -> str:
-    if "\n" not in text:
-        return " " * len(text)
-    return "".join("\n" if ch == "\n" else " " for ch in text)
-
-
-def _mask_rust(text: str) -> tuple[str, str]:
-    """Returns `(no_comments, code_only)` with identical character offsets and line breaks."""
-    no_comments_parts: list[str] = []
-    code_only_parts: list[str] = []
-    last = 0
-    for match in _COMMENT_STR_RE.finditer(text):
-        start, end = match.span()
-        if start > last:
-            chunk = text[last:start]
-            no_comments_parts.append(chunk)
-            code_only_parts.append(chunk)
-        token = match.group(0)
-        blank = _blank_same_len(token)
-        if match.group("comment") is not None:
-            no_comments_parts.append(blank)
-            code_only_parts.append(blank)
-        else:
-            no_comments_parts.append(token)
-            code_only_parts.append(blank)
-        last = end
-    if last < len(text):
-        tail = text[last:]
-        no_comments_parts.append(tail)
-        code_only_parts.append(tail)
-    return "".join(no_comments_parts), "".join(code_only_parts)
-
-
-def _find_balanced_end(code_only: str, open_idx: int) -> int:
-    """Returns index of matching `}` for `{` at `open_idx` in string/comment-masked code."""
-    depth = 0
-    for match in _BRACE_RE.finditer(code_only, open_idx):
-        if match.group(0) == "{":
-            depth += 1
-        else:
-            depth -= 1
-            if depth == 0:
-                return match.start()
-    return len(code_only) - 1
-
-
-def _find_item_body(no_comments: str, code_only: str, after_name: int, is_fn: bool) -> tuple[str, int]:
-    """Extracts the body text (with string literals intact) and ending index of a `fn`, `const`, or `static`."""
-    pos = after_name
-    while match := _BRACE_OR_SEMI_RE.search(code_only, pos):
-        ch = match.group(0)
-        if ch == "{":
-            end = _find_balanced_end(code_only, match.start())
-            if is_fn:
-                return no_comments[after_name : end + 1], end + 1
-            pos = end + 1
-            continue
-        return no_comments[after_name : match.end()], match.end()
-    return no_comments[after_name:], len(no_comments)
-
-
-_PATH_ATTR_RE = re.compile(r'^#\[\s*path\s*=\s*"([^"]+)"\s*\]$', re.DOTALL)
-
-
-@dataclass(frozen=True)
-class _RawTest:
-    name: str
-    inline_mods: tuple[str, ...]
-    line: int
-    ignored: bool
-    ignore_reason: str | None
-    body: str
-
-
-@dataclass(frozen=True)
-class _RawHelper:
-    name: str
-    is_const: bool
-    body: str
-
-
-def _parse_rust_file(text: str) -> tuple[list[_RawTest], list[_RawHelper], list[tuple[tuple[str, ...], str, str]]]:
-    """Extracts test functions, local helpers/constants, and external `mod` declarations from one Rust file."""
-    no_comments, code_only = _mask_rust(text)
-    tests: list[_RawTest] = []
-    helpers: list[_RawHelper] = []
-    children: list[tuple[tuple[str, ...], str, str]] = []
-    inline: list[tuple[str, int]] = []
-    depth = 0
-    pending_attrs: list[str] = []
-    pending_path = ""
-    pos = 0
-    n = len(code_only)
-
-    while pos < n:
-        match = _DECL_SCAN_RE.search(code_only, pos)
-        if match is None:
-            break
-        pos = match.end()
-
-        if match["attr"] is not None:
-            raw_attr = no_comments[match.start() : match.end()]
-            if path_match := _PATH_ATTR_RE.match(raw_attr):
-                pending_path = path_match.group(1)
-            else:
-                inner = raw_attr[raw_attr.find("[") + 1 : raw_attr.rfind("]")]
-                pending_attrs.append(inner)
-            continue
-        if mod_name := match["module"]:
-            if match["mod_end"] == "{":
-                inline.append((mod_name, depth))
-                depth += 1
-            else:
-                children.append((tuple(name for name, _ in inline), mod_name, pending_path))
-            pending_attrs.clear()
-            pending_path = ""
-            continue
-        if fn_name := match["fn_name"]:
-            attrs = pending_attrs[:]
-            pending_attrs.clear()
-            pending_path = ""
-            is_test = any(_TEST_ATTR_RE.search(attr) for attr in attrs)
-            body, body_end = _find_item_body(no_comments, code_only, match.end(), is_fn=True)
-            pos = max(pos, body_end)
-            if is_test:
-                ignored = False
-                ignore_reason: str | None = None
-                for attr in attrs:
-                    if ig := _IGNORE_ATTR_RE.search(attr):
-                        ignored = True
-                        ignore_reason = ig.group(1) or ""
-                line_no = code_only.count("\n", 0, match.start("fn_name")) + 1
-                tests.append(
-                    _RawTest(
-                        name=fn_name,
-                        inline_mods=tuple(name for name, _ in inline),
-                        line=line_no,
-                        ignored=ignored,
-                        ignore_reason=ignore_reason,
-                        body=body,
-                    )
-                )
-            else:
-                helpers.append(_RawHelper(name=fn_name, is_const=False, body=body))
-            continue
-        if val_name := match["val_name"]:
-            pending_attrs.clear()
-            pending_path = ""
-            body, body_end = _find_item_body(no_comments, code_only, match.end(), is_fn=False)
-            pos = max(pos, body_end)
-            helpers.append(_RawHelper(name=val_name, is_const=True, body=body))
-            continue
-        if brace := match["brace"]:
-            pending_attrs.clear()
-            pending_path = ""
-            if brace == "{":
-                depth += 1
-            else:
-                depth = max(0, depth - 1)
-                if inline and inline[-1][1] == depth:
-                    inline.pop()
-            continue
-
-    return tests, helpers, children
-
-
 def _heroes_in_text(text: str, idents: set[str], registry: HeroRegistry) -> set[str]:
     found: set[str] = set()
     if "HeroId" in idents:
-        for ident in _HERO_ID_RE.findall(text):
-            found.add(registry.normalize(ident))
-    for tok in idents:
-        if tok.startswith("npc_dota_hero_"):
-            found.add(registry.normalize(tok))
+        found.update(filter(None, map(registry.find, _HERO_ID_RE.findall(text))))
+    # The bare prefix, as in `strip_prefix("npc_dota_hero_")`, names no hero.
+    found.update(filter(None, (registry.find(tok) for tok in idents if tok.startswith("npc_dota_hero_"))))
     return found
 
 
 def _heroes_in_path_and_name(module_parts: Sequence[str], fn_name: str, registry: HeroRegistry) -> set[str]:
     found: set[str] = set()
-    known = registry.canonical | set(registry.aliases)
-    for idx, part in enumerate(module_parts):
-        low = part.lower()
-        if idx > 0 and module_parts[idx - 1].lower() == "heroes" and low != "chromium":
-            found.add(registry.normalize(low))
-        elif low in known:
-            found.add(registry.normalize(low))
+    found.update(filter(None, map(registry.find, module_parts)))
     tokens = fn_name.lower().split("_")
     for width in (3, 2, 1):
         for idx in range(0, len(tokens) - width + 1):
             phrase = "_".join(tokens[idx : idx + width])
             if phrase in _NO_NAME_TOKEN_HEROES:
                 continue
-            if phrase in known and (width > 1 or len(phrase) >= 4 or idx == 0):
-                found.add(registry.normalize(phrase))
+            if (hero := registry.find(phrase)) and (width > 1 or len(phrase) >= 4 or idx == 0):
+                found.add(hero)
     return found
 
 
@@ -779,43 +597,6 @@ def _areas_for_test(top_module: str, fn_name: str, body_areas: frozenset[str]) -
     return frozenset(found)
 
 
-def _discover_scenario_files(
-    root: Path,
-) -> list[tuple[str, str, list[_RawTest], list[_RawHelper]]]:
-    """Walks `crates/gemdota_e2e/tests/scenarios.rs` following `mod` declarations like rustc (parsing each file once)."""
-    entry = root / SCENARIOS_ROOT_REL
-    if not entry.is_file():
-        return []
-    visited: set[str] = set()
-    ordered: list[tuple[str, str, list[_RawTest], list[_RawHelper]]] = []
-    stack: list[tuple[str, str, bool]] = [(SCENARIOS_ROOT_REL, "", True)]
-    while stack:
-        rel, module, is_dir = stack.pop()
-        if rel in visited or not (root / rel).is_file():
-            continue
-        visited.add(rel)
-        raw_tests, raw_helpers, children = _parse_rust_file(
-            (root / rel).read_text(encoding="utf-8", errors="replace")
-        )
-        ordered.append((rel, module, raw_tests, raw_helpers))
-        here = PurePosixPath(rel).parent
-        for inline, name, explicit in reversed(children):
-            within = (here if is_dir else here / PurePosixPath(rel).stem).joinpath(*inline)
-            path_in = within if inline else here
-            candidates = (
-                [(path_in / explicit, True)]
-                if explicit
-                else [(within / f"{name}.rs", False), (within / name / "mod.rs", True)]
-            )
-            mod_path = "::".join(filter(None, (module, *inline, name)))
-            for candidate, child_is_dir in candidates:
-                norm = posixpath.normpath(candidate.as_posix())
-                if (root / norm).is_file():
-                    stack.append((norm, mod_path, child_is_dir))
-                    break
-    return ordered
-
-
 def build_index(root: Path = ROOT, showcase_path: Path | None = None) -> ScenarioIndex:
     """Statically indexes all scenario tests under `crates/gemdota_e2e/tests/scenarios/`."""
     registry = load_hero_registry(root)
@@ -823,7 +604,8 @@ def build_index(root: Path = ROOT, showcase_path: Path | None = None) -> Scenari
     showcase_set = {row.test_path for row in load_showcase(showcase_file)} if showcase_file.is_file() else set()
 
     indexed: list[ScenarioTest] = []
-    for rel, base_mod, raw_tests, raw_helpers in _discover_scenario_files(root):
+    for rel, base_mod, source in rust_source.files_of(root, SCENARIOS_ROOT_REL):
+        raw_tests = source.tests
         if not raw_tests:
             continue
 
@@ -832,7 +614,7 @@ def build_index(root: Path = ROOT, showcase_path: Path | None = None) -> Scenari
         helper_kinds: dict[str, set[str]] = {}
         helper_areas: dict[str, set[str]] = {}
         helper_idents: dict[str, set[str]] = {}
-        for helper in raw_helpers:
+        for helper in source.items:
             idents = set(_IDENT_RE.findall(helper.body))
             if idents & _PACK_HELPER_TOKENS or ("OnceLock" in idents and "PathBuf" in idents):
                 continue
@@ -880,10 +662,10 @@ def build_index(root: Path = ROOT, showcase_path: Path | None = None) -> Scenari
         }
 
         for raw, t_idents, reached in zip(raw_tests, test_idents_list, reachable_per_test):
-            full_path = "::".join(filter(None, (base_mod, *raw.inline_mods, raw.name)))
+            full_path = raw.path_in(base_mod)
             parts = full_path.split("::")
-            top_mod = parts[1] if len(parts) >= 3 and parts[0] == "scenarios" else parts[0]
-            module_key = f"{parts[0]}::{parts[1]}" if len(parts) >= 3 else full_path
+            module_key = f"{parts[0]}::{parts[1]}" if len(parts) >= 3 else parts[0]
+            top_mod = module_key.rpartition("::")[2]
 
             heroes = _heroes_in_text(raw.body, t_idents, registry)
             heroes |= _heroes_in_path_and_name(parts[:-1], raw.name, registry)
@@ -906,8 +688,7 @@ def build_index(root: Path = ROOT, showcase_path: Path | None = None) -> Scenari
                     file=rel,
                     line=raw.line,
                     is_browser="::chromium::" in full_path,
-                    ignored=raw.ignored,
-                    ignore_reason=raw.ignore_reason,
+                    ignore=raw.ignore,
                     heroes=frozenset(heroes),
                     kinds=kinds,
                     areas=areas,
@@ -920,19 +701,8 @@ def build_index(root: Path = ROOT, showcase_path: Path | None = None) -> Scenari
     return ScenarioIndex(root=root, tests=tuple(indexed), by_path=by_path, registry=registry)
 
 
-def validate_showcase(root: Path = ROOT, showcase_path: Path | None = None) -> list[str]:
-    """Validates `tools/scenario_showcase.tsv` against live scenario sources."""
-    path = showcase_path if showcase_path is not None else (root / "tools" / "scenario_showcase.tsv")
-    if not path.is_file():
-        return [f"missing showcase table: {path}"]
-    try:
-        rows = load_showcase(path)
-    except ValueError as error:
-        return [str(error)]
-    if not rows:
-        return [f"{path}: showcase table has no scenario rows"]
-
-    index = build_index(root=root, showcase_path=path)
+def showcase_errors(index: ScenarioIndex, rows: Sequence[ShowcaseRow], path: Path) -> list[str]:
+    """What keeps a row of the showcase from being run: no such test, one that is ignored or needs a browser, or a row told twice."""
     errors: list[str] = []
     seen: dict[str, int] = {}
     for row in rows:
@@ -953,21 +723,41 @@ def validate_showcase(root: Path = ROOT, showcase_path: Path | None = None) -> l
             continue
         if found.is_browser:
             errors.append(f"{path}:{row.line}: showcase must contain native scenarios only, not browser test {row.test_path}")
-        if found.ignored:
-            errors.append(
-                f"{path}:{row.line}: showcase scenario {row.test_path} is #[ignore] ({found.ignore_reason or 'no reason'})"
-            )
+        if found.ignore is not None:
+            errors.append(f"{path}:{row.line}: showcase scenario {row.test_path} is #[ignore] ({found.ignore.reason or 'no reason'})")
     return errors
 
 
-def _split_csv_args(values: Iterable[str]) -> list[str]:
-    return [part.strip() for item in values for part in item.split(",") if part.strip()]
+def modules_without_areas(index: ScenarioIndex) -> list[str]:
+    """The modules of scenarios that `MODULE_AREAS` leaves out. Most changes would not select their tests by any area."""
+    return sorted({test.top_module for test in index.tests} - MODULE_AREAS.keys())
+
+
+def validate_showcase(root: Path = ROOT, showcase_path: Path | None = None) -> list[str]:
+    """Validates `tools/scenario_showcase.tsv` and `MODULE_AREAS` against live scenario sources."""
+    path = showcase_path if showcase_path is not None else (root / "tools" / "scenario_showcase.tsv")
+    if not path.is_file():
+        return [f"missing showcase table: {path}"]
+    try:
+        rows = load_showcase(path)
+    except ValueError as error:
+        return [str(error)]
+    if not rows:
+        return [f"{path}: showcase table has no scenario rows"]
+    index = build_index(root=root, showcase_path=path)
+    unmapped = [f"scenarios::{module} has no areas: add it to MODULE_AREAS in tools/scenario_index.py" for module in modules_without_areas(index)]
+    return [*showcase_errors(index, rows, path), *unmapped]
+
+
+def split_csv(values: Iterable[str]) -> list[str]:
+    """The names in options that may each hold several. An empty one stays, to be refused: `--hero "$UNSET"` must not select everything."""
+    return [part.strip() for item in values for part in item.split(",")]
 
 
 def _print_summary(index: ScenarioIndex) -> None:
     native = [t for t in index.tests if not t.is_browser]
     browser = [t for t in index.tests if t.is_browser]
-    ignored = [t for t in index.tests if t.ignored]
+    ignored = [t for t in index.tests if t.ignore is not None]
     showcase = [t for t in native if t.in_showcase]
     area_counts = Counter(a for t in native for a in t.areas)
     kind_counts = Counter(k for t in native for k in t.kinds)
@@ -988,7 +778,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--kind", action="append", default=[], help="select scenarios involving this entity kind (repeatable)")
     parser.add_argument("--area", action="append", default=[], help="select scenarios in this functional area (repeatable)")
     parser.add_argument("--include-browser", action="store_true", help="include ::chromium:: browser tests in selection output")
-    parser.add_argument("--include-ignored", action="store_true", help="include #[ignore] tests in selection output")
+    parser.add_argument("--include-red", action="store_true", help='include tests known to fail (#[ignore = "red: ..."]) in selection output')
     return parser.parse_args(argv)
 
 
@@ -1013,11 +803,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         selected = index.select(
             showcase=options.showcase,
-            heroes=_split_csv_args(options.hero),
-            kinds=_split_csv_args(options.kind),
-            areas=_split_csv_args(options.area),
+            heroes=split_csv(options.hero),
+            kinds=split_csv(options.kind),
+            areas=split_csv(options.area),
             include_browser=options.include_browser,
-            include_ignored=options.include_ignored,
+            include_red=options.include_red,
         )
     except ValueError as error:
         print(f"scenario-index: {error}", file=sys.stderr)

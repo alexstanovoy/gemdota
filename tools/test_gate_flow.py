@@ -22,7 +22,7 @@ import gate_machine
 import gate_steps
 from gate_steps import MEASURED, STATIC as STATIC_LANE, Step
 
-OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_rules.py", "gate_scope.py", "gate_steps.py", "gate_targets.py", "precheck", "red_ledger.py", "run_scenarios.py", "scenario_index.py")
+OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_rules.py", "gate_scope.py", "gate_steps.py", "gate_targets.py", "precheck", "red_ledger.py", "run_scenarios.py", "rust_source.py", "scenario_index.py")
 STAND_IN_MODULES = frozenset({"red_ledger.py", "scenario_index.py"})
 STAND_INS = ("tools/bench_transitions.py", "tools/check-product", "tools/gates.py", "tools/no_wall_clock_tests.py", "tools/product",
              "tools/test_gates.py", "tools/test_other.py", "crates/gemdota_web/audio/probe/check.py")
@@ -38,6 +38,9 @@ CRATES = {
     "gemdota_e2e": ('[dev-dependencies]\ngemdota_web = { path = "../gemdota_web" }\ngemdota_testkit = { path = "../gemdota_testkit" }\n', ("tests/scenarios.rs",)),
 }
 BUILD_HASH = "0123456789abcdef"
+# What the scenarios binary lists, and what the sources of the scratch crate declare.
+SCENES = ("scenarios::clock::ticks", "scenarios::menu::opens", "scenarios::menu_screens::title", "scenarios::menu_screens::chromium::title",
+          "scenarios::hud::chromium::draws")
 # Each stand-in tells its name and arguments, or its version. FLOW_FAILS names the calls that fail, by any part of them, and
 # FLOW_KEPT_OUT the variables that must reach none.
 STAND_IN = r'''#!/usr/bin/env python3
@@ -45,13 +48,24 @@ import json, os, shutil, signal, subprocess, sys, tomllib
 from pathlib import Path
 name, arguments = Path(sys.argv[0]).name, sys.argv[1:]
 BUILD_HASH = "0123456789abcdef"
-DEFAULT_SCENES = (
-    "scenarios::clock::ticks",
-    "scenarios::menu::opens",
-    "scenarios::menu_screens::title",
-    "scenarios::menu_screens::chromium::title",
-    "scenarios::hud::chromium::draws",
-)
+
+def tests_of_this():
+    """What a test binary lists."""
+    if name == f"scenarios-{BUILD_HASH}":
+        return [scene for scene in os.environ["FLOW_SCENES"].split(";") if scene]
+    if name.startswith("gemdota_testkit_lib_"):
+        return ["capture::local", "capture::chromium::opens"]
+    if name.startswith("gemdota_audio_lib_"):
+        return ["mixer::plays", "cost_of_projected_fight_and_full_vmix_at_240_hz"]
+    return ["unit::works"]
+
+def taken():
+    """Those that libtest takes by the arguments."""
+    skipped = [word for before, word in zip(arguments, arguments[1:]) if before == "--skip"]
+    names = [word for word in arguments if not word.startswith("-") and word not in skipped]
+    is_exact = "--exact" in arguments
+    return [test for test in tests_of_this() if not any(part in test for part in skipped)
+            and (not names or any(test == part if is_exact else part in test for part in names))]
 
 def package(manifest):
     """What `cargo metadata` tells of a crate."""
@@ -87,20 +101,8 @@ if name == "cargo" and arguments[:1] == ["metadata"]:
     print(json.dumps({"packages": [package(manifest) for manifest in sorted(Path("crates").glob("*/Cargo.toml"))]}))
     sys.exit(0)
 if name.endswith(f"-{BUILD_HASH}") and "--list" in arguments:
-    if name == f"scenarios-{BUILD_HASH}":
-        scenes = [s for s in os.environ.get("FLOW_SCENES", ";".join(DEFAULT_SCENES)).split(";") if s]
-        filters = [arg for arg in arguments if not arg.startswith("-")]
-        for scene in scenes:
-            if not filters or any(part in scene for part in filters):
-                print(f"{scene}: test")
-    elif name.startswith("gemdota_testkit_lib_"):
-        print("capture::local: test")
-        print("capture::chromium::opens: test")
-    elif name.startswith("gemdota_audio_lib_"):
-        print("mixer::plays: test")
-        print("cost_of_projected_fight_and_full_vmix_at_240_hz: test")
-    else:
-        print("unit::works: test")
+    for test in taken():
+        print(f"{test}: test")
     print("\n1 test, 0 benchmarks")
     sys.exit(0)
 with open(os.environ["FLOW_TRACE"], "a") as file:
@@ -158,7 +160,9 @@ if name == "cargo" and arguments[:1] == ["test"] and "--no-run" in arguments:
                                   "manifest_path": pkg["manifest_path"], "target": {"name": tname, "kind": [kind]},
                                   "profile": {"test": True}, "executable": str(binary)}))
     sys.exit(0)
-if called.startswith("cargo test") or name.endswith(f"-{BUILD_HASH}"):
+if name.endswith(f"-{BUILD_HASH}"):
+    print(f"test result: ok. {len(taken()) - int(os.environ.get('FLOW_LEAVES_OUT', '0'))} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out")
+if called.startswith("cargo test"):
     print("test result: ok. 3 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out")
 '''
 # The gate asks these for their versions after every step, so they start quicker than Python does.
@@ -254,6 +258,8 @@ OVERRIDES = (
 class GateRepository(unittest.TestCase):
     """A scratch repository with the gate in it. What is under check there is a change of the build itself, so of every crate."""
 
+    DECLARED = SCENES  # the scenarios that its sources hold
+
     def setUp(self):
         target = TOOLS.parent / "target"
         target.mkdir(exist_ok=True)
@@ -273,6 +279,7 @@ class GateRepository(unittest.TestCase):
             self.write(name, STAND_IN, executable=True)
         for name, (needs, files) in CRATES.items():
             self.crate(name, *files, needs=needs)
+        self.declare(*self.DECLARED)
         self.write(".gitignore", (TOOLS.parent / ".gitignore").read_text())
         for name in ("cargo", "wasm-bindgen"):
             self.write(f"../bin/{name}", STAND_IN, executable=True)
@@ -288,7 +295,7 @@ class GateRepository(unittest.TestCase):
                  if not name.startswith(("GEMDOTA", "DOTA", "GATE_", "FLOW_", "HEAVY", "CARGO", "RUST", "GIT_", "PYTHON"))}
         self.environment = clean | {
             "PATH": f"{self.root / 'bin'}{os.pathsep}{os.environ['PATH']}", "FLOW_TRACE": str(self.trace),
-            "FLOW_BINS": str(self.test_bins), "GIT_CONFIG_GLOBAL": os.devnull,
+            "FLOW_BINS": str(self.test_bins), "FLOW_SCENES": ";".join(SCENES), "GIT_CONFIG_GLOBAL": os.devnull,
             "DOTA_DIR": str(self.game), "HOME": str(self.root / "home"), "GEMDOTA_CHROMIUM": str(self.root / "bin/chromium"),
         }
         self.git("init", "-q", "-b", "work")
@@ -304,6 +311,12 @@ class GateRepository(unittest.TestCase):
         self.write(f"crates/{name}/Cargo.toml", f'[package]\nname = "{name}"\n{needs}')
         for file in files:
             self.write(f"crates/{name}/{file}", "")
+
+    def declare(self, *scenes):
+        """Writes the sources of these scenarios."""
+        modules = (scene.split("::") for scene in scenes)
+        self.write("crates/gemdota_e2e/tests/scenarios.rs", "".join(
+            f"{' '.join(f'mod {name} {{' for name in within)} #[test] fn {test}() {{}} {'}' * len(within)}\n" for *within, test in modules))
 
     def calls(self, *tables: dict[str, str | tuple[str, ...]]) -> list[str]:
         places = {"game": self.game, "target": self.repo.resolve() / "target"}
@@ -373,7 +386,7 @@ class GateFlow(GateRepository):
         self.assertEqual(self.passes(), self.calls(STANDARD))
         self.assertIn(f"GATE-OK standard (all {len(CRATES)} crates): {ALL} steps ran, 0 had passed", self.told)
         n = len(crate_binary_calls())
-        self.assertRegex(self.told, rf"ok      tests \S+ s \({3 * n} passed, 0 failed, {n} ignored\)")
+        self.assertRegex(self.told, rf"ok      tests \S+ s \({n} passed, 0 failed, 0 ignored\)")
 
     def test_each_tier_holds_the_ones_before_it(self):
         self.assertEqual(self.passes("extended"), self.calls(STANDARD, EXTENDED))
@@ -500,6 +513,7 @@ class GateFlow(GateRepository):
         # (and records its pass) before picking up `three`, which then fails — guaranteeing `one` is cached deterministically.
         scenes = ("scenarios::a::chromium::one", "scenarios::b::chromium::two", "scenarios::c::chromium::three")
         env = {"FLOW_SCENES": ";".join(("scenarios::clock::ticks", *scenes))}
+        self.declare("scenarios::clock::ticks", *scenes)
         self.passes(**env)
         self.refused(1, "GATE-FAIL browser-tests", "extended", "--only", "browser-tests",
                      FLOW_WAITS=scenes[1], FLOW_TELL=os.devnull, FLOW_FAILS=scenes[2], **env)
@@ -516,6 +530,20 @@ class GateFlow(GateRepository):
         self.assertNotIn("browser-tests", self.due_of("extended", **env))
         self.assertNotIn("capture-build", self.due_of("extended", **env))
         self.assertNotIn("scenarios-build", self.due_of("extended", **env))
+
+    def test_scenarios_that_the_index_does_not_see_as_they_are_fail_the_gate(self):
+        for scenes, message in (
+            ((*SCENES, "scenarios::clock::made_by_a_macro"), "1 test only in the binary: scenarios::clock::made_by_a_macro"),
+            (SCENES[1:], "1 test only in the sources: scenarios::clock::ticks"),
+        ):
+            with self.subTest(message):
+                told = self.refused(1, "GATE-FAIL scenarios", "--only", "scenarios", FLOW_SCENES=";".join(scenes))
+                self.assertIn(f"tools/scenario_index.py does not match {SCENARIOS_BIN}: {message}", told)
+
+    def test_a_test_binary_that_ends_well_before_all_its_tests_ran_fails_the_gate(self):
+        for step in ("scenarios", "tests"):
+            with self.subTest(step):
+                self.assertIn("ran 0 of its 1 test", self.refused(1, f"GATE-FAIL {step}", "--only", step, FLOW_LEAVES_OUT="1"))
 
     def test_unopenable_unit_log_fails_gate_and_caches_nothing(self):
         blocker = self.repo / "target/gate/extended/browser-tests/scenarios.hud.chromium.draws.log"
