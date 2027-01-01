@@ -6,7 +6,7 @@ use super::{
     screen::Screen,
 };
 use dotaoss_core::{Buff, ITEMS, Stat};
-use dotaoss_proto::{Cheat, EffectId, EntityId, HeroId, ItemSlot, SlotId, Target};
+use dotaoss_proto::{Cheat, EffectId, EntityId, HeroId, ItemSlot, SlotId, Target, UnitView, Vec2};
 use gemdota_engine::api::{
     Action, EffectAuditEntry, Gesture, Input, TickRate, all_effect_audit_entries,
 };
@@ -575,12 +575,157 @@ fn the_aura_of_an_assault_cuirass_is_told_as_in_the_game() {
     }
 }
 
+/// The table of the client has the forms by their numbers, which the rules are free to change.
+#[test]
+fn the_forms_of_effects_have_the_numbers_of_the_rules() {
+    use dotaoss_core::heroes::{
+        crystal_maiden::stats::BrillianceAuraForm, drow_ranger::stats::PrecisionAuraForm,
+        luna::stats::LunarBlessingForm, mirana::stats::MoonlightForm,
+        ogre_magi::stats::BloodlustForm,
+    };
+
+    const TABLE: &str = include_str!("../../../gemdota_engine/data/effect_forms.tsv");
+    let rows = TABLE.lines().filter(|line| !line.starts_with('#'));
+    let rows = rows.map(|line| {
+        let cells: Vec<_> = line.split('\t').collect();
+        let [first, other] = [cells[2], cells[3]].map(|form| form.parse().expect(line));
+        (cells[1], [first, other])
+    });
+    let forms: Vec<(&str, [u8; 2])> = vec![
+        (
+            "modifier_crystal_maiden_brilliance_aura_effect",
+            [BrillianceAuraForm::Near, BrillianceAuraForm::Far].map(u8::from),
+        ),
+        (
+            "modifier_drow_ranger_marksmanship_aura_bonus",
+            [PrecisionAuraForm::Owner, PrecisionAuraForm::Ally].map(u8::from),
+        ),
+        (
+            "modifier_luna_lunar_blessing_aura",
+            [LunarBlessingForm::Own, LunarBlessingForm::Ally].map(u8::from),
+        ),
+        (
+            "modifier_mirana_moonlight_shadow",
+            [MoonlightForm::Own, MoonlightForm::Ally].map(u8::from),
+        ),
+        (
+            "modifier_ogre_magi_bloodlust",
+            [BloodlustForm::Own, BloodlustForm::Ally].map(u8::from),
+        ),
+    ];
+    expect(
+        rows.collect::<Vec<_>>(),
+        Expected::contract("the forms of the rules", forms),
+    );
+}
+
+/// A demo of a hero with an ally of the last level beside it, who has learned everything.
+fn beside_an_ally(own: HeroId, ally: HeroId) -> Screen {
+    let mut screen = demo_of(own);
+    let at = hero(&screen, own).pos;
+    screen.act(Action::Setup(Cheat::CreateHero {
+        hero: ally,
+        enemy: false,
+        at: Vec2::from_ints(at.x.to_int() + 300, at.y.to_int()),
+    }));
+    wait(&mut screen, 60);
+    let id = hero(&screen, ally).id;
+    select(&mut screen, id);
+    for cheat in [Cheat::Levels { count: 24 }, Cheat::MaxAbilities] {
+        screen.act(Action::UnitCheat {
+            cheat,
+            skip_own_hero: false,
+        });
+    }
+    wait(&mut screen, 60);
+    screen
+}
+
+/// Puts the hero of the player at a corner of the lane, two thousand from where heroes start and from
+/// the fountain.
+fn go_far(screen: &mut Screen) {
+    let at = dotaoss_core::map_data::DEMO_LANE_CORNERS[0];
+    screen.act(Action::Setup(Cheat::Teleport { at }));
+    wait(screen, 60);
+}
+
+/// What the tooltip of an effect on a hero says that ends with `words`, and the hero as it is then.
+fn told_on(
+    screen: &mut Screen,
+    effect: [&str; 2],
+    id: HeroId,
+    words: &str,
+) -> (Option<String>, UnitView) {
+    let unit = hero(screen, id).id;
+    select(screen, unit);
+    point_at_effect(screen, effect, id, false);
+    let mut lines = texts(screen.ui(), &["DOTATooltipBuffWindow"]).into_iter();
+    (lines.find(|line| line.ends_with(words)), hero(screen, id))
+}
+
+/// She gives three times as much within 1200 of her, where she always is herself.
+#[test]
+fn the_aura_of_crystal_maiden_is_told_by_how_near_she_is() {
+    let _gpu = super::gpu_permit();
+    let mut screen = beside_an_ally(HeroId::AXE, HeroId::CRYSTAL_MAIDEN);
+    let effect = [
+        "modifier_crystal_maiden_brilliance_aura_effect",
+        "Arcane Aura",
+    ];
+    let words = " mana regeneration.";
+    let (on_her, _) = told_on(&mut screen, effect, HeroId::CRYSTAL_MAIDEN, words);
+    let (near, ally) = told_on(&mut screen, effect, HeroId::AXE, words);
+    go_far(&mut screen);
+    let (far, ally_far) = told_on(&mut screen, effect, HeroId::AXE, words);
+    // The match cuts off the last bits of each share, which no tooltip shows.
+    let lost = (ally.mana_regen - ally_far.mana_regen).to_f32();
+    let lost = format!("{lost:.1}");
+    let adds = |number: &str| Some(format!("Adds {number}{words}"));
+    expect(
+        ([on_her, near, far], lost),
+        Expected::contract(
+            "as much as each has of it, and what Axe loses as he goes",
+            ([adds("3.0"), adds("3.0"), adds("1.0")], "2.0".to_owned()),
+        ),
+    );
+}
+
+/// An ally who attacks from afar gets the half of what she gives to herself.
+#[test]
+fn the_aura_of_drow_ranger_is_told_as_the_share_that_each_has_of_it() {
+    let _gpu = super::gpu_permit();
+    let mut screen = beside_an_ally(HeroId::SNIPER, HeroId::DROW_RANGER);
+    let effect = [
+        "modifier_drow_ranger_marksmanship_aura_bonus",
+        "Precision Aura",
+    ];
+    let words = " bonus agility.";
+    let (on_her, _) = told_on(&mut screen, effect, HeroId::DROW_RANGER, words);
+    let (on_ally, ally) = told_on(&mut screen, effect, HeroId::SNIPER, words);
+    go_far(&mut screen);
+    let without = hero(&screen, HeroId::SNIPER);
+    let share = ally.attributes.agility - without.attributes.agility;
+    expect_that(
+        share,
+        share.to_int() > 0,
+        "Sniper loses his share as he goes out of her reach",
+    );
+    let grants = |share: i32| Some(format!("Granting {share}{words}"));
+    expect(
+        [on_her, on_ally],
+        Expected::contract(
+            "the whole points that each has of it",
+            [grants((share + share).to_int()), grants(share.to_int())],
+        ),
+    );
+}
+
 /// The numbers in the text of each effect as build 7029 printed them on a bare hero of the first level,
 /// laid by another of the first level with the first level of the ability or item it is of.
 const FILMED: &str = include_str!("effect_texts.tsv");
 
 /// The texts that read otherwise than filmed, with the numbers that they have to have.
-const EXPLAINED: [(&str, &str); 26] = [
+const EXPLAINED: [(&str, &str); 24] = [
     // The cast hands its number to the effect. Those filmed were laid without one, and say 0.
     ("modifier_item_bloodslinger_debuff", "15"),
     ("modifier_item_crellas_crozier_movespeed_debuff", "6"),
@@ -601,15 +746,12 @@ const EXPLAINED: [(&str, &str); 26] = [
     ("modifier_meepo_geostrike_debuff", "2"),
     ("modifier_nevermore_necromastery", "1"),
     ("modifier_necrolyte_sadist_counter", "3 3"),
-    ("modifier_drow_ranger_marksmanship_aura_bonus", "1"),
     ("modifier_bottle_regeneration", "40 22"),
     ("modifier_item_glimmer_cape_fade", "20"),
     // Filmed for the thirty seconds that it was laid for.
     ("modifier_mars_spear_stun", "1.3"),
     // Filmed on another hero, who gets the half of what Ursa does.
     ("modifier_ursa_enrage", "80 50"),
-    // Filmed inside the 3x proximity radius, whereas the default form is the far ally aura.
-    ("modifier_crystal_maiden_brilliance_aura_effect", "0.4"),
     // It wears off from the first moment on, and was filmed after that.
     ("modifier_shadow_demon_purge_slow", "100"),
 ];

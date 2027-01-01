@@ -4,6 +4,7 @@ mod aghs;
 mod bar;
 pub(crate) mod controls;
 mod feed;
+mod forms;
 mod hero_demo;
 mod item_face;
 mod items;

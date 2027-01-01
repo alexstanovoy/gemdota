@@ -10,11 +10,11 @@ use alloc::{
 use dotaoss_core::{
     AbilityData, AbilityValue, Behavior, Bonus, Dec, Dispel, EffectDef, EffectSource, EffectStat,
     Laying, Lv, Pierces, SCEPTER_BONUS, SHARD_BONUS, TargetTeam, UnitTargets, ability_data,
-    effect_source, hero_data, rules, upgrade_option,
+    effect_source, hero_data, own_agility_share, rules, upgrade_option,
 };
 use dotaoss_proto::{
-    AbilityId, Aim, Attribute, DamageKind, EffectView, Fixed, HeroId, Inflictor, ItemId, ItemView,
-    NeutralEquipmentView, PlayerView, RuneKind, UnitView,
+    AbilityId, Aim, Attribute, DamageKind, EffectId, EffectView, Fixed, HeroId, Inflictor, ItemId,
+    ItemView, NeutralEquipmentView, PlayerView, RuneKind, UnitView,
 };
 use gemdota_assets::{Aghanim, HeroScriptMeta};
 use gemdota_ui::{Image, LocKey, Locale, PanelId, PlayerText, SpecialValue, Target, Ui, hud};
@@ -1816,6 +1816,7 @@ fn effect_words(
         caster,
         def,
         held,
+        laid_by: inflictor_key,
         level,
         max_level: inflictor_key.map_or(1, max_level),
     };
@@ -2060,8 +2061,9 @@ fn build_effect_laying<'a>(
         .with_wearer_attributes(unit.attributes, unit.primary)
         .with_wearer_armor(unit.armor);
     if let Some(c) = caster {
+        let agility = agility_without(effect.id, c, &laying);
         laying = laying
-            .with_caster_agility(c.attributes.agility.to_int())
+            .with_caster_agility(agility.to_int())
             .with_caster_level(i32::from(c.level));
     }
     if let Some(t) = effect.time
@@ -2086,6 +2088,21 @@ fn build_effect_laying<'a>(
         None => {}
     }
     laying
+}
+
+/// The agility of a caster without the share of it that the effect gives it: what the rules take for
+/// the whole.
+fn agility_without(effect: EffectId, caster: &UnitView, laying: &Laying<'_>) -> Fixed {
+    let agility = caster.attributes.agility;
+    let wears = caster.effects.iter().any(|worn| worn.id == effect);
+    match own_agility_share(effect) {
+        Some(share) if wears && agility > Fixed::ZERO => {
+            let most = agility + share(laying, agility);
+            // The last bit of the share was cut off, and a whole number must not fall below itself.
+            agility.mul_ratio(agility.raw, most.raw) + Fixed::from_raw(2)
+        }
+        _ => agility,
+    }
 }
 
 pub(super) fn effect_stat_hundredths(prop: &str, s: &EffectStat) -> Option<i64> {
@@ -2168,6 +2185,8 @@ struct LaidEffect<'a> {
     def: &'a EffectDef,
     /// What the hero that laid it has learned and holds.
     held: &'a HeroBonusContext,
+    /// The key of the ability or item that laid it.
+    laid_by: Option<&'static str>,
     /// Of the ability that laid it, counted from one, where it is seen.
     level: Option<u16>,
     /// The most that the level can be.
@@ -2207,21 +2226,37 @@ impl LaidEffect<'_> {
         }
     }
 
-    /// Absent where the number hangs on the level and that is not seen.
+    /// How it is laid, in the form that it is worn in. Absent where that form is not known.
+    fn laying<'v>(
+        &self,
+        level: Option<u16>,
+        values: &'v dyn Fn(&Lv, usize) -> Dec,
+    ) -> Option<Laying<'v>> {
+        let Self { effect, wearer, .. } = self;
+        let is_harmful = self.def.harmful;
+        let laying = build_effect_laying(wearer, self.caster, effect, is_harmful, level, values);
+        let is_near = |radius: &str| {
+            let ability = Inflictor::Ability(AbilityId::from_key(self.laid_by?)?);
+            let level = level.and_then(|level| u8::try_from(level).ok());
+            let radius = self.held.growth.width(ability, radius, level)?;
+            Some(wearer.pos.within(self.caster?.pos, radius))
+        };
+        let form = super::forms::worn(self.def.key, laying.on_caster, is_near)?;
+        Some(laying.with_form(form))
+    }
+
+    /// Absent where the number hangs on the level or the form, and that is not seen.
     fn by_rules(&self, change: &str, text: &str) -> Option<Told> {
         let at = |level| {
-            let Self { effect, wearer, .. } = self;
             let values = |value: &Lv, rank| self.held.value(value.value, rank);
-            let is_harmful = self.def.harmful;
-            let laying =
-                build_effect_laying(wearer, self.caster, effect, is_harmful, level, &values);
-            Worth::of(effect, wearer, &laying, level).told(change, text)
+            let laying = self.laying(level, &values)?;
+            Some(Worth::of(self.effect, self.wearer, &laying, level).told(change, text))
         };
         if self.level.is_some() {
-            return Some(at(self.level));
+            return at(self.level);
         }
-        let first = at(Some(1));
-        let is_one = (2..=self.max_level).all(|level| at(Some(level)) == first);
+        let first = at(Some(1))?;
+        let is_one = (2..=self.max_level).all(|level| at(Some(level)) == Some(first));
         is_one.then_some(first)
     }
 }
@@ -2341,8 +2376,8 @@ mod tests {
     use dotaoss_core::effect_stat;
     use dotaoss_proto::Talents;
     use dotaoss_proto::{
-        AbilityView, ActivityView, Angle, Attributes, EffectId, EntityId, GameSpan, SlotId,
-        StatusFlags, Team, UnitKind, Vec2,
+        AbilityView, ActivityView, Angle, Attributes, EntityId, GameSpan, SlotId, StatusFlags,
+        Team, UnitKind, Vec2,
     };
 
     fn test_unit(id: u32, abilities: Vec<AbilityView>) -> UnitView {
@@ -2462,8 +2497,18 @@ mod tests {
                     ..Growth::default()
                 });
                 let values = |value: &Lv, rank| held.value(value.value, rank);
-                let laying = build_effect_laying(&unit, None, &ev, def.harmful, Some(lvl), &values);
-                let Some(stat) = effect_stat(id, &laying) else {
+                let laid = LaidEffect {
+                    effect: &ev,
+                    wearer: &unit,
+                    caster: None,
+                    def,
+                    held: &held,
+                    laid_by: None,
+                    level: Some(lvl),
+                    max_level: 4,
+                };
+                let laying = laid.laying(Some(lvl), &values);
+                let Some(stat) = laying.and_then(|laying| effect_stat(id, &laying)) else {
                     continue;
                 };
                 for prop in props {
@@ -2474,15 +2519,6 @@ mod tests {
                     let token_name = format!("MODIFIER_PROPERTY_{prop}");
                     let raw_desc = format!("Value: %d{token_name}%");
                     let mut specials = Vec::new();
-                    let laid = LaidEffect {
-                        effect: &ev,
-                        wearer: &unit,
-                        caster: None,
-                        def,
-                        held: &held,
-                        level: Some(lvl),
-                        max_level: 4,
-                    };
                     synthesize_modifier_properties(&raw_desc, &laid, &mut specials);
                     let synthesized = specials
                         .iter()

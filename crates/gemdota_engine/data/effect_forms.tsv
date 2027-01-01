@@ -1,0 +1,9 @@
+# Which of its forms an effect is worn in, for each whose numbers hang on the unit that laid it. The match tells no form.
+# A form is its number in the rules of `dotaoss_core`.
+# own   effect  form  other          on the unit that laid it, and on any other
+# near  effect  form  other  radius  within this value of the ability from the unit that laid it, and farther off
+near	modifier_crystal_maiden_brilliance_aura_effect	1	0	proximity_bonus_radius
+own	modifier_drow_ranger_marksmanship_aura_bonus	0	1
+own	modifier_luna_lunar_blessing_aura	1	0
+own	modifier_mirana_moonlight_shadow	1	0
+own	modifier_ogre_magi_bloodlust	1	0

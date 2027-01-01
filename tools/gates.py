@@ -156,6 +156,7 @@ PERMANENT_DATA_TABLES = frozenset({
     "crates/gemdota_cooker/data/forms.tsv",
     "crates/gemdota_cooker/data/gestures.tsv",
     "crates/gemdota_engine/data/aims.tsv",
+    "crates/gemdota_engine/data/effect_forms.tsv",
 })
 
 # Client workaround TSV tables that must carry `# until: <dotaoss_proto symbol>` and be removed
