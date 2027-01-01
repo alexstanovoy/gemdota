@@ -109,7 +109,7 @@ fn partitioned_streamed_and_reused_zstd_cook_is_bit_exact_and_refuses_encoder_mi
             })
         };
 
-    // 1. Single-threaded in-memory baseline (Zstd default level 9).
+    // 1. Single-threaded in-memory baseline (default Zstd level).
     let one_thread = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let baseline = one_thread
         .install(|| build_plan().cook_partitioned(&install, [0x42; 32], Codec::Zstd, build_layout))
@@ -194,7 +194,7 @@ fn partitioned_streamed_and_reused_zstd_cook_is_bit_exact_and_refuses_encoder_mi
         Previous::open_for_encoder(
             Cache::new(&store_dir.0),
             Tier::Bc,
-            &encoder_stamp(Codec::Zstd, 5)
+            &encoder_stamp(Codec::Zstd, DEFAULT_ZSTD_LEVEL + 1)
         )
         .is_none()
     );

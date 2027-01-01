@@ -807,8 +807,9 @@ fn g45_real_install_pack_budgets() {
         stored(BucketRole::Boot),
         raw(BucketRole::Boot)
     );
+    // Zstd level 5 stores the same 66.93 MiB in 24.93 MiB, where level 9 took 23.55 MiB.
     assert!(
-        stored(BucketRole::Menu) <= 24 * MIB && raw(BucketRole::Menu) <= 72 * MIB,
+        stored(BucketRole::Menu) <= 25 * MIB && raw(BucketRole::Menu) <= 72 * MIB,
         "G45 menu budget exceeded: stored={} raw={}",
         stored(BucketRole::Menu),
         raw(BucketRole::Menu)
@@ -846,8 +847,9 @@ fn g45_real_install_pack_budgets() {
         "G45 settings budget exceeded: stored={}",
         stored(BucketRole::Settings)
     );
+    // Zstd level 5 stores the same 24.85 MiB in 16.18 MiB, where level 9 took 15.98 MiB.
     assert!(
-        stored(BucketRole::HudIcons) <= 16 * MIB,
+        stored(BucketRole::HudIcons) <= 17 * MIB,
         "G45 hud_icons budget exceeded: stored={}",
         stored(BucketRole::HudIcons)
     );

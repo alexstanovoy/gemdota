@@ -12,19 +12,25 @@ use gemdota_assets::{
 use zstd::zstd_safe::CParameter;
 
 /// Default Zstd compression level balancing high ratio with fast offline cook speed.
-pub const DEFAULT_ZSTD_LEVEL: i32 = 9;
+pub const DEFAULT_ZSTD_LEVEL: i32 = 5;
 /// Maximum Zstd window log matching runtime `MAX_ZSTD_WINDOW = 8 MiB` (`2^23`).
 pub const MAX_ZSTD_WINDOW_LOG: u32 = 23;
 
+/// Raise this with every change to what is stored for the same content that the rest of a stamp
+/// does not tell: the version of `lz4_flex`, which also packs the sparsest frames of Zstd cooks,
+/// the share that compression has to save, and how a bundle is split into frames.
+const ENCODER_REV: u32 = 1;
+
 /// Stable encoder stamp recorded next to `current.json` so incremental bundle reuse strictly
-/// refuses whenever the codec, Zstd library version, compression level, or window log changes.
+/// refuses whenever the codec, Zstd library version, compression level, window log, or
+/// [`ENCODER_REV`] changes.
 #[must_use]
 pub fn encoder_stamp(codec: Codec, zstd_level: i32) -> String {
     match codec {
-        Codec::Raw => "raw:v1".to_owned(),
-        Codec::Lz4 => "lz4-flex:v1".to_owned(),
+        Codec::Raw => format!("raw:rev={ENCODER_REV}"),
+        Codec::Lz4 => format!("lz4-flex:rev={ENCODER_REV}"),
         Codec::Zstd => format!(
-            "zstd:v{}:level={zstd_level}:wlog={MAX_ZSTD_WINDOW_LOG}",
+            "zstd:v{}:level={zstd_level}:wlog={MAX_ZSTD_WINDOW_LOG}:rev={ENCODER_REV}",
             zstd::zstd_safe::version_number()
         ),
     }
@@ -165,5 +171,86 @@ mod tests {
         .validate()
         .expect("sparse frame must satisfy 1024x expansion cap");
         verify_frame_roundtrip(Codec::Zstd, &sparse).expect("sparse roundtrip");
+    }
+
+    /// So many percent of `len` bytes are noise, which cannot be packed. The others are zero.
+    fn noise(len: usize, percent: usize) -> Vec<u8> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |_| {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            (state >> 56) as u8
+        };
+        let mut bytes: Vec<u8> = (0..len / 100 * percent).map(&mut next).collect();
+        bytes.resize(len, 0);
+        bytes
+    }
+
+    #[test]
+    fn what_a_stamp_does_not_tell_changes_only_with_its_revision() {
+        use gemdota_assets::{
+            BucketRole, BucketSpec, Identity, Link, PartitionLayout, SourceSound, Tier, Writer,
+        };
+        // Large contents get a frame of their own. These save from 1 to 7 percent, or nearly all.
+        let large = [93, 94, 95, 96, 97, 98, 99, 0].map(|percent| noise(512 << 10, percent));
+        // Small ones share frames, and these need two.
+        let small = (1..=25).map(|n| noise((200 << 10) + n, 50));
+        let identity = Identity::new([1; 32], [2; 32], [3; 32], Tier::Bc);
+        let mut told = blake3::Hasher::new();
+        for codec in [Codec::Raw, Codec::Lz4, Codec::Zstd] {
+            let mut writer = Writer::new(identity, 64 << 20).expect("writer");
+            let mut primary = Vec::new();
+            for (n, bytes) in large.iter().cloned().chain(small.clone()).enumerate() {
+                let sound = SourceSound {
+                    bytes: bytes.into(),
+                };
+                let link = Link::<SourceSound>::from_digest([n as u8 + 1; 16]);
+                writer.insert(link, &sound).expect("insert");
+                primary.push(link.id());
+            }
+            let mut encoder = FrameEncoder::new(codec).expect("encoder");
+            let encode = |raw: &[u8]| {
+                let (used, stored) = encoder.encode(raw)?;
+                told.update(&(raw.len() as u64).to_le_bytes());
+                told.update(used.as_str().as_bytes());
+                // The stamp has the version and the parameters of zstd.
+                if used != Codec::Zstd {
+                    told.update(&stored);
+                }
+                Ok((used, stored))
+            };
+            let bucket = BucketSpec {
+                role: BucketRole::Audio,
+                name: "sounds".to_owned(),
+                deps: Vec::new(),
+                primary,
+                extra: Vec::new(),
+            };
+            let layout = PartitionLayout {
+                buckets: vec![bucket],
+                ..PartitionLayout::default()
+            };
+            let partition = writer.partition(layout).expect("partition");
+            partition.encode_bucket(0, encode).expect("encode");
+        }
+        let lock = include_str!("../../../Cargo.lock");
+        let entry = lock.split("[[package]]").find_map(|package| {
+            let version = package
+                .trim()
+                .strip_prefix("name = \"lz4_flex\"\nversion = \"")?;
+            version.split('"').next()
+        });
+        assert_eq!(
+            (
+                ENCODER_REV,
+                entry.expect("lz4_flex"),
+                told.finalize().to_hex().as_str()
+            ),
+            (
+                1,
+                "0.14.2",
+                "e1c4097a5c8584cbea30f596f2880731c44454e47edc115997b61b8d77bf0bee"
+            ),
+            "raise ENCODER_REV with what changed here"
+        );
     }
 }

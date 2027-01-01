@@ -165,6 +165,7 @@ fn hash_file(hasher: &mut blake3::Hasher, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::codec::DEFAULT_ZSTD_LEVEL;
     use gemdota_scratch::Scratch;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -246,7 +247,7 @@ mod tests {
         );
 
         let mut alt_level = base_opts.clone();
-        alt_level.zstd_level = 5;
+        alt_level.zstd_level = DEFAULT_ZSTD_LEVEL + 1;
         assert_ne!(
             cook_cache_key_with(&alt_level, 13, 13, shape, fp, rules_id).unwrap(),
             base
