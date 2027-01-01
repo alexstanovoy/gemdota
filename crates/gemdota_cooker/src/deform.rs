@@ -134,7 +134,7 @@ pub(super) fn face(
             max: c.max,
         })
         .collect();
-    let rules = rules(set.flex.rules)?;
+    let rules = rules(data.rows("m_FlexRules"), set.flex.rules)?;
     Ok(Some(Face {
         names: set.flex.descs,
         controllers,
@@ -188,7 +188,12 @@ fn op(input: Input) -> Op {
     }
 }
 
-fn rules(decoded: Vec<(usize, Vec<Input>)>) -> Result<Vec<Rule>> {
+/// heatel leaves out the programs with an operation it does not know. A face would rest where the
+/// game moves it, so such a model is refused.
+fn rules(authored: &[Value], decoded: Vec<(usize, Vec<Input>)>) -> Result<Vec<Rule>> {
+    if decoded.len() != authored.len() {
+        return Err(Error::Invalid("unsupported flex program"));
+    }
     let rule = |(flex, ops): (usize, Vec<Input>)| {
         Ok(Rule {
             flex: u16::try_from(flex).map_err(|_| Error::Invalid("flex index"))?,
@@ -196,4 +201,44 @@ fn rules(decoded: Vec<(usize, Vec<Input>)>) -> Result<Vec<Rule>> {
         })
     };
     decoded.into_iter().map(rule).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rules_of(operations: &[&str]) -> Result<Vec<Rule>> {
+        let text = |value: &str| Value::from(value.to_owned());
+        let program = |operation: &&str| {
+            let constant = Value::object([("m_OpCode", text("FLEX_OP_CONST"))]);
+            let last = Value::object([("m_OpCode", text(operation))]);
+            let operations = Value::Array(vec![constant, last]);
+            Value::object([("m_nFlex", Value::int(0)), ("m_FlexOps", operations)])
+        };
+        let data = Value::object([
+            ("m_nWidth", Value::int(1)),
+            ("m_nHeight", Value::int(1)),
+            (
+                "m_FlexDesc",
+                Value::Array(vec![Value::object([("m_szFacs", text("jawOpen"))])]),
+            ),
+            (
+                "m_FlexRules",
+                Value::Array(operations.iter().map(program).collect()),
+            ),
+        ]);
+        let set = MorphSet::read(&data, "atlas")?;
+        rules(data.rows("m_FlexRules"), set.flex.rules)
+    }
+
+    #[test]
+    fn a_face_with_a_flex_program_that_nobody_can_run_is_refused() {
+        let known = rules_of(&["FLEX_OP_NEG"]).expect("a program of known operations");
+        assert_eq!(known[0].ops, [Op::Constant(0.), Op::Neg]);
+        let refused = rules_of(&["FLEX_OP_NEG", "FLEX_OP_SQRT"]);
+        assert_eq!(
+            refused.expect_err("one is not known").to_string(),
+            Error::Invalid("unsupported flex program").to_string()
+        );
+    }
 }
