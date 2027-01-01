@@ -2,13 +2,13 @@
 //! particle control points or player identity enter the game client.
 use super::Result;
 use dotadem::{
-    Demo, DemoMessage, FrameKind, Message,
+    DemoMessage, DemoReader, FrameKind, Message,
     kinds::{base_game_events, base_user_messages, dota_user_messages},
     packet_messages,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::Read;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 #[derive(Default)]
@@ -28,9 +28,14 @@ impl Trace {
         if bytes.len() > 512 << 20 {
             return Err("demo exceeds fixture size".into());
         }
-        let demo = Demo::parse(&bytes)?;
+        let mut reader = DemoReader::new(Cursor::new(&bytes[..]))?;
         let mut trace = Trace::default();
-        let frame = demo.file_info_frame()?.ok_or("missing file info")?;
+        let info_offset = u64::from(reader.header().file_info_offset);
+        if info_offset == 0 {
+            return Err("missing file info".into());
+        }
+        reader.seek_to_offset(info_offset)?;
+        let frame = reader.next().ok_or("missing file info")??;
         let DemoMessage::FileInfo(info) = frame.decode()? else {
             return Err("invalid match header".into());
         };
@@ -47,7 +52,7 @@ impl Trace {
         if trace.heroes.len() != 10 {
             return Err("requires a complete ten-hero replay".into());
         }
-        for frame in demo.frames() {
+        for frame in DemoReader::new(&bytes[..])? {
             let frame = frame?;
             if !matches!(frame.kind, FrameKind::Packet | FrameKind::SignonPacket) {
                 continue;
