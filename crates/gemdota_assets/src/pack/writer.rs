@@ -6,7 +6,7 @@ use super::{
     Identity, Link, MANIFEST_MAGIC, MAX_BUCKETS, MAX_ENTRIES, MAX_MANIFEST, MAX_TOTAL_RAW,
     ManifestBody, MapBuckets, Pack, Result, SCHEMA_VERSION, SceneBuckets, Screen, ScreenPlan, Tier,
     UiParticleBucket, UnitBucket,
-    bundle::{compress_frame_lz4, encode_bundle},
+    bundle::{bundle_raw_digest, compress_frame_lz4, encode_bundle},
 };
 use crate::{
     BootDescriptor, MatchDescriptor, SCHEMA_SHAPE, aligned::BulkBuilder, schema::Page, wire::Wire,
@@ -514,14 +514,14 @@ impl Partition {
         }
 
         let bulk_frames = bulk_builder.into_frames();
+        let bulk: Vec<&[u8]> = bulk_frames.iter().map(Vec::as_slice).collect();
+        let raw_digest = bundle_raw_digest(&meta_frame, &bulk);
         let held = previous.and_then(|previous| {
-            let bulk: Vec<&[u8]> = bulk_frames.iter().map(Vec::as_slice).collect();
-            let raw_digest = super::bundle::bundle_raw_digest(&meta_frame, &bulk);
             let (codec, wire) = previous(&raw_digest, bid.0)?;
             let raw_len = meta_frame.len() + bulk.iter().map(|frame| frame.len()).sum::<usize>();
-            Some((wire, u32::try_from(raw_len).ok()?, raw_digest, codec))
+            Some((wire, u32::try_from(raw_len).ok()?, codec))
         });
-        let (wire, raw_len, raw_digest, codec) = match held {
+        let (wire, raw_len, codec) = match held {
             Some(held) => held,
             None => encode_bundle(bid.0, &meta_frame, &bulk_frames, encode_frame)?,
         };

@@ -633,7 +633,7 @@ pub struct Material {
     pub floors: [f32; 5],
     /// Hero masks 1/2 or prop tint/specular masks.
     pub masks: [Option<Image>; 2],
-    /// Linear `g_tScrollSpeed` map (`global_lit_simple` `F_SCROLL_UV`: `.g` = scroll speed,
+    /// sRGB `g_tScrollSpeed` map (`global_lit_simple` `F_SCROLL_UV`: `.g` = scroll speed,
     /// `.a` = static un-scrolled translucency mask).
     pub scroll_mask: Option<Image>,
     /// `[dir_x * speed, dir_y * speed, scroll_mode, alpha_angle_power]` for `global_lit_simple`.

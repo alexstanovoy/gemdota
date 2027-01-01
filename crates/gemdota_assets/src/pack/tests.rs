@@ -749,7 +749,8 @@ fn crafted_zero_extent_volume_texture_returns_err_without_panic() {
     crate::ByteSpan { offset: 0, len: 0 }.write(&mut bad_meta);
     0_u32.write(&mut bad_meta); // sequences.len() = 0
 
-    let (bad_wire, bad_raw_len, bad_raw_digest, bad_codec) =
+    let bad_raw_digest = bundle::bundle_raw_digest(&bad_meta, &[]);
+    let (bad_wire, bad_raw_len, bad_codec) =
         bundle::encode_bundle(0, &bad_meta, &[], bundle::compress_frame_lz4).unwrap();
     let bad_b3 = *blake3::hash(&bad_wire).as_bytes();
 
@@ -1528,12 +1529,13 @@ fn golden_all_16_kinds_and_adversarial_fuzz_decode() {
                     let pos = (next_u64(&mut rng) as usize) % bad_bulk.len();
                     bad_bulk[pos] ^= (next_u64(&mut rng) as u8) | 1;
                 }
+                let raw_digest = bundle::bundle_raw_digest(&bad_meta, &[&bad_bulk]);
                 let bulk_frames = if bad_bulk.is_empty() {
                     Vec::new()
                 } else {
                     vec![bad_bulk]
                 };
-                if let Ok((resigned_wire, raw_len, raw_digest, _)) = bundle::encode_bundle(
+                if let Ok((resigned_wire, raw_len, _)) = bundle::encode_bundle(
                     req.ordinal() as u16,
                     &bad_meta,
                     &bulk_frames,

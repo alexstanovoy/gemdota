@@ -244,13 +244,13 @@ fn decompress_zstd_strict(stored: &[u8], dst: &mut [u8]) -> Result<()> {
 }
 
 /// Encode a `.gd2b` bundle from Frame 0 (`meta`) and aligned bulk frames (`1..N`).
-/// Returns `(wire_bytes, raw_len, raw_digest, primary_codec)`.
+/// Returns `(wire_bytes, raw_len, primary_codec)`.
 pub fn encode_bundle<F>(
     bucket: u16,
     meta: &[u8],
     bulk_frames: &[Vec<u8>],
     mut encode_frame: F,
-) -> Result<(Vec<u8>, u32, [u8; 32], Codec)>
+) -> Result<(Vec<u8>, u32, Codec)>
 where
     F: FnMut(&[u8]) -> Result<(Codec, Vec<u8>)>,
 {
@@ -274,7 +274,6 @@ where
             return Err(Error::Invalid("bulk frame alignment"));
         }
     }
-    let raw_digest = bundle_raw_digest(meta, &bulk_refs);
 
     let mut rows = Vec::with_capacity(frame_count);
     let mut payloads = Vec::with_capacity(frame_count);
@@ -314,7 +313,7 @@ where
     };
 
     let wire = assemble_bundle_wire(bucket, &rows, &payloads)?;
-    Ok((wire, total_raw as u32, raw_digest, primary_codec))
+    Ok((wire, total_raw as u32, primary_codec))
 }
 
 fn assemble_bundle_wire(bucket: u16, rows: &[FrameRow], payloads: &[Vec<u8>]) -> Result<Vec<u8>> {
@@ -609,11 +608,14 @@ pub fn unpack_decoded_bundle_flat(
 }
 
 /// Re-encode a verified decoded bundle into an LZ4 `.gd2b` bundle for fast warm OPFS cache reads.
-/// Verifies the recomputed `raw_digest` matches `decoded.raw_digest` before returning.
+/// Verifies that `decoded` still has its `raw_digest` first.
 pub fn transcode_decoded_to_lz4_bundle(bucket: u16, decoded: &DecodedBundle) -> Result<Vec<u8>> {
     // Split bulk into <= 4 MiB aligned chunks so every frame respects MAX_FRAME_RAW cleanly.
     const CHUNK: usize = 4 << 20;
     let bulk_bytes = decoded.bulk.as_bytes();
+    if bundle_raw_digest(&decoded.meta, &[bulk_bytes]) != decoded.raw_digest {
+        return Err(Error::Invalid("transcoded bundle raw digest"));
+    }
     let mut bulk_frames = Vec::new();
     let mut off = 0usize;
     while off < bulk_bytes.len() {
@@ -621,10 +623,6 @@ pub fn transcode_decoded_to_lz4_bundle(bucket: u16, decoded: &DecodedBundle) -> 
         bulk_frames.push(bulk_bytes[off..end].to_vec());
         off = end;
     }
-    let (wire, _, recomputed_raw_digest, _) =
-        encode_bundle(bucket, &decoded.meta, &bulk_frames, compress_frame_lz4)?;
-    if recomputed_raw_digest != decoded.raw_digest {
-        return Err(Error::Invalid("transcoded bundle raw digest"));
-    }
+    let (wire, ..) = encode_bundle(bucket, &decoded.meta, &bulk_frames, compress_frame_lz4)?;
     Ok(wire)
 }

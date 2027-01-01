@@ -239,7 +239,7 @@ fn info(data: &Value, index: usize, bones: usize, class: Class) -> Result<MeshIn
 /// `RERL`, `MDAT`, `ANIM`, `AGRP`, `ASEQ`, `PHYS`, `MRPH`).
 ///
 /// Falls back to the unmodified input bytes if the resource uses legacy `NTRO` layout, has
-/// trailing stream bytes, has nothing to strip, or fails round-trip rig/animation verification.
+/// trailing stream bytes, has nothing to strip, or a block to keep is not there byte for byte.
 pub(super) fn strip_source_model(bytes: &[u8]) -> Vec<u8> {
     let Ok(resource) = Resource::parse(bytes) else {
         return bytes.to_vec();
