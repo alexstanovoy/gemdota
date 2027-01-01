@@ -129,6 +129,7 @@ impl Cause {
                 radius,
             } => view.ground_zones.iter().any(|zone| {
                 zone.id == id
+                    && zone.host.is_none()
                     && zone.inflictor == Inflictor::Ability(ability)
                     && ground_shape_parts(zone.shape).1 == radius
             }),
@@ -798,11 +799,12 @@ impl EffectStage {
             lasting.extend(seen.ready(unit));
             lasting.extend(seen.carried(unit));
         }
-        // Skip non-positional sentinel zones that carry no ground coordinate.
+        // Skip non-positional sentinel zones and unit-hosted zones (whose cues follow their host
+        // via unit effects rather than a stationary ground anchor).
         let ground = frame
             .ground_zones()
             .iter()
-            .filter(|zone| zone.at != Vec2::ZERO);
+            .filter(|zone| zone.at != Vec2::ZERO && zone.host.is_none());
         lasting.extend(ground.filter_map(|zone| seen.ground(zone)));
         lasting
     }
@@ -3146,6 +3148,12 @@ mod tests {
         };
         assert!(cause_1.goes_on(&view));
         assert!(!cause_2.goes_on(&view));
+        let mut hosted = view.clone();
+        hosted.ground_zones[0].host = Some(EntityId::new(7, 0));
+        assert!(
+            !cause_1.goes_on(&hosted),
+            "unit-hosted ground zones must not bind stationary ground cues"
+        );
 
         let samples = wall_sample_points(
             FxVec3::new(1000.0, 2000.0, 128.0),

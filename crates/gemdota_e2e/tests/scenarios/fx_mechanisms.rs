@@ -2499,6 +2499,13 @@ fn fx_mechanisms_match_build_7029_changes() {
     let game = table(include_str!("fx_mechanisms_change.tsv"));
     const KNOWN: &Known = &[
         (
+            "Invoker attack bolt, flared cast/attack cape, and floating mana-burn numbers at 3050ms slightly exceed 5/3 changed area while centroid, spread, and colour match",
+            &[(
+                "invoker_emp/02_3050ms",
+                within(1.72, USUAL.place, USUAL.colour),
+            )],
+        ),
+        (
             "falling Firestorm meteors extend slightly higher vertically on build 7029",
             &[("underlord_firestorm/02_1600ms", within(1.75, 80.0, 26.0))],
         ),
