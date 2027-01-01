@@ -1,7 +1,10 @@
 //! What the HUD of a match tells of a hero: its abilities, its innate, its talents, and what the
 //! Scepter and the Shard do for it. All of it as build 7029 was filmed.
 use super::{deterministic_capture::native_harness, screen::Screen};
-use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, HeroId, Target};
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, Cheat, DemoUnit, EntityId, HeroId, NeutralId, Target, Team, UnitView,
+    Vec2,
+};
 use gemdota_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota_engine::api::{Action, Gesture};
 use gemdota_testkit::{Expected, expect};
@@ -699,285 +702,220 @@ fn is_active_slot(ui: &Ui, slot: &str) -> bool {
         .any(|class| class == "is_active")
 }
 
-/// Chen's converts keep Anoint and Martyrdom in slot 3 (or slot 4 on a four-ability creep), with
-/// empty entries before them on creeps with fewer abilities. The HUD bar must skip empty entries,
-/// keep each visible button's hotkey bound to its real wire slot (`D` for slot 3, `F` for slot 4),
-/// ignore keys pressed on empty slots, and cast/arm the right slot via both keyboard and pointer.
-#[test]
-fn chen_converts_skip_empty_slots_and_keep_their_slot_hotkeys() {
-    use super::screen::at;
-    use super::squads::{BARE, give, own_hero, tap, units};
-    use dotaoss_proto::{DemoUnit, NeutralId, Team, Vec2};
-    use gemdota_engine::api::Input;
-
-    let _gpu = super::gpu_permit();
+/// A demo of Chen, who begins it with a Zealot.
+fn chen_demo() -> Screen {
     let mut screen = Screen::with_menu(chen_pack_dir(), SIZE);
     screen.play_demo(HeroId::CHEN);
+    screen
+}
 
-    let find_unit = |screen: &Screen, pred: &dyn Fn(&dotaoss_proto::UnitView) -> bool| {
-        units(screen)
-            .into_iter()
-            .find(|u| u.hp > 0 && pred(u))
-            .expect("expected owned unit")
-    };
-    let select_unit = |screen: &mut Screen, id| {
-        let stamp = screen
-            .presenter
-            .match_snapshot(at(screen.now))
-            .frame
-            .expect("match frame")
-            .presented();
-        give(screen, Input::Select(stamp, id));
-        for _ in 0..4 {
-            screen.settle();
-        }
-    };
+fn slots_of(screen: &Screen, id: EntityId) -> Vec<AbilityId> {
+    let mut units = super::squads::units(screen).into_iter();
+    let unit = units.find(|unit| unit.id == id);
+    let abilities = unit.expect("a unit of Chen's").abilities;
+    abilities.iter().map(|ability| ability.id).collect()
+}
 
-    // 1. Starting Zealot: `[EMPTY, EMPTY, EMPTY, chen_martyrdom]` -> 1 visible button with key D.
-    let zealot = find_unit(&screen, &|u| {
-        u.abilities.iter().any(|a| a.id == AbilityId::MARTYRDOM)
-    });
-    expect(
-        zealot.abilities.iter().map(|a| a.id).collect::<Vec<_>>(),
-        Expected::contract(
-            "first Zealot carries three empty slots before Martyrdom in slot 3",
-            vec![
-                AbilityId::EMPTY,
-                AbilityId::EMPTY,
-                AbilityId::EMPTY,
-                AbilityId::MARTYRDOM,
-            ],
-        ),
-    );
-    select_unit(&mut screen, zealot.id);
-    expect(
-        buttons(screen.ui()).len(),
-        Expected::contract("Zealot HUD skips the three empty slots", 1),
-    );
-    expect(
-        hotkey_of(screen.ui(), "Ability0"),
-        Expected::contract(
-            "Zealot Martyrdom keeps slot 3 hotkey D",
-            Some("D".to_owned()),
-        ),
-    );
-    hover(&mut screen, &["abilities", "Ability0", "AbilityButton"]);
-    expect(
-        texts(screen.ui(), &["Tooltips"]).first().cloned(),
-        Expected::contract(
-            "Zealot Ability0 tooltip names Martyrdom",
-            Some("MARTYRDOM".to_owned()),
-        ),
-    );
-
-    // Pressing Q/W/E on empty slots must do nothing (no order, no armed target, no refusal).
-    let _ = screen.presenter.client_mut().take_ordered();
-    for empty_key in ["KeyQ", "KeyW", "KeyE"] {
-        tap(&mut screen, empty_key, BARE);
-        expect(
-            (empty_key, is_active_slot(screen.ui(), "Ability0")),
-            Expected::contract("empty slot key does not arm Martyrdom", (empty_key, false)),
-        );
+/// A neutral creep that Chen persuades with all that he can learn, in hand.
+fn persuaded(screen: &mut Screen, key: &str) -> EntityId {
+    use super::squads::{BARE, own_hero, tap, units};
+    for cheat in [
+        Cheat::Levels { count: 10 },
+        Cheat::MaxAbilities,
+        Cheat::Wtf { on: true },
+    ] {
+        screen.act(Action::Setup(cheat));
     }
-    expect(
-        screen.presenter.client_mut().take_ordered(),
-        Expected::contract("empty slot keys issue no orders", Vec::<String>::new()),
-    );
+    tap(screen, "F1", BARE);
+    let hero = own_hero(screen);
+    let persuasion = slots_of(screen, hero);
+    let persuasion = persuasion
+        .iter()
+        .position(|&id| id == AbilityId::HOLY_PERSUASION);
+    let persuasion = AbilitySlot::new(persuasion.expect("Holy Persuasion") as u8).unwrap();
+    let chen = units(screen).into_iter().find(|unit| unit.id == hero);
+    let at = chen.expect("Chen").pos;
+    let creep = NeutralId::from_key(key).expect("a neutral creep");
+    screen.act(Action::Setup(Cheat::SpawnUnit {
+        unit: DemoUnit::Neutral { id: creep },
+        team: Team::Neutral,
+        at: Vec2::from_ints(at.x.to_int() + 220, at.y.to_int()),
+    }));
+    let spawned = {
+        let seen = screen
+            .presenter
+            .match_snapshot(super::screen::at(screen.now));
+        let frame = seen.frame.expect("a match is on");
+        let mut units = frame.units().map(|unit| unit.observation());
+        let spawned = units.find(|unit| unit.neutral_creep == Some(creep));
+        spawned.expect("the creep").id
+    };
+    screen.act(Action::Cast(persuasion, Target::Unit(spawned)));
+    super::hud_demo::wait(screen, 30);
+    take_in_hand(screen, spawned);
+    spawned
+}
 
-    // Pressing D arms Martyrdom (unit-targeted slot 3); Escape cancels; clicking Ability0 arms it too.
+fn take_in_hand(screen: &mut Screen, id: EntityId) {
+    super::hotkeys::select(screen, &[id]);
+    super::hud_demo::wait(screen, 4);
+}
+
+/// The key that is written on each button of the bar.
+fn keys_of_bar(ui: &Ui) -> Vec<Option<String>> {
+    let count = buttons(ui).len();
+    let slots = (0..count).map(|index| format!("Ability{index}"));
+    slots.map(|slot| hotkey_of(ui, &slot)).collect()
+}
+
+fn named_by_tooltip(screen: &mut Screen, slot: &str) -> Option<String> {
+    hover(screen, &["abilities", slot, "AbilityButton"]);
+    texts(screen.ui(), &["Tooltips"]).into_iter().next()
+}
+
+/// Presses the key of a slot that is empty: nothing is ordered, aimed or refused.
+fn expect_nothing_of(screen: &mut Screen, key: &'static str) {
+    screen.presenter.client_mut().take_ordered();
+    super::squads::tap(screen, key, super::squads::BARE);
+    let ordered = screen.presenter.client_mut().take_ordered();
+    let count = buttons(screen.ui()).len();
+    let mut slots = (0..count).map(|index| format!("Ability{index}"));
+    let is_aimed = slots.any(|slot| is_active_slot(screen.ui(), &slot));
+    let is_refused = super::hotkeys::is_refused(screen);
+    expect(
+        (key, ordered, is_aimed, is_refused),
+        Expected::contract(
+            "the key of an empty slot orders, aims and is refused nothing",
+            (key, Vec::new(), false, false),
+        ),
+    );
+}
+
+/// The bar leaves out the empty slots that stand before what Chen gives to those he leads, and each
+/// button keeps the key of its real slot.
+#[test]
+fn the_first_zealot_of_chen_has_one_button_with_the_key_of_its_fourth_slot() {
+    use super::squads::{BARE, tap, units};
+
+    let _gpu = super::gpu_permit();
+    let mut screen = chen_demo();
+    let has_martyrdom =
+        |unit: &UnitView| unit.abilities.iter().any(|a| a.id == AbilityId::MARTYRDOM);
+    let zealot = units(&screen).into_iter().find(has_martyrdom);
+    let zealot = zealot.expect("the first Zealot").id;
+    take_in_hand(&mut screen, zealot);
+    const EMPTY: AbilityId = AbilityId::EMPTY;
+    expect(
+        slots_of(&screen, zealot),
+        Expected::contract(
+            "three empty slots before Martyrdom",
+            vec![EMPTY, EMPTY, EMPTY, AbilityId::MARTYRDOM],
+        ),
+    );
+    expect(
+        keys_of_bar(screen.ui()),
+        Expected::contract("one button, of the fourth slot", vec![Some("D".to_owned())]),
+    );
+    expect(
+        named_by_tooltip(&mut screen, "Ability0"),
+        Expected::contract("its tooltip", Some("MARTYRDOM".to_owned())),
+    );
+    for key in ["KeyQ", "KeyW", "KeyE"] {
+        expect_nothing_of(&mut screen, key);
+    }
+
+    let is_aimed = |screen: &Screen| is_active_slot(screen.ui(), "Ability0");
     tap(&mut screen, "KeyD", BARE);
-    expect(
-        is_active_slot(screen.ui(), "Ability0"),
-        Expected::contract("hotkey D arms Martyrdom in slot 3", true),
-    );
+    let by_key = is_aimed(&screen);
     tap(&mut screen, "Escape", BARE);
-    expect(
-        is_active_slot(screen.ui(), "Ability0"),
-        Expected::contract("Escape cancels Martyrdom targeting", false),
-    );
+    let after_escape = is_aimed(&screen);
     screen.click(&["abilities", "Ability0", "AbilityButton"], 3);
     expect(
-        is_active_slot(screen.ui(), "Ability0"),
-        Expected::contract("clicking Ability0 arms Martyrdom in slot 3", true),
-    );
-    tap(&mut screen, "Escape", BARE);
-
-    // Prepare Chen to persuade neutral creeps beside him.
-    tap(&mut screen, "F1", BARE);
-    screen.act(Action::Setup(Cheat::Levels { count: 10 }));
-    screen.act(Action::Setup(Cheat::MaxAbilities));
-    screen.act(Action::Setup(Cheat::Wtf { on: true }));
-    let chen_id = own_hero(&screen);
-    let chen_pos = find_unit(&screen, &|u| u.id == chen_id).pos;
-    let persuasion_slot = find_unit(&screen, &|u| u.id == chen_id)
-        .abilities
-        .iter()
-        .position(|a| a.id == AbilityId::HOLY_PERSUASION)
-        .expect("Chen has Holy Persuasion") as u8;
-
-    let spawn_and_persuade = |screen: &mut Screen, key: &str, offset_x: i32| {
-        let neutral_id = NeutralId::from_key(key).expect("known neutral key");
-        let at_pos = Vec2::from_ints(chen_pos.x.to_int() + offset_x, chen_pos.y.to_int());
-        tap(screen, "F1", BARE);
-        screen.act(Action::Setup(Cheat::SpawnUnit {
-            unit: DemoUnit::Neutral { id: neutral_id },
-            team: Team::Neutral,
-            at: at_pos,
-        }));
-        let neutral_entity = screen
-            .presenter
-            .match_snapshot(at(screen.now))
-            .frame
-            .expect("match frame")
-            .units()
-            .map(|u| u.observation())
-            .find(|u| u.team == Team::Neutral && u.neutral_creep == Some(neutral_id) && u.hp > 0)
-            .expect("spawned neutral creep")
-            .id;
-        screen.act(Action::Cast(
-            AbilitySlot::new(persuasion_slot).expect("valid slot"),
-            Target::Unit(neutral_entity),
-        ));
-        for _ in 0..30 {
-            screen.settle();
-        }
-        neutral_entity
-    };
-
-    // 2. Centaur Khan convert: `[war_stomp, neutral_upgrade, EMPTY, chen_anoint]` -> 3 visible buttons.
-    let khan = spawn_and_persuade(&mut screen, "npc_dota_neutral_centaur_khan", 220);
-    select_unit(&mut screen, khan);
-    let khan_view = find_unit(&screen, &|u| u.id == khan);
-    expect(
-        (
-            khan_view.abilities.get(2).map(|a| a.id),
-            khan_view.abilities.get(3).map(|a| a.id),
-        ),
+        (by_key, after_escape, is_aimed(&screen)),
         Expected::contract(
-            "Centaur Khan has an empty slot 2 before Anoint in slot 3",
-            (Some(AbilityId::EMPTY), Some(AbilityId::ANOINT)),
+            "Martyrdom is aimed by its key, until Escape, and by its button",
+            (true, false, true),
         ),
     );
-    expect(
-        buttons(screen.ui()).len(),
-        Expected::contract("Centaur Khan HUD skips empty slot 2", 3),
-    );
-    expect(
-        [
-            hotkey_of(screen.ui(), "Ability0"),
-            hotkey_of(screen.ui(), "Ability1"),
-            hotkey_of(screen.ui(), "Ability2"),
-        ],
-        Expected::contract(
-            "Centaur Khan hotkeys are Q, passive(None), and D (slot 3)",
-            [Some("Q".to_owned()), None, Some("D".to_owned())],
-        ),
-    );
-    hover(&mut screen, &["abilities", "Ability2", "AbilityButton"]);
-    expect(
-        texts(screen.ui(), &["Tooltips"]).first().cloned(),
-        Expected::contract(
-            "Centaur Khan Ability2 tooltip names Anoint Zealot",
-            Some("ANOINT ZEALOT".to_owned()),
-        ),
-    );
+}
 
-    // Pressing E (empty slot 2) must not cast Anoint; pressing Q casts War Stomp (slot 0).
-    let _ = screen.presenter.client_mut().take_ordered();
-    tap(&mut screen, "KeyE", BARE);
+#[test]
+fn a_centaur_khan_of_chen_casts_by_the_keys_of_its_slots_past_an_empty_one() {
+    use super::squads::{BARE, tap};
+
+    let _gpu = super::gpu_permit();
+    let mut screen = chen_demo();
+    let khan = persuaded(&mut screen, "npc_dota_neutral_centaur_khan");
+    let keys = || vec![Some("Q".to_owned()), None, Some("D".to_owned())];
     expect(
-        screen.presenter.client_mut().take_ordered(),
-        Expected::contract("KeyE on empty slot 2 issues no order", Vec::<String>::new()),
+        slots_of(&screen, khan).split_off(2),
+        Expected::contract(
+            "an empty slot before Anoint",
+            vec![AbilityId::EMPTY, AbilityId::ANOINT],
+        ),
     );
     expect(
-        find_unit(&screen, &|u| u.id == khan)
-            .abilities
-            .get(3)
-            .map(|a| a.id),
-        Expected::contract("KeyE leaves Anoint uncast", Some(AbilityId::ANOINT)),
+        keys_of_bar(screen.ui()),
+        Expected::contract("War Stomp, a passive and Anoint", keys()),
     );
+    expect(
+        named_by_tooltip(&mut screen, "Ability2"),
+        Expected::contract("the tooltip of Anoint", Some("ANOINT ZEALOT".to_owned())),
+    );
+    expect_nothing_of(&mut screen, "KeyE");
+
     tap(&mut screen, "KeyQ", BARE);
-    let q_orders = screen.presenter.client_mut().take_ordered();
+    let ordered = screen.presenter.client_mut().take_ordered();
     expect_that(
-        &q_orders,
-        q_orders.iter().any(|o| o.contains("Cast(AbilitySlot(0)")),
-        "KeyQ casts War Stomp in slot 0",
+        &ordered,
+        ordered.iter().any(|o| o.contains("Cast(AbilitySlot(0)")),
+        "Q casts War Stomp, which is in the first slot",
     );
-
-    // Pressing D casts Anoint (slot 3) and swaps slot 3 cleanly to Martyrdom with hotkey D.
     tap(&mut screen, "KeyD", BARE);
-    for _ in 0..16 {
-        screen.settle();
-    }
+    super::hud_demo::wait(&mut screen, 16);
     expect(
-        find_unit(&screen, &|u| u.id == khan)
-            .abilities
-            .get(3)
-            .map(|a| a.id),
+        slots_of(&screen, khan).split_off(2),
         Expected::contract(
-            "KeyD casts Anoint and swaps slot 3 to Martyrdom",
-            Some(AbilityId::MARTYRDOM),
+            "D casts Anoint, and Martyrdom takes its slot",
+            vec![AbilityId::EMPTY, AbilityId::MARTYRDOM],
         ),
     );
     expect(
-        (
-            buttons(screen.ui()).len(),
-            hotkey_of(screen.ui(), "Ability2"),
-        ),
-        Expected::contract(
-            "Anointed Centaur Khan keeps 3 visible buttons and hotkey D",
-            (3, Some("D".to_owned())),
-        ),
+        keys_of_bar(screen.ui()),
+        Expected::contract("the same keys as before", keys()),
     );
-    hover(&mut screen, &["abilities", "Ability2", "AbilityButton"]);
     expect(
-        texts(screen.ui(), &["Tooltips"]).first().cloned(),
-        Expected::contract(
-            "Anointed Centaur Khan Ability2 tooltip updates to Martyrdom",
-            Some("MARTYRDOM".to_owned()),
-        ),
+        named_by_tooltip(&mut screen, "Ability2"),
+        Expected::contract("the tooltip of Martyrdom", Some("MARTYRDOM".to_owned())),
     );
+}
 
-    // 3. Four-ability neutral (Forest Troll High Priest): Anoint stands in slot 4 -> hotkey F.
-    let priest = spawn_and_persuade(
-        &mut screen,
-        "npc_dota_neutral_forest_troll_high_priest",
-        -220,
-    );
-    select_unit(&mut screen, priest);
-    let priest_view = find_unit(&screen, &|u| u.id == priest);
+#[test]
+fn a_high_priest_of_chen_with_four_abilities_has_anoint_on_the_key_of_its_fifth_slot() {
+    use super::squads::{BARE, tap};
+
+    let _gpu = super::gpu_permit();
+    let mut screen = chen_demo();
+    let priest = persuaded(&mut screen, "npc_dota_neutral_forest_troll_high_priest");
+    let fifth = |screen: &Screen| {
+        let keys = keys_of_bar(screen.ui());
+        let id = slots_of(screen, priest).get(4).copied();
+        (id, keys.len(), keys.last().cloned().flatten())
+    };
     expect(
-        priest_view.abilities.get(4).map(|a| a.id),
+        fifth(&screen),
         Expected::contract(
-            "four-ability convert carries Anoint in slot 4",
-            Some(AbilityId::ANOINT),
-        ),
-    );
-    expect(
-        (
-            buttons(screen.ui()).len(),
-            hotkey_of(screen.ui(), "Ability4"),
-        ),
-        Expected::contract(
-            "four-ability convert shows 5 buttons and binds slot 4 to F",
-            (5, Some("F".to_owned())),
+            "Anoint is the last of five buttons",
+            (Some(AbilityId::ANOINT), 5, Some("F".to_owned())),
         ),
     );
     tap(&mut screen, "KeyF", BARE);
-    for _ in 0..16 {
-        screen.settle();
-    }
+    super::hud_demo::wait(&mut screen, 16);
     expect(
-        (
-            find_unit(&screen, &|u| u.id == priest)
-                .abilities
-                .get(4)
-                .map(|a| a.id),
-            hotkey_of(screen.ui(), "Ability4"),
-        ),
+        fifth(&screen),
         Expected::contract(
-            "KeyF casts Anoint in slot 4 and swaps it to Martyrdom on F",
-            (Some(AbilityId::MARTYRDOM), Some("F".to_owned())),
+            "F casts Anoint, and Martyrdom takes its slot and its key",
+            (Some(AbilityId::MARTYRDOM), 5, Some("F".to_owned())),
         ),
     );
 }

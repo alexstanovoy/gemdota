@@ -269,14 +269,15 @@ fn make_ready(screen: &mut Screen) {
     }
 }
 
-fn is_refused(screen: &Screen) -> bool {
+/// Whether the line that tells why an order was refused is on the screen.
+pub(super) fn is_refused(screen: &Screen) -> bool {
     let ui = screen.ui();
     let notice = ui.resolve(ui.root(), "ErrorMessages").expect("its place");
     let mut classes = ui.panel(notice).unwrap().classes.iter();
     classes.any(|class| class == "ShowErrorMsg")
 }
 
-fn select(screen: &mut Screen, units: &[EntityId]) {
+pub(super) fn select(screen: &mut Screen, units: &[EntityId]) {
     let seen = screen.presenter.match_snapshot(at(screen.now));
     let stamp = seen.frame.as_ref().expect("a match is on").presented();
     give(screen, Input::SelectGroup(stamp, units.to_vec()));

@@ -239,14 +239,16 @@ fn every_item_in_use_is_heard_or_was_heard_to_be_silent() {
 fn every_ability_in_use_is_heard_or_was_heard_to_be_silent() {
     let (active, heard, open) = unexplained(abilities(), &Trigger::ABILITY);
     println!("{heard} of {active} abilities in use are heard");
-    // Told as a teleport, or by a result that no fact tells: which stance, which form.
+    // Told as a teleport, or by a result that no fact tells: which stance, which form. The spirit of
+    // Elder Titan stomps with him, and his own stomp is what is heard.
     let (told_apart, unseen) = (
         [
             "tinker_keen_teleport",
             "kez_switch_weapons",
             "morphling_morph_replicate",
+            "elder_titan_echo_stomp_spirit",
         ],
-        37,
+        36,
     );
     assert!(told_apart.iter().all(|key| open.contains(key)), "{open:?}");
     // Couriers, the ends of other spells, and what was cast fewer than twenty times. Among them are

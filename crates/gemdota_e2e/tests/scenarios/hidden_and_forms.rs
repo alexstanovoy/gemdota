@@ -1,5 +1,5 @@
-//! Hidden-in-dash world body hiding (`HIDDEN_BODY | OUT_OF_GAME` + build-7029 dash/split
-//! modifiers: Morphling Waveform, Storm Spirit Ball Lightning, Void Spirit Dissimilate) and
+//! World bodies that a dash hides, as the match tells it by `HIDDEN_BODY` and `OUT_OF_GAME`
+//! (Morphling Waveform, Storm Spirit Ball Lightning, Void Spirit Dissimilate), and
 //! real-match Morphling Morph into Axe (`morphling_replicate`) + revert (`morphling_morph_replicate`)
 //! across both own and enemy views on Native Vulkan and Chromium WebGPU.
 use super::{
