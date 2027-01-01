@@ -233,6 +233,7 @@ pub(crate) fn pack_material_meta(
         scales[i] = std::array::from_fn(|j| page.display[j] as f32 / page.size[j] as f32);
         let allows_srgb = i == 0
             || i == 5
+            || (i == 4 && material.scroll_mask.is_some())
             || (i == 3 && matches!(material.surface, Surface::GlobalLit | Surface::Unlit));
         if (!allows_srgb || (i == 0 && material.ycocg)) && page.format.is_srgb() {
             return Err(Error::Page(image.page, "sRGB data map"));
@@ -494,4 +495,41 @@ pub(crate) fn pack_material_meta(
         ],
         extra_flags: [extra_bits, detail_layer, material.mip_scale.to_bits(), 0],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Image, PageFormat, PageId};
+
+    #[test]
+    fn scroll_mask_slot_allows_srgb_but_fresnel_slot_rejects_it() {
+        let srgb = PageMeta {
+            size: [4, 4],
+            display: [4, 4],
+            layers: 1,
+            format: PageFormat::Bc7RgbaUnormSrgb,
+        };
+        let pages = [srgb];
+        let image = Image {
+            page: PageId::new(0),
+            layer: 0,
+        };
+
+        let mut scrolling = Material::unlit(image);
+        scrolling.surface = Surface::GlobalLit;
+        scrolling.scroll_mask = Some(image);
+        assert!(
+            pack_material_meta(scrolling, &pages).is_ok(),
+            "sRGB g_tScrollSpeed on slot 4 must be accepted when scroll_mask is set"
+        );
+
+        let mut with_fresnel = Material::unlit(image);
+        with_fresnel.surface = Surface::Hero;
+        with_fresnel.fresnel = Some(image);
+        assert!(
+            pack_material_meta(with_fresnel, &pages).is_err(),
+            "sRGB page on slot 4 must still be rejected for linear fresnel lookup"
+        );
+    }
 }

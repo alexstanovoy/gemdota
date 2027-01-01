@@ -10,7 +10,11 @@ use gemdota_assets::{
     model::{Binding, Hitbox, Mesh, Primitive},
     texture::Class,
 };
-use heatel::{Budget, Resource, kv3::Value, vbib::Buffer};
+use heatel::{
+    Budget, Resource,
+    kv3::Value,
+    vbib::{Buffer, mesh_buffers},
+};
 
 pub(super) struct MeshInfo<'a> {
     pub name: &'a str,
@@ -42,7 +46,7 @@ pub(super) fn read(
         hitboxes: hitboxes(data)?,
         face: None,
     };
-    let (vertex_buffers, index_buffers) = super::buffers::read(resource, desc, budget)?;
+    let (vertex_buffers, index_buffers) = mesh_buffers(resource, desc, budget)?;
     let index_buffers = index_buffers
         .into_iter()
         .map(|buffer| {

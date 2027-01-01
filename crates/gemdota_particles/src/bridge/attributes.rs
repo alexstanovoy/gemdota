@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     FadeDuration, Initializer, Lineage, Operator, ParticleField, Relation, Rise, RiseCurve,
     ScalarField, ScalarInput, ScalarMapping, ScalarSource, ScratchField, ScratchVector,
-    SequenceOrder, SetMethod, TimeRange, VectorField, VectorOscillation,
+    SequenceOrder, SetMethod, StatusLook, TimeRange, VectorField, VectorOscillation,
 };
 
 /// Angle input providers and their mappings are authored in degrees. A
@@ -19,6 +19,30 @@ fn value_input(
         input.mapping = ScalarMapping::Radians(Box::new(input.mapping));
     }
     Some(input)
+}
+
+fn status_look(effect: &source::StatusEffectInit) -> StatusLook {
+    let color = |given: Option<[f32; 3]>| given.map_or(Vec3::ZERO, Vec3::from_array);
+    StatusLook {
+        detail_mode: effect.detail2_combo as u32,
+        detail_scale: effect.detail2_scale,
+        detail_turn: effect.detail2_rotation,
+        detail_weight: effect.detail2_blend_factor,
+        warp_weight: effect.color_warp_intensity,
+        environment: effect.env_map_intensity,
+        ambient: effect.ambient_scale,
+        specular_scale: effect.specular_scale,
+        specular_exponent: effect.specular_exponent,
+        rim_scale: effect.rim_light_scale,
+        least_diffuse_warp: effect.diffuse_warp_blend_to_full,
+        least_exponent: effect.specular_exponent_blend_to_full,
+        least_specular: effect.specular_blend_to_full,
+        least_untinted: effect.reflections_tint_by_base_blend_to_none,
+        least_metal: effect.metalness_blend_to_full,
+        least_self_illum: effect.self_illum_blend_to_full,
+        specular: color(effect.specular_color),
+        rim: color(effect.rim_light_color),
+    }
 }
 
 pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
@@ -90,6 +114,7 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
                 write_previous: *write_previous,
             })
         }
+        S::StatusEffect(effect) => Some(Initializer::StatusEffect(Box::new(status_look(effect)))),
         S::RandomVectorComponent {
             field,
             component,
@@ -310,28 +335,13 @@ pub(super) fn initializer(input: &source::Initializer) -> Option<Initializer> {
                 per_frame: *ignore_dt,
             })
         }
-        S::SkinnedSnapshot {
-            snapshot_control_point,
-            start,
-            random,
-            set_normal,
-            ..
-        } => Some(Initializer::InitSkinnedPositionFromCpSnapshot {
-            cp: cp(*snapshot_control_point),
-            start: *start,
-            random: *random,
-            set_normal: *set_normal,
-            rigid: false,
+        S::SkinnedSnapshot(value) => Some(Initializer::InitSkinnedPositionFromCpSnapshot {
+            cp: cp(value.snapshot_control_point),
+            start: value.start,
+            random: value.random,
+            set_normal: value.set_normal,
+            rigid: value.rigid,
         }),
-        S::SkinnedSnapshotWithOptions(value) => {
-            Some(Initializer::InitSkinnedPositionFromCpSnapshot {
-                cp: cp(value.snapshot_control_point),
-                start: value.start,
-                random: value.random,
-                set_normal: value.set_normal,
-                rigid: value.rigid,
-            })
-        }
         // `m_nForceInModel` is how often the game tries for a point within the model, and it takes
         // one of a hitbox however that goes.
         S::CreateOnModel(value) if value.bone_velocity == 0. => {
@@ -729,6 +739,7 @@ pub(super) fn operator(input: &source::Operator) -> Option<Operator> {
             exponent,
             proportional,
             ease,
+            bias: _,
         } if fade_duration_fits([*min, *max], *proportional) => Operator::FadeOut {
             duration: FadeDuration {
                 range: [*min, *max],
@@ -1310,6 +1321,7 @@ fn operator_motion(input: &source::Operator) -> Option<Operator> {
             field,
             input,
             output,
+            set_method: _,
         } => Operator::RemapSpeed {
             field: scalar_field(*field)?,
             input: *input,

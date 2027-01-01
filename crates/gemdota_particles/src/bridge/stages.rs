@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Bias, BiasKind, CpIndex, Curve, Force, PointVector, PreEmission, ScalarInput, ScalarMapping,
-    ScalarSource, VectorField, VectorInput,
+    ScalarSource, VectorField, VectorInput, VectorMeasure,
 };
 use std::sync::Arc;
 
@@ -82,7 +82,32 @@ pub(crate) fn scalar_input(input: &source::FloatInput) -> Option<ScalarInput> {
             },
             Some(mapping),
         ),
-        I::Unsupported { kind, .. } => return super::unread::scalar(kind),
+        I::ControlPointChangeAge {
+            control_point,
+            mapping,
+        } => (
+            ScalarSource::PointUnchanged(cp(*control_point)),
+            Some(mapping),
+        ),
+        I::ControlPointIsSet {
+            control_point,
+            mapping,
+        } => (ScalarSource::PointIsSet(cp(*control_point)), Some(mapping)),
+        I::ParticleVectorComponent {
+            field,
+            component,
+            mapping,
+        } => {
+            let axis = [Vec3::X, Vec3::Y, Vec3::Z][usize::from(*component)];
+            let vector = VectorInput::Attribute {
+                field: super::attributes::vector_field(*field)?,
+                initial: false,
+                scale: Vec3::ONE,
+            };
+            let sides = [vector, VectorInput::Literal(axis)];
+            let along = ScalarSource::Measured(Box::new((VectorMeasure::Dot, sides)));
+            (along, Some(mapping))
+        }
         _ => return None,
     };
     Some(ScalarInput {
@@ -242,7 +267,20 @@ pub(crate) fn vector_input(input: &source::VectorInput) -> Option<VectorInput> {
             scalar_input(&inputs[1])?,
             scalar_input(&inputs[2])?,
         ])),
-        I::Unsupported { kind, .. } => super::unread::vector(kind)?,
+        I::ControlPointRelativePosition {
+            control_point,
+            offset,
+        } if finite(offset) => VectorInput::PointOffset {
+            cp: cp(*control_point),
+            offset: Vec3::from_array(*offset),
+        },
+        I::ControlPointRelativeDirection {
+            control_point,
+            direction,
+        } if finite(direction) => VectorInput::PointDirection {
+            cp: cp(*control_point),
+            direction: Vec3::from_array(*direction),
+        },
         _ => return None,
     })
 }

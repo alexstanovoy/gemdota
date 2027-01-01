@@ -66,3 +66,44 @@ fn a_pack_with_a_surface_whose_colours_the_install_lacks_is_refused_by_their_nam
         format!("assets that the pack needs and the install lacks: 1, first of them [{lacks:?}]")
     );
 }
+
+#[test]
+fn ice_and_scrolling_materials_cook_srgb_slots_as_colour() {
+    let check = |path: &str, expected_shader: &str, slots: &[(&str, bool)]| {
+        let (root, cooked) = cook(path);
+        let (pack, assets) = load(root, &cooked);
+        let AssetState::Ready(material) = assets.surface(&pack, pack.key(root).unwrap()) else {
+            panic!("missing surface {path}");
+        };
+        assert_eq!(material.shader, expected_shader);
+        for &(slot, want_srgb) in slots {
+            let link = material
+                .texture(slot)
+                .unwrap_or_else(|| panic!("{path}: missing texture slot {slot}"));
+            let AssetState::Ready(texture) = assets.get(pack.key(link).unwrap()) else {
+                panic!("{path}: missing texture for {slot}");
+            };
+            assert_eq!(
+                texture.srgb(),
+                want_srgb,
+                "{path} slot {slot}: expected srgb={want_srgb}, got {}",
+                texture.srgb()
+            );
+        }
+    };
+
+    check(
+        "materials/models/blob/pedestal_ice_surface.vmat",
+        "ice_surface_dota.vfx",
+        &[
+            ("g_tColorTranslucency", true),
+            ("g_tEnvironmentMap", true),
+            ("g_tNormalSpecularMask", false),
+        ],
+    );
+    check(
+        "materials/models/effects/dust_00.vmat",
+        "global_lit_simple.vfx",
+        &[("g_tColor", true), ("g_tScrollSpeed", true)],
+    );
+}

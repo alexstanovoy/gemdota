@@ -314,6 +314,7 @@ mod tests {
             bones,
             attachments: on.map(attachment).into_iter().collect(),
             submodels: Vec::new(),
+            animation_models: Vec::new(),
         }
     }
 

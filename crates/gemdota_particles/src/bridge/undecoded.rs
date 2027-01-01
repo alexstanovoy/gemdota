@@ -38,33 +38,11 @@ fn keys(item: &Value, names: &[(&str, &'static str)]) -> Object {
 }
 
 pub(super) fn scalar_input(item: &Value, key: &str, absent: f32) -> Option<ScalarInput> {
-    if item.get(key).is_none() {
-        return Some(ScalarInput::literal(absent));
-    }
-    let keys = keys(item, &[(key, "m_InputValue")]);
-    match read("m_Operators", "C_OP_SetFloat", keys)?
-        .operators
-        .pop()?
-        .class
-    {
-        source::Operator::SetFloat { value, .. } => stages::scalar_input(&value),
-        _ => None,
-    }
+    stages::scalar_input(&source::FloatInput::of(item, key, absent).ok()?)
 }
 
 fn vector_input(item: &Value, key: &str, absent: Vec3) -> Option<VectorInput> {
-    if item.get(key).is_none() {
-        return Some(VectorInput::Literal(absent));
-    }
-    let keys = keys(item, &[(key, "m_InputValue")]);
-    match read("m_Operators", "C_OP_SetVec", keys)?
-        .operators
-        .pop()?
-        .class
-    {
-        source::Operator::SetVec { value, .. } => stages::vector_input(&value),
-        _ => None,
-    }
+    stages::vector_input(&source::VectorInput::of(item, key, absent.to_array()).ok()?)
 }
 
 /// A vector that is one constant, whether or not it may be an input.
@@ -544,47 +522,6 @@ fn pin(item: &Value) -> Option<Operator> {
 }
 
 /// `version` is that of the system's behaviour, which some functions go by.
-/// The names of the ways a status effect lays its picture over a body, by their places.
-const DETAIL_MODES: [&str; 6] = [
-    "DETAIL_2_COMBO_OFF",
-    "DETAIL_2_COMBO_ADD",
-    "DETAIL_2_COMBO_ADD_SELF_ILLUM",
-    "DETAIL_2_COMBO_MOD2X",
-    "DETAIL_2_COMBO_MUL",
-    "DETAIL_2_COMBO_CROSSFADE",
-];
-
-/// The format reader takes what a status effect leaves out for nothing, which is not the same.
-pub(super) fn status_look(item: &Value) -> Option<crate::StatusLook> {
-    let number = |key| literal(item, key, -1.0);
-    let color = |key| match item.get(key) {
-        Some(_) => decode::color(item, key),
-        None => Some(Vec3::ZERO),
-    };
-    let mode = item.get("m_nDetail2Combo").and_then(Value::as_str);
-    let mode = mode.and_then(|name| DETAIL_MODES.iter().position(|own| *own == name));
-    Some(crate::StatusLook {
-        detail_mode: mode.unwrap_or_default() as u32,
-        detail_scale: number("m_flDetail2Scale")?,
-        detail_turn: number("m_flDetail2Rotation")?,
-        detail_weight: number("m_flDetail2BlendFactor")?,
-        warp_weight: number("m_flColorWarpIntensity")?,
-        environment: number("m_flEnvMapIntensity")?,
-        ambient: number("m_flAmbientScale")?,
-        specular_scale: number("m_flSpecularScale")?,
-        specular_exponent: number("m_flSpecularExponent")?,
-        rim_scale: number("m_flRimLightScale")?,
-        least_diffuse_warp: number("m_flDiffuseWarpBlendToFull")?,
-        least_exponent: number("m_flSpecularExponentBlendToFull")?,
-        least_specular: number("m_flSpecularBlendToFull")?,
-        least_untinted: number("m_flReflectionsTintByBaseBlendToNone")?,
-        least_metal: number("m_flMetalnessBlendToFull")?,
-        least_self_illum: number("m_flSelfIllumBlendToFull")?,
-        specular: color("m_specularColor")?,
-        rim: color("m_rimLightColor")?,
-    })
-}
-
 pub(super) fn initializer(name: &str, item: &Value, version: i32) -> Option<Initializer> {
     let at_birth = || method(item).filter(|method| *method != SetMethod::RampCurrent);
     Some(match name {

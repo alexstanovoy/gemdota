@@ -7,7 +7,7 @@
 # max_unbound_open: 183
 # max_deprecated: 128
 # max_seasonal: 26
-# max_missing_ops: 235
+# max_missing_ops: 228
 particles/base_attacks/ranged_tower_anticipation_bad.vpcf	bound	playable	client_constant
 particles/base_attacks/ranged_tower_anticipation_good.vpcf	bound	playable	client_constant
 particles/base_attacks/ranged_tower_bad_linear.vpcf	seasonal	playable	event_mode
@@ -25,7 +25,7 @@ particles/base_static/team_portal_dire_ambient.vpcf	bound	missing_ops:C_OP_Rende
 particles/base_static/team_portal_pull.vpcf	bound	playable	effects: twin_gate_portal_warp channel
 particles/base_static/xp_fountain_defenders_gate_dire.vpcf	unbound_open	missing_ops:Ropes	modifier_xp_fountain_defenders_gate beat
 particles/base_static/xp_fountain_defenders_gate_radiant.vpcf	unbound_open	missing_ops:Ropes	modifier_xp_fountain_defenders_gate beat
-particles/events/dark_carnival_pve/overhead_numbers_pve.vpcf	bound	missing_ops:SetSingleControlPointPosition	effects: modifier_marci_unleash_flurry effect
+particles/events/dark_carnival_pve/overhead_numbers_pve.vpcf	bound	playable	effects: modifier_marci_unleash_flurry effect
 particles/generic_gameplay/damage_flash.vpcf	unbound_needed	playable	obsidian_destroyer_arcane_orb hit; storm_spirit_overload hit; windrunner_shackleshot hit; windrunner_shackleshot_dc hit
 particles/generic_gameplay/damage_flash_big.vpcf	unbound_needed	playable	obsidian_destroyer_arcane_orb hit; storm_spirit_overload hit; windrunner_shackleshot hit; windrunner_shackleshot_dc hit
 particles/generic_gameplay/damage_flash_creep.vpcf	unbound_needed	playable	obsidian_destroyer_arcane_orb hit; storm_spirit_overload hit; windrunner_shackleshot hit; windrunner_shackleshot_dc hit
@@ -260,8 +260,8 @@ particles/items5_fx/repair_kit_ancient.vpcf	deprecated	playable	modifier_repair_
 particles/items5_fx/spider_legs_buff.vpcf	deprecated	playable	modifier_item_spider_legs_active effect
 particles/items5_fx/starforge_aoe.vpcf	bound	playable	effects: item_starforge cast
 particles/items5_fx/starforge_burn.vpcf	unbound_needed	playable	modifier_item_meteor_hammer_burn effect
-particles/items5_fx/starforge_cast.vpcf	bound	missing_ops:C_OP_SetControlPointToVectorExpression	effects: item_starforge cast
-particles/items5_fx/starforge_debuff.vpcf	bound	missing_ops:C_OP_SetControlPointToVectorExpression	effects: modifier_item_starforge_frostfire_burn effect
+particles/items5_fx/starforge_cast.vpcf	bound	playable	effects: item_starforge cast
+particles/items5_fx/starforge_debuff.vpcf	bound	playable	effects: modifier_item_starforge_frostfire_burn effect
 particles/items5_fx/starforge_spell.vpcf	bound	missing_ops:InitFloat	effects: item_starforge channel_end
 particles/items5_fx/stone_of_recall_screen_effect.vpcf	deprecated	playable	modifier_item_stone_of_recall_channel effect
 particles/items5_fx/wraith_pact_ambient.vpcf	deprecated	playable	modifier_item_wraith_pact_thinker effect
@@ -761,7 +761,7 @@ particles/units/heroes/hero_bex/bex_howling_mass_aura.vpcf	bound	playable	effect
 particles/units/heroes/hero_bex/bex_howling_mass_damage.vpcf	bound	playable	effects: bex_howling_mass hit
 particles/units/heroes/hero_bex/bex_howling_mass_tendril.vpcf	bound	missing_ops:C_OP_PinParticleToCP,C_OP_RenderCables	effects: bex_howling_mass hit
 particles/units/heroes/hero_bex/bex_howling_mass_tendril_rubick.vpcf	unbound_open	missing_ops:C_OP_PinParticleToCP,C_OP_RenderCables	Rubick Spell Steal variant of bex_howling_mass tendril (libclient.so)
-particles/units/heroes/hero_bex/bex_madness_debuff.vpcf	bound	missing_ops:C_OP_SetControlPointToVectorExpression	effects: modifier_bex_madness_debuff effect
+particles/units/heroes/hero_bex/bex_madness_debuff.vpcf	bound	playable	effects: modifier_bex_madness_debuff effect
 particles/units/heroes/hero_bex/bex_madness_debuff_status_effect.vpcf	bound	playable	effects: modifier_bex_madness_debuff effect
 particles/units/heroes/hero_bex/bex_madness_health_bar.vpcf	unbound_needed	missing_ops:RampScalarLinearSimple@strength	bex_shriek cell 289
 particles/units/heroes/hero_bex/bex_madness_screenfx.vpcf	unbound_needed	playable	modifier_bex_madness_debuff effect
@@ -770,7 +770,7 @@ particles/units/heroes/hero_bex/bex_rollingmass_destroy.vpcf	unbound_needed	play
 particles/units/heroes/hero_bex/bex_rollingmass_precast.vpcf	bound	playable	effects: bex_howling_mass windup
 particles/units/heroes/hero_bex/bex_rollingmass_shriek_aoe.vpcf	bound	playable	effects: modifier_bex_shriek_radial effect
 particles/units/heroes/hero_bex/bex_rollingmass_shriek_constant.vpcf	bound	missing_ops:C_OP_RenderCables	effects: modifier_bex_shriek_radial effect
-particles/units/heroes/hero_bex/bex_sanity_counter.vpcf	unbound_needed	missing_ops:SetSingleControlPointPosition	bex_shriek cell 289
+particles/units/heroes/hero_bex/bex_sanity_counter.vpcf	unbound_needed	playable	bex_shriek cell 289
 particles/units/heroes/hero_bex/bex_shriek.vpcf	bound	missing_ops:DistanceCull,DistanceToTransform	effects: modifier_bex_shriek effect
 particles/units/heroes/hero_bex/bex_shriek_impact.vpcf	bound	playable	effects: bex_shriek hit
 particles/units/heroes/hero_bex/bex_tendril_death_status.vpcf	unbound_needed	playable	modifier_bex_tendril_death effect
@@ -1378,11 +1378,11 @@ particles/units/heroes/hero_kez/kez_katana_echo_strike.vpcf	bound	missing_ops:Cu
 particles/units/heroes/hero_kez/kez_katana_echo_strike_cast.vpcf	bound	playable	effects: kez_echo_slash cast
 particles/units/heroes/hero_kez/kez_katana_impale.vpcf	bound	playable	effects: kez_kazurai_katana cast
 particles/units/heroes/hero_kez/kez_katana_impale_end.vpcf	bound	playable	effects: kez_kazurai_katana cast
-particles/units/heroes/hero_kez/kez_kunai.vpcf	bound	missing_ops:C_OP_SetControlPointToVectorExpression,CurlNoise	effects: kez_grappling_claw cast
+particles/units/heroes/hero_kez/kez_kunai.vpcf	bound	missing_ops:CurlNoise	effects: kez_grappling_claw cast
 particles/units/heroes/hero_kez/kez_parry.vpcf	bound	playable	effects: modifier_kez_shodo_sai_parry effect
 particles/units/heroes/hero_kez/kez_sai_afterimage_buff.vpcf	bound	missing_ops:C_INIT_InitialSequenceFromModel,InitFloat,RampScalarLinearSimple	effects: modifier_kez_falcon_rush effect
 particles/units/heroes/hero_kez/kez_sai_afterimage_cast.vpcf	unbound_open	missing_ops:C_INIT_CreateOnModelAtHeight,DistanceToPath@fade	kez_shodo_sai counter afterimage (libserver.so)
-particles/units/heroes/hero_kez/kez_sai_afterimage_tracking.vpcf	unbound_needed	missing_ops:SetFloat,SetSingleControlPointPosition	modifier_kez_falcon_rush_intrinsic beat
+particles/units/heroes/hero_kez/kez_sai_afterimage_tracking.vpcf	unbound_needed	missing_ops:SetFloat	modifier_kez_falcon_rush_intrinsic beat
 particles/units/heroes/hero_kez/kez_sai_toss.vpcf	bound	playable	effects: kez_talon_toss homing
 particles/units/heroes/hero_kez/kez_sai_toss_impact.vpcf	bound	missing_ops:Ropes	effects: kez_talon_toss hit
 particles/units/heroes/hero_kez/kez_sai_ultimate_buff.vpcf	bound	playable	effects: modifier_kez_ravens_veil_buff effect
@@ -1543,7 +1543,7 @@ particles/units/heroes/hero_lycan/lycan_howl_buff.vpcf	bound	playable	effects: m
 particles/units/heroes/hero_lycan/lycan_howl_cast.vpcf	bound	playable	effects: lycan_howl cast
 particles/units/heroes/hero_lycan/lycan_howl_cast_wolves.vpcf	bound	playable	effects: lycan_howl cast
 particles/units/heroes/hero_lycan/lycan_howl_overhead_null.vpcf	bound	playable	effects: modifier_lycan_howl effect
-particles/units/heroes/hero_lycan/lycan_pack_hunter_overhead.vpcf	bound	missing_ops:SetSingleControlPointPosition	effects: modifier_lycan_pack_hunter_marked effect
+particles/units/heroes/hero_lycan/lycan_pack_hunter_overhead.vpcf	bound	playable	effects: modifier_lycan_pack_hunter_marked effect
 particles/units/heroes/hero_lycan/lycan_shapeshift_buff_speed.vpcf	bound	playable	effects: modifier_lycan_shapeshift_speed effect
 particles/units/heroes/hero_lycan/lycan_shapeshift_cast.vpcf	bound	playable	effects: lycan_shapeshift cast
 particles/units/heroes/hero_lycan/lycan_shapeshift_death_fwd.vpcf	unbound_needed	playable	npc_dota_hero_lycan cell 131
@@ -1620,7 +1620,7 @@ particles/units/heroes/hero_medusa/medusa_stone_gaze_debuff.vpcf	bound	playable	
 particles/units/heroes/hero_medusa/medusa_stone_gaze_debuff_stoned.vpcf	bound	playable	effects: modifier_medusa_stone_gaze_stone effect
 particles/units/heroes/hero_medusa/medusa_stone_gaze_facing.vpcf	bound	playable	effects: modifier_medusa_stone_gaze_facing effect
 particles/units/heroes/hero_medusa/medusa_venom_arrow.vpcf	unbound_open	playable	medusa_venomed_volley attack projectile (libserver.so)
-particles/units/heroes/hero_medusa/mystic_snake_attack_buff.vpcf	unbound_open	missing_ops:SetSingleControlPointPosition	medusa_venomed_volley ready-attack buff (libserver.so)
+particles/units/heroes/hero_medusa/mystic_snake_attack_buff.vpcf	unbound_open	playable	medusa_venomed_volley ready-attack buff (libserver.so)
 particles/units/heroes/hero_meepo/meepo_burrow.vpcf	bound	missing_ops:C_OP_RemapNamedModelSequenceOnceTimed,RandomNamedModelSequence,models/heroes/nerubian_assassin/mound.vmdl sequences	effects: meepo_petrify cast
 particles/units/heroes/hero_meepo/meepo_burrow_end.vpcf	bound	playable	effects: modifier_meepo_petrify effect_end
 particles/units/heroes/hero_meepo/meepo_divide_we_stand.vpcf	deprecated	playable	meepo_megameepo cast; meepo_megameepo_fling cast

@@ -17,58 +17,15 @@ use heatel::{
     keyvalues::{Kv, parse_ordered},
     model::ModelRig,
 };
-use heatel_dota::portraits;
+use heatel_dota::portraits::{Framing, Portraits};
 
 #[derive(Default)]
 pub struct Cosmetics {
     items: BTreeMap<u32, Item>,
     by_hero: BTreeMap<String, Vec<u32>>,
-    portraits: Vec<u8>,
-    portrait_default_activity: Option<String>,
-    portrait_extras: BTreeMap<String, PortraitExtra>,
-    /// Whether every portrait does what the table says, whatever its own entry does.
-    portrait_activity_is_fixed: bool,
-    loadout_portraits: LoadoutPortraitTable,
+    portraits: Portraits,
+    loadout_portraits: Portraits,
     attached: AttachTable,
-}
-
-#[derive(Clone, Debug, Default)]
-struct LoadoutPortraitTable {
-    default_activity: String,
-    default_entry: Option<RawLoadoutEntry>,
-    entries: BTreeMap<String, RawLoadoutEntry>,
-}
-
-#[derive(Clone, Debug, Default)]
-struct RawLoadoutEntry {
-    position: Option<[f32; 3]>,
-    angles: Option<[f32; 3]>,
-    fov: Option<f32>,
-    far: Option<f32>,
-    light_position: Option<[f32; 3]>,
-    light_angles: Option<[f32; 3]>,
-    light_fov: Option<f32>,
-    light_distance: Option<f32>,
-    light_color: Option<[f32; 3]>,
-    light_scale: Option<f32>,
-    ambient_color: Option<[f32; 3]>,
-    ambient_direction: Option<[f32; 3]>,
-    ambient_scale: Option<f32>,
-    shadow_color: Option<[f32; 3]>,
-    shadow_scale: Option<f32>,
-    specular_color: Option<[f32; 3]>,
-    activity: Option<String>,
-    hide_particles: Option<bool>,
-    background_model: Option<String>,
-    hero_rotation: Option<[f32; 3]>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct PortraitExtra {
-    activity: Option<String>,
-    specular: Option<[f32; 3]>,
-    /// What plays on whoever the portrait shows.
-    effect: Option<String>,
 }
 
 struct Item {
@@ -183,26 +140,39 @@ impl Active<'_> {
     }
 }
 
+const PORTRAITS_PATH: &str = "scripts/npc/portraits.txt";
 const LOADOUT_PORTRAITS_PATH: &str = "scripts/npc/portraits_full_body_loadout.txt";
+const LOADOUT_DEFAULT: &str = "default_entity_replacement";
+
+/// An error of one file, by the file's name.
+fn refused(path: &'static str) -> impl Fn(Error) -> Error {
+    move |source| Error::Import {
+        path: path.to_owned(),
+        source: Box::new(source),
+    }
+}
+
+fn read_loadout_portraits(bytes: &[u8]) -> Result<Portraits> {
+    let refuse = refused(LOADOUT_PORTRAITS_PATH);
+    let table = Portraits::read_block(bytes, "DOTAFullBodyLoadoutPortraitInfo", LOADOUT_DEFAULT)
+        .map_err(|source| refuse(source.into()))?;
+    let default = table.framings(&[("default", LOADOUT_DEFAULT)]);
+    if default.framings.is_empty() {
+        return Err(refuse(Error::Invalid("default loadout portrait")));
+    }
+    Ok(table)
+}
 
 impl Cosmetics {
     pub fn read(install: &Install) -> Result<Self> {
-        let portraits = install.read("scripts/npc/portraits.txt")?;
-        let portrait_extras = scan_portrait_extras(&portraits)?;
-        let loadout_bytes =
-            install
-                .read(LOADOUT_PORTRAITS_PATH)
-                .map_err(|source| Error::Import {
-                    path: LOADOUT_PORTRAITS_PATH.to_owned(),
-                    source: Box::new(source),
-                })?;
-        let loadout_portraits = parse_full_body_loadout_table(&loadout_bytes)?;
+        let portraits = Portraits::read(&install.read(PORTRAITS_PATH)?)
+            .map_err(|source| refused(PORTRAITS_PATH)(source.into()))?;
+        let loadout_bytes = install
+            .read(LOADOUT_PORTRAITS_PATH)
+            .map_err(refused(LOADOUT_PORTRAITS_PATH))?;
         let mut registry = Self {
             portraits,
-            portrait_default_activity: portrait_extras.default_activity,
-            portrait_extras: portrait_extras.entries,
-            portrait_activity_is_fixed: portrait_extras.activity_is_fixed,
-            loadout_portraits,
+            loadout_portraits: read_loadout_portraits(&loadout_bytes)?,
             ..Self::default()
         };
         let bytes = install.read("scripts/items/items_game.txt")?;
@@ -607,100 +577,40 @@ impl Cosmetics {
         install: &Install,
         plan: &mut Plan,
     ) -> Result<LoadoutPortrait> {
-        let table = &self.loadout_portraits;
-        let own = table.entries.get(&hero_key.to_ascii_lowercase());
-        let fallback = table.default_entry.as_ref();
-        if own.is_none() && fallback.is_none() {
-            return Err(Error::Import {
-                path: LOADOUT_PORTRAITS_PATH.to_owned(),
-                source: Box::new(Error::Invalid("missing loadout hero and default entry")),
-            });
-        }
-        let missing = |field: &'static str| Error::Import {
-            path: format!("{LOADOUT_PORTRAITS_PATH}:{hero_key}"),
+        let missing = |path: &str, field: &'static str| Error::Import {
+            path: format!("{LOADOUT_PORTRAITS_PATH}:{hero_key}{path}"),
             source: Box::new(Error::Invalid(field)),
         };
-        let req_vec3 = |get: fn(&RawLoadoutEntry) -> Option<[f32; 3]>,
-                        field: &'static str|
-         -> Result<[f32; 3]> {
-            own.and_then(get)
-                .or_else(|| fallback.and_then(get))
-                .ok_or_else(|| missing(field))
+        let table = &self.loadout_portraits;
+        let frame = match framing(table, hero_key)? {
+            Some(frame) => Some(frame),
+            None => framing(table, LOADOUT_DEFAULT)?,
         };
-        let req_f32 =
-            |get: fn(&RawLoadoutEntry) -> Option<f32>, field: &'static str| -> Result<f32> {
-                own.and_then(get)
-                    .or_else(|| fallback.and_then(get))
-                    .ok_or_else(|| missing(field))
-            };
-        let position = req_vec3(|e| e.position, "PortraitPosition")?;
-        let angles = req_vec3(|e| e.angles, "PortraitAngles")?;
-        let fov = req_f32(|e| e.fov, "PortraitFOV")?;
-        let far = req_f32(|e| e.far, "PortraitFar")?;
-        let activity = own
-            .and_then(|e| e.activity.as_deref())
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                (!table.default_activity.is_empty()).then_some(table.default_activity.as_str())
-            })
-            .or_else(|| fallback.and_then(|e| e.activity.as_deref()))
-            .ok_or_else(|| missing("DefaultActivity"))?
-            .to_owned();
-        let hide_particles = own
-            .and_then(|e| e.hide_particles)
-            .or_else(|| fallback.and_then(|e| e.hide_particles))
-            .unwrap_or(false);
-        // Pedestal is strictly per-hero: hovering heroes omit `PortraitBackgroundModel` intentionally,
-        // while a non-empty referenced pedestal model missing from the install is a cook error.
-        let background_model = match own
-            .and_then(|e| e.background_model.as_deref())
-            .filter(|p| !p.is_empty())
-        {
-            Some(path) => {
-                if !install.contains(&super::install::compiled(path)) {
-                    return Err(Error::Import {
-                        path: format!("{LOADOUT_PORTRAITS_PATH}:{hero_key}:{path}"),
-                        source: Box::new(Error::Invalid("missing PortraitBackgroundModel")),
-                    });
-                }
-                Some(plan.static_model(path, Class::World)?)
+        let mut frame = frame.ok_or_else(|| missing("", "missing loadout entry"))?;
+        // The scene has a backdrop of its own.
+        frame.background = None;
+        // A hero that hovers stands on nothing. The default entry's pedestal is not for it.
+        let background_model = match frame.pedestal.as_deref() {
+            Some(path) if !install.contains(&super::install::compiled(path)) => {
+                return Err(missing(
+                    &format!(":{path}"),
+                    "missing PortraitBackgroundModel",
+                ));
             }
+            Some(path) => Some(plan.static_model(path, Class::World)?),
             None => None,
         };
-        let hero_rotation = own
-            .and_then(|e| e.hero_rotation)
-            .or_else(|| fallback.and_then(|e| e.hero_rotation))
-            .ok_or_else(|| missing("PortraitHeroRotation"))?;
+        let hero_rotation = frame
+            .rotation
+            .ok_or_else(|| missing("", "PortraitHeroRotation"))?;
+        let activity = frame.activities.first().cloned();
+        let shared = self.portraits.default_activity();
+        let activities = [
+            activity.ok_or_else(|| missing("", "DefaultActivity"))?,
+            shared.unwrap_or_default().to_owned(),
+        ];
         Ok(LoadoutPortrait {
-            portrait: Portrait {
-                position,
-                angles,
-                fov,
-                far,
-                hide_particles,
-                activity,
-                fallback_activity: self.portrait_default_activity.clone().unwrap_or_default(),
-                pose: None,
-                effect: None,
-                background: None,
-                light: Light {
-                    position: req_vec3(|e| e.light_position, "PortraitLightPosition")?,
-                    angles: req_vec3(|e| e.light_angles, "PortraitLightAngles")?,
-                    fov: req_f32(|e| e.light_fov, "PortraitLightFOV")?,
-                    distance: req_f32(|e| e.light_distance, "PortraitLightDistance")?,
-                    color: req_vec3(|e| e.light_color, "PortraitLightColor")?,
-                    scale: req_f32(|e| e.light_scale, "PortraitLightScale")?,
-                    ambient: req_vec3(|e| e.ambient_color, "PortraitAmbientColor")?,
-                    ambient_direction: req_vec3(
-                        |e| e.ambient_direction,
-                        "PortraitAmbientDirection",
-                    )?,
-                    ambient_scale: req_f32(|e| e.ambient_scale, "PortraitAmbientScale")?,
-                    shadow: req_vec3(|e| e.shadow_color, "PortraitShadowColor")?,
-                    shadow_scale: req_f32(|e| e.shadow_scale, "PortraitShadowScale")?,
-                    specular: req_vec3(|e| e.specular_color, "PortraitSpecularColor")?,
-                },
-            },
+            portrait: portrait(frame, activities, plan)?,
             background_model,
             hero_rotation,
             hero_scale,
@@ -708,33 +618,27 @@ impl Cosmetics {
     }
 
     fn portrait_for(&self, model: &str, plan: &mut Plan) -> Result<Option<Portrait>> {
-        let lower = model.to_ascii_lowercase();
-        let default_extra = self.portrait_extras.get("default");
-        let own_extra = self.portrait_extras.get(&lower);
-        let activity = |extra: Option<&PortraitExtra>| extra?.activity.clone();
-        let own = activity(own_extra);
-        let default = self.portrait_default_activity.clone();
-        // Most entries still name the activity their camera was moved away from.
-        let mut order = if self.portrait_activity_is_fixed {
-            [default, own]
-        } else {
-            [own, default]
-        }
-        .into_iter()
-        .chain([activity(default_extra)])
-        .flatten();
+        let Some(frame) = framing(&self.portraits, model)? else {
+            return Ok(None);
+        };
+        let effect = frame.effect.clone();
+        let mut order = frame.activities.clone().into_iter();
         let activities = [(); 2].map(|()| order.next().unwrap_or_default());
-        let specular = own_extra
-            .and_then(|e| e.specular)
-            .or_else(|| default_extra.and_then(|e| e.specular))
-            .unwrap_or([0.0; 3]);
-        let mut portrait = portrait(&self.portraits, model, activities, specular, plan)?;
-        if let Some(portrait) = &mut portrait {
-            let effect = own_extra.and_then(|extra| extra.effect.as_deref());
-            portrait.effect = effect.map(|path| portrait_effect(path, plan)).transpose()?;
-        }
-        Ok(portrait)
+        let mut portrait = portrait(frame, activities, plan)?;
+        portrait.effect = effect
+            .map(|path| portrait_effect(&path, plan))
+            .transpose()?;
+        Ok(Some(portrait))
     }
+}
+
+/// An entry of one of the portrait tables, all of which must read.
+fn framing(table: &Portraits, entry: &str) -> Result<Option<Framing>> {
+    let mut frames = table.framings(&[(entry, entry)]);
+    if !frames.refused.is_empty() || !frames.left_out.is_empty() {
+        return Err(Error::Invalid("portrait data"));
+    }
+    Ok(frames.framings.pop())
 }
 
 fn portrait_effect(path: &str, plan: &mut Plan) -> Result<NamedParticle> {
@@ -864,221 +768,11 @@ fn read_item(item: &Kv, prefabs: &Kv) -> Result<Option<Item>> {
     }))
 }
 
-fn parse_vec3(raw: &str) -> Option<[f32; 3]> {
-    let mut parts = raw.split_whitespace().map(|s| s.parse::<f32>().ok());
-    let v = [parts.next()??, parts.next()??, parts.next()??];
-    v.iter().all(|x| x.is_finite()).then_some(v)
-}
-
-fn parse_rgb_255(raw: &str) -> Option<[f32; 3]> {
-    let rgb = parse_vec3(raw)?;
-    rgb.iter().all(|v| (0.0..=255.0).contains(v)).then_some(rgb)
-}
-
-fn parse_finite_f32(raw: &str) -> Option<f32> {
-    raw.trim().parse::<f32>().ok().filter(|v| v.is_finite())
-}
-
-fn parse_raw_loadout_entry(kv: &Kv) -> RawLoadoutEntry {
-    let mut out = RawLoadoutEntry::default();
-    for (field, val) in kv.children() {
-        if field.eq_ignore_ascii_case("cameras") {
-            if let Some((_, cam)) = val
-                .children()
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("default"))
-            {
-                for (cf, cv) in cam.children() {
-                    let Some(s) = cv.as_str() else { continue };
-                    if cf.eq_ignore_ascii_case("PortraitPosition") {
-                        out.position = parse_vec3(s);
-                    } else if cf.eq_ignore_ascii_case("PortraitAngles") {
-                        out.angles = parse_vec3(s);
-                    } else if cf.eq_ignore_ascii_case("PortraitFOV") {
-                        out.fov = parse_finite_f32(s);
-                    } else if cf.eq_ignore_ascii_case("PortraitFar") {
-                        out.far = parse_finite_f32(s);
-                    }
-                }
-            }
-            continue;
-        }
-        if field.eq_ignore_ascii_case("hero_presets") {
-            if let Some((_, preset)) = val
-                .children()
-                .iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case("Default"))
-            {
-                for (pf, pv) in preset.children() {
-                    if pf.eq_ignore_ascii_case("PortraitHeroRotation")
-                        && let Some(s) = pv.as_str()
-                    {
-                        out.hero_rotation = parse_vec3(s);
-                    }
-                }
-            }
-            continue;
-        }
-        let Some(s) = val.as_str() else { continue };
-        if field.eq_ignore_ascii_case("PortraitLightPosition") {
-            out.light_position = parse_vec3(s);
-        } else if field.eq_ignore_ascii_case("PortraitLightAngles") {
-            out.light_angles = parse_vec3(s);
-        } else if field.eq_ignore_ascii_case("PortraitLightFOV") {
-            out.light_fov = parse_finite_f32(s);
-        } else if field.eq_ignore_ascii_case("PortraitLightDistance") {
-            out.light_distance = parse_finite_f32(s);
-        } else if field.eq_ignore_ascii_case("PortraitLightColor") {
-            out.light_color = parse_rgb_255(s);
-        } else if field.eq_ignore_ascii_case("PortraitLightScale") {
-            out.light_scale = parse_finite_f32(s);
-        } else if field.eq_ignore_ascii_case("PortraitAmbientColor") {
-            out.ambient_color = parse_rgb_255(s);
-        } else if field.eq_ignore_ascii_case("PortraitAmbientDirection") {
-            out.ambient_direction = parse_vec3(s);
-        } else if field.eq_ignore_ascii_case("PortraitAmbientScale") {
-            out.ambient_scale = parse_finite_f32(s);
-        } else if field.eq_ignore_ascii_case("PortraitShadowColor") {
-            out.shadow_color = parse_rgb_255(s);
-        } else if field.eq_ignore_ascii_case("PortraitShadowScale") {
-            out.shadow_scale = parse_finite_f32(s);
-        } else if field.eq_ignore_ascii_case("PortraitSpecularColor") {
-            out.specular_color = parse_rgb_255(s);
-        } else if field.eq_ignore_ascii_case("PortraitAnimationActivity")
-            && !s.is_empty()
-            && s.len() <= 128
-        {
-            out.activity = Some(s.to_owned());
-        } else if field.eq_ignore_ascii_case("PortraitHideParticles") {
-            out.hide_particles = Some(s.trim() == "1");
-        } else if field.eq_ignore_ascii_case("PortraitBackgroundModel") && !s.is_empty() {
-            out.background_model = Some(s.to_owned());
-        }
-    }
-    out
-}
-
-fn parse_full_body_loadout_table(bytes: &[u8]) -> Result<LoadoutPortraitTable> {
-    let invalid = |reason: &'static str| Error::Import {
-        path: LOADOUT_PORTRAITS_PATH.to_owned(),
-        source: Box::new(Error::Invalid(reason)),
-    };
-    let text = std::str::from_utf8(bytes).map_err(|_| invalid("loadout portraits UTF-8"))?;
-    let tree =
-        parse_ordered(text.trim_start_matches('\u{feff}')).map_err(|source| Error::Import {
-            path: LOADOUT_PORTRAITS_PATH.to_owned(),
-            source: Box::new(Error::Source(source)),
-        })?;
-    let (_, root) = tree
-        .children()
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("DOTAFullBodyLoadoutPortraitInfo"))
-        .ok_or_else(|| invalid("DOTAFullBodyLoadoutPortraitInfo root"))?;
-    let mut table = LoadoutPortraitTable::default();
-    for (key, value) in root.children() {
-        if key.eq_ignore_ascii_case("DefaultActivity") {
-            if let Some(act) = value.as_str()
-                && !act.is_empty()
-                && act.len() <= 128
-            {
-                table.default_activity = act.to_owned();
-            }
-            continue;
-        }
-        if value.children().is_empty() {
-            continue;
-        }
-        let parsed = parse_raw_loadout_entry(value);
-        if key.eq_ignore_ascii_case("default_entity_replacement") {
-            table.default_entry = Some(parsed);
-        } else {
-            table.entries.insert(key.to_ascii_lowercase(), parsed);
-        }
-    }
-    if table.default_entry.is_none() || table.entries.is_empty() {
-        return Err(invalid("empty DOTAFullBodyLoadoutPortraitInfo table"));
-    }
-    Ok(table)
-}
-
-/// What `portraits.txt` says besides its cameras and lights.
-#[derive(Debug, Default)]
-struct PortraitExtras {
-    default_activity: Option<String>,
-    activity_is_fixed: bool,
-    entries: BTreeMap<String, PortraitExtra>,
-}
-
-fn scan_portrait_extras(bytes: &[u8]) -> Result<PortraitExtras> {
-    const PORTRAITS_PATH: &str = "scripts/npc/portraits.txt";
-    let text = std::str::from_utf8(bytes).map_err(|_| Error::Import {
-        path: PORTRAITS_PATH.to_owned(),
-        source: Box::new(Error::Invalid("portraits text")),
-    })?;
-    let tree =
-        parse_ordered(text.trim_start_matches('\u{feff}')).map_err(|source| Error::Import {
-            path: PORTRAITS_PATH.to_owned(),
-            source: Box::new(source.into()),
-        })?;
-    let (_, root) = tree
-        .children()
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case("Portraits"))
-        .ok_or_else(|| Error::Import {
-            path: PORTRAITS_PATH.to_owned(),
-            source: Box::new(Error::Invalid("portraits root")),
-        })?;
-    let mut out = PortraitExtras::default();
-    for (key, value) in root.children() {
-        if key.eq_ignore_ascii_case("DefaultActivity")
-            && let Some(act) = value.as_str()
-            && !act.is_empty()
-            && act.len() <= 128
-        {
-            out.default_activity = Some(act.to_owned());
-            continue;
-        }
-        if key.eq_ignore_ascii_case("CannotChangeActivity") {
-            out.activity_is_fixed = value.as_str().is_some_and(|text| text != "0");
-            continue;
-        }
-        let mut extra = PortraitExtra::default();
-        for (field, fv) in value.children() {
-            let Some(val) = fv.as_str() else { continue };
-            if field.eq_ignore_ascii_case("PortraitAnimationActivity")
-                && !val.is_empty()
-                && val.len() <= 128
-            {
-                extra.activity = Some(val.to_owned());
-            } else if field.eq_ignore_ascii_case("PortraitSpecularColor")
-                && let Some(rgb) = parse_rgb_255(val)
-            {
-                extra.specular = Some(rgb);
-            } else if field.eq_ignore_ascii_case("PortraitParticle") && !val.is_empty() {
-                extra.effect = Some(val.to_owned());
-            }
-        }
-        if extra.activity.is_some() || extra.specular.is_some() || extra.effect.is_some() {
-            out.entries.insert(key.to_ascii_lowercase(), extra);
-        }
-    }
-    Ok(out)
-}
-
 fn portrait(
-    bytes: &[u8],
-    model: &str,
+    frame: Framing,
     [activity, fallback_activity]: [String; 2],
-    specular: [f32; 3],
     plan: &mut Plan,
-) -> Result<Option<Portrait>> {
-    let mut frames = portraits::framings(bytes, &[(model, model)])?;
-    if !frames.refused.is_empty() || !frames.left_out.is_empty() {
-        return Err(Error::Invalid("portrait data"));
-    }
-    let Some(frame) = frames.framings.pop() else {
-        return Ok(None);
-    };
+) -> Result<Portrait> {
     let camera = frame.camera;
     let light = frame.light;
     let background = frame
@@ -1090,7 +784,7 @@ fn portrait(
             })
         })
         .transpose()?;
-    Ok(Some(Portrait {
+    Ok(Portrait {
         position: camera.position,
         angles: camera.angles,
         fov: camera.fov,
@@ -1113,9 +807,9 @@ fn portrait(
             ambient_scale: light.ambient_scale,
             shadow: light.shadow,
             shadow_scale: light.shadow_scale,
-            specular,
+            specular: light.specular,
         },
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -1292,26 +986,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_full_body_loadout_table_rejects_malformed_or_missing_root() {
+    fn read_loadout_portraits_rejects_a_malformed_file_or_one_without_its_default() {
         for (label, bytes, expected_reason) in [
-            (
-                "non-UTF-8",
-                &[0xff, 0xfe, 0xfd][..],
-                "loadout portraits UTF-8",
-            ),
+            ("non-UTF-8", &[0xff, 0xfe, 0xfd][..], "not UTF-8"),
             (
                 "missing root",
                 b"\"OtherRoot\" { \"a\" \"1\" }",
-                "DOTAFullBodyLoadoutPortraitInfo root",
+                "DOTAFullBodyLoadoutPortraitInfo",
             ),
             (
-                "empty table",
+                "no default",
                 b"\"DOTAFullBodyLoadoutPortraitInfo\" { \"DefaultActivity\" \"ACT_DOTA_LOADOUT\" }",
-                "empty DOTAFullBodyLoadoutPortraitInfo table",
+                "default loadout portrait",
             ),
         ] {
-            let err = parse_full_body_loadout_table(bytes)
-                .expect_err(&format!("{label} must fail cleanly"));
+            let err =
+                read_loadout_portraits(bytes).expect_err(&format!("{label} must fail cleanly"));
             let msg = err.to_string();
             assert!(
                 msg.contains(LOADOUT_PORTRAITS_PATH) && msg.contains(expected_reason),

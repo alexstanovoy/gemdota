@@ -22,6 +22,9 @@ use gemdota_assets::{
         ZoneShade, linear_to_srgb_u8,
     },
 };
+pub(super) use heatel::entity::{
+    boolean as entity_bool, number as entity_f64, text as entity_str, vector as entity_vec3,
+};
 use heatel::{
     Budget,
     kv3::Value as Kv3Value,
@@ -643,59 +646,8 @@ fn is_default_lightinfo(entity: &Kv3Value) -> bool {
             .is_some_and(|name| name.starts_with(DEFAULT_ZONE_PREFIX))
 }
 
-fn entity_str<'a>(entity: &'a Kv3Value, key: &str) -> Option<&'a str> {
-    entity.get(key)?.unflagged().as_str()
-}
-
 fn entity_path(entity: &Kv3Value, key: &str) -> Option<String> {
-    let raw = entity_str(entity, key)?;
-    if raw.is_empty() {
-        return None;
-    }
-    Some(raw.replace('\\', "/"))
-}
-
-fn entity_f64(entity: &Kv3Value, key: &str) -> Option<f64> {
-    match entity.get(key)?.unflagged() {
-        Kv3Value::String(text) => text.trim().parse::<f64>().ok().filter(|v| v.is_finite()),
-        value => value.finite_f64(),
-    }
-}
-
-pub(super) fn entity_bool(entity: &Kv3Value, key: &str) -> Option<bool> {
-    match entity.get(key)?.unflagged() {
-        Kv3Value::String(text) => match text.trim() {
-            "true" => Some(true),
-            "false" => Some(false),
-            other => other.parse::<i64>().ok().map(|n| n != 0),
-        },
-        value => value.as_bool().or_else(|| value.as_i64().map(|n| n != 0)),
-    }
-}
-
-pub(super) fn entity_vec3(entity: &Kv3Value, key: &str) -> Option<[f64; 3]> {
-    match entity.get(key)?.unflagged() {
-        Kv3Value::String(text) => {
-            let mut parts = text.split_ascii_whitespace();
-            let mut out = [0.0; 3];
-            for slot in &mut out {
-                *slot = parts
-                    .next()?
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|v| v.is_finite())?;
-            }
-            parts.next().is_none().then_some(out)
-        }
-        value => {
-            let list = value.as_array()?;
-            Some([
-                list.first()?.finite_f64()?,
-                list.get(1)?.finite_f64()?,
-                list.get(2)?.finite_f64()?,
-            ])
-        }
-    }
+    entity_str(entity, key).map(|path| path.replace('\\', "/"))
 }
 
 fn read_material_texture_param(

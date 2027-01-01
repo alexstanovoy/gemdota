@@ -85,7 +85,6 @@ fn step(op: Cooked) -> Result<Op, DecodeError> {
         Cooked::Neg => Op::Neg,
         Cooked::Max => Op::Max,
         Cooked::Min => Op::Min,
-        // No model of this build has one.
-        Cooked::NWay(_) => return Err(DecodeError::InvalidFormat("five-input face rule")),
+        Cooked::NWay(index) => Op::NWay(usize::from(index)),
     })
 }

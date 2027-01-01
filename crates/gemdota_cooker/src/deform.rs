@@ -134,7 +134,7 @@ pub(super) fn face(
             max: c.max,
         })
         .collect();
-    let rules = rules(data.rows("m_FlexRules"), set.flex.rules)?;
+    let rules = rules(set.flex.rules)?;
     Ok(Some(Face {
         names: set.flex.descs,
         controllers,
@@ -184,49 +184,16 @@ fn op(input: Input) -> Op {
         Input::Neg => Op::Neg,
         Input::Max => Op::Max,
         Input::Min => Op::Min,
+        Input::NWay(i) => Op::NWay(i as u16),
     }
 }
 
-// heatel omits unsupported rules. Merge the retained programs back into
-// their authored slots and decode the five-literal N-way form there.
-fn rules(raw: &[Value], decoded: Vec<(usize, Vec<Input>)>) -> Result<Vec<Rule>> {
-    let mut known = decoded.into_iter().peekable();
-    let mut result = Vec::with_capacity(raw.len());
-    for program in raw {
-        let flex = program.number("m_nFlex")?;
-        let ops = if let Some((_, ops)) = known.next_if(|(index, _)| *index == flex) {
-            ops.into_iter().map(op).collect()
-        } else {
-            let [a, b, c, d, selector, apply] = program.rows("m_FlexOps") else {
-                return Err(Error::Invalid("unsupported flex program"));
-            };
-            if apply.text("m_OpCode") != Some("FLEX_OP_NWAY") {
-                return Err(Error::Invalid("unsupported flex operation"));
-            }
-            let mut ops = Vec::with_capacity(6);
-            for value in [a, b, c, d, selector] {
-                if value.text("m_OpCode") != Some("FLEX_OP_CONST") {
-                    return Err(Error::Invalid("N-way operand"));
-                }
-                let bits = value
-                    .get("m_Data")
-                    .and_then(Value::as_i64)
-                    .and_then(|v| i32::try_from(v).ok())
-                    .ok_or(Error::Invalid("N-way constant"))?;
-                ops.push(Op::Constant(f32::from_bits(bits as u32)));
-            }
-            let controller = u16::try_from(apply.number("m_Data")?)
-                .map_err(|_| Error::Invalid("N-way controller"))?;
-            ops.push(Op::NWay(controller));
-            ops
-        };
-        result.push(Rule {
+fn rules(decoded: Vec<(usize, Vec<Input>)>) -> Result<Vec<Rule>> {
+    let rule = |(flex, ops): (usize, Vec<Input>)| {
+        Ok(Rule {
             flex: u16::try_from(flex).map_err(|_| Error::Invalid("flex index"))?,
-            ops,
-        });
-    }
-    if known.next().is_some() {
-        return Err(Error::Invalid("flex rule order"));
-    }
-    Ok(result)
+            ops: ops.into_iter().map(op).collect(),
+        })
+    };
+    decoded.into_iter().map(rule).collect()
 }

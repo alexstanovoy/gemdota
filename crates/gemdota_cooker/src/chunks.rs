@@ -11,9 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use heatel::{
     Budget,
-    kv3::Value,
     material::Source2Material,
-    world::{EntityLump, GRASS_MATERIALS, GrassFile, PlacementSource, WorldDescriptors},
+    world::{EntityLump, GrassFile, PlacementSource, WorldDescriptors},
 };
 
 use super::{
@@ -89,22 +88,6 @@ enum Lie {
 
 const GRASS_LAYER: u16 = 0x8000;
 const STANDING_LAYER: u16 = 0xc000;
-
-/// The order each scene object of a node is authored with, by its place in the node.
-fn overlay_orders(install: &Install, path: &str) -> Result<Vec<i32>> {
-    install.resource(path, |node| {
-        let data = node.kv3(b"DATA").transpose()?;
-        let objects = data
-            .as_ref()
-            .and_then(|data| data.root.get("m_sceneObjects")?.as_array())
-            .unwrap_or_default();
-        let order = |object: &Value| {
-            let order = object.get("m_nOverlayRenderOrder").and_then(Value::as_i64);
-            order.unwrap_or(0).clamp(i32::MIN.into(), i32::MAX.into()) as i32
-        };
-        Ok(objects.iter().map(order).collect())
-    })
-}
 
 /// Puts every bucket on the layer it is drawn in. Overlays of one order that are made of the same
 /// material are one layer, which is where the map has the first of them.
@@ -444,15 +427,16 @@ pub(super) fn cook_grass(
 ) -> Result<Vec<Link<WorldChunk>>> {
     let bytes = install.read(path)?;
     let file = GrassFile::read(&bytes, &mut Budget::new(128 << 20))?;
-    let mut cuts = [Cut::default(); GRASS_MATERIALS];
-    for (cut, material) in cuts.iter_mut().zip(&file.materials) {
+    let materials = file.materials.as_flattened();
+    let mut cuts = vec![Cut::default(); materials.len()];
+    for (cut, material) in cuts.iter_mut().zip(materials) {
         if let Some(material) = material {
             *cut = install.resource(&compiled(material), read_cut)?;
         }
     }
     let mut chunks = Vec::new();
     for ((kind, _), cards) in grass::stand(&file, lumps, &cuts) {
-        let Some(material) = &file.materials[kind] else {
+        let Some(material) = &materials[kind] else {
             continue;
         };
         let link = plan.material(material, Class::World)?;
@@ -545,18 +529,11 @@ pub(super) fn cook_world_chunks(
     let model_at = |path: &str| models.get(path);
     let mut mat_classes: BTreeMap<String, Option<MaterialClass>> = BTreeMap::new();
 
-    let orders = data
-        .geometry
-        .nodes
-        .iter()
-        .map(|node| overlay_orders(install, &node.path))
-        .collect::<Result<Vec<_>>>()?;
     let lie_of = |source| match source {
         PlacementSource::SceneObject {
-            node,
-            object,
-            overlay: true,
-        } => Lie::OnGround(orders[node].get(object).copied().unwrap_or(0)),
+            overlay: Some(order),
+            ..
+        } => Lie::OnGround(order),
         _ => Lie::Standing,
     };
 
@@ -1537,6 +1514,7 @@ mod tests {
             (Lie::Standing, STONES, 1),
         ]);
         assert!(dirt < GRASS_LAYER);
-        assert!(GRASS_LAYER + (GRASS_MATERIALS as u16) < tree);
+        let kinds = heatel::world::GRASS_MATERIALS * usize::from(u8::MAX);
+        assert!(usize::from(GRASS_LAYER) + kinds < usize::from(tree));
     }
 }

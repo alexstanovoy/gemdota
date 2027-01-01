@@ -12,7 +12,6 @@ mod decode;
 mod overridden;
 mod room;
 mod undecoded;
-mod unread;
 pub use decode::Decoded;
 pub(crate) mod stages;
 use std::{

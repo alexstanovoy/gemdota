@@ -1,7 +1,7 @@
 //! Keep values the format reader would otherwise reduce to a class name.
 //! Normalization is confined to the cook. Runtime instructions never see KV3.
 
-use super::{Operator, PreEmission, attributes, overridden, undecoded, unread};
+use super::{Operator, PreEmission, attributes, overridden, undecoded};
 use crate::{
     CpIndex, Force, Initializer, ModelAnimation, ModelParts, ModelVariable, Moment, Pick,
     RendererExtras, ScalarField, ScalarInput, ScalarMapping, ScalarSource, SequenceOrder,
@@ -153,9 +153,6 @@ impl Decoded {
         overridden::drop_overridden(&mut document);
         drop_previews(&mut document);
         let is_numbered = is_numbered(&document.root);
-        for key in ["m_PreEmissionOperators", "m_Operators"] {
-            normalize_groups(&mut document, key)?;
-        }
         normalize_operators(&mut document);
         normalize_names(&mut document);
         normalize_paths(&mut document);
@@ -242,12 +239,6 @@ impl Decoded {
                 {
                     decoded.initializers.insert(ordinal, init);
                 }
-            }
-            if matches!(stage.class, source::Initializer::StatusEffect(_))
-                && let Some(look) = undecoded::status_look(item)
-            {
-                let init = Initializer::StatusEffect(Box::new(look));
-                decoded.initializers.insert(ordinal, init);
             }
             if includes_water(item)
                 && let Some(Initializer::Ground(mut ground)) = attributes::initializer(&stage.class)
@@ -783,7 +774,7 @@ fn drawn_once(item: &Value) -> Value {
 const TOP_SPEED: f64 = 100_000.;
 
 /// Has the inputs come through that the reader has no kind for. The speed of a point is what a
-/// function of its own puts at a point nothing else reads. The others are left to [`unread`].
+/// function of its own puts at a point nothing else reads.
 fn normalize_inputs(document: &mut Document) {
     let mut speeds = BTreeMap::new();
     for list in ["m_Emitters", "m_Initializers", "m_Operators"] {
@@ -829,9 +820,6 @@ fn named(item: &Value, speeds: &mut BTreeMap<i64, i64>, depth: usize) -> Value {
     let mut function: Object = inputs
         .map(|(key, input)| (key.to_owned(), named(input, speeds, depth + 1)))
         .collect();
-    if let Some(name) = unread::name(item) {
-        function.insert("m_nType", name);
-    }
     if item.get("m_nType").and_then(Value::as_str) == Some("PF_TYPE_CONTROL_POINT_SPEED") {
         let point = item.get("m_nControlPoint").and_then(Value::as_i64);
         let spare = source::MAX_CONTROL_POINT as i64 - speeds.len() as i64;
@@ -897,46 +885,6 @@ fn blend(item: &Value) -> Option<[Value; 2]> {
         set("m_vInput1", None),
         set("m_vInput2", Some(item.get("m_flLerp")?)),
     ])
-}
-
-// Build 6997 uses both integers and literal float inputs for child groups.
-// PF_TYPE_LITERAL reads m_flLiteralValue regardless of inactive mapping fields,
-// like the typed float-input reader. Never truncate a dynamic or fractional group.
-fn normalize_groups(document: &mut Document, key: &str) -> Result<()> {
-    const FIELD: &str = "m_nChildGroupID";
-    let Value::Object(root) = &mut document.root else {
-        return Ok(());
-    };
-    let Some(items) = root.get(key).and_then(Value::as_array) else {
-        return Ok(());
-    };
-    let mut normalized = None;
-    for (i, item) in items.iter().enumerate() {
-        let Some(group) = item.get(FIELD).and_then(Value::as_object) else {
-            continue;
-        };
-        if item.get("m_bDisableOperator").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        let constant = group
-            .get("m_nType")
-            .is_none_or(|t| t.as_str() == Some("PF_TYPE_LITERAL"));
-        let literal = group
-            .get("m_flLiteralValue")
-            .map_or(Some(0.), Value::as_f64)
-            .filter(|n| constant && n.fract() == 0. && (-1.0..=65536.0).contains(n))
-            .ok_or_else(|| {
-                Error::malformed("vpcf", "m_nChildGroupID requires an integral literal")
-            })?;
-        let edited = normalized.get_or_insert_with(|| items.to_vec());
-        if let Value::Object(object) = &mut edited[i] {
-            object.insert(FIELD, Value::Int(literal as i64));
-        }
-    }
-    if let Some(items) = normalized {
-        root.insert(key, Value::Array(items));
-    }
-    Ok(())
 }
 
 pub(super) fn number(item: &Value, key: &str) -> Option<f32> {

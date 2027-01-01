@@ -61,25 +61,30 @@ pub(super) struct Standing {
     pub tint: [f64; 3],
 }
 
-/// The cards of a kind in a piece of the map, the farthest from the viewer first.
+/// The cards of a kind in a piece of the map, the farthest from the viewer first. The kinds are
+/// numbered through all the groups of the file.
 pub(super) type Pieces = BTreeMap<(usize, [i32; 2]), Vec<Standing>>;
 
 /// Where the grass of `file` stands in the layers of the world that `lumps` start with.
-pub(super) fn stand(file: &GrassFile, lumps: &[EntityLump], cuts: &[Cut; KINDS]) -> Pieces {
+pub(super) fn stand(file: &GrassFile, lumps: &[EntityLump], cuts: &[Cut]) -> Pieces {
     let shown = started_layers(lumps);
     let layers = file.layers.iter();
     let layers = layers.filter(|layer| layer.name.is_empty() || shown.contains(&*layer.name));
     let cards = scatter();
     let mut pieces = Pieces::new();
     for tile in layers.flat_map(|layer| &layer.tiles) {
+        let group = usize::from(tile.group) * KINDS;
         for (index, card) in cards.iter().enumerate() {
             let kind = index % KINDS;
-            let Some(standing) = place(tile, card, kind, cuts[kind]) else {
+            let Some(standing) = place(tile, card, kind, cuts[group + kind]) else {
                 continue;
             };
             let [x, y, _] = standing.corners[0];
             let piece = [x, y].map(|axis| libm::floor(fmul(axis, INV_PIECE_SIZE)) as i32);
-            pieces.entry((kind, piece)).or_default().push(standing);
+            pieces
+                .entry((group + kind, piece))
+                .or_default()
+                .push(standing);
         }
     }
     for cards in pieces.values_mut() {
@@ -282,7 +287,7 @@ mod tests {
     fn meadow(density: u8) -> GrassFile {
         const NAME: usize = 260;
         let mut bytes = Vec::new();
-        bytes.extend([2_u32, 1, 0].map(u32::to_le_bytes).concat());
+        bytes.extend([2_u32, 1, 1].map(u32::to_le_bytes).concat());
         bytes.resize(bytes.len() + (KINDS + 1) * NAME, 0);
         bytes.extend(1_u32.to_le_bytes());
         let rows = [

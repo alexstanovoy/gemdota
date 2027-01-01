@@ -191,15 +191,21 @@ impl Catalog {
             paths: Vec::new(),
             routing: Arc::new(routing),
         };
-        let names: BTreeMap<_, _> = graph
-            .event_names()
-            .map(|n| (n.to_ascii_lowercase(), n))
-            .collect();
+        // Only a name that is spelled in another way needs all of them in lower case.
+        let mut folded: Option<BTreeMap<String, &str>> = None;
+        let mut find = |wanted: &str| {
+            graph.event_name(wanted).or_else(|| {
+                let names = folded.get_or_insert_with(|| {
+                    let names = graph.event_names();
+                    names.map(|n| (n.to_ascii_lowercase(), n)).collect()
+                });
+                names.get(&wanted.to_ascii_lowercase()).copied()
+            })
+        };
         let mut pending = BTreeSet::new();
         for root in roots {
             pending.insert(
-                *names
-                    .get(&root.to_ascii_lowercase())
+                find(root)
                     .ok_or_else(|| AudioError::Validation(format!("unknown soundevent {root}")))?,
             );
         }
@@ -282,8 +288,8 @@ impl Catalog {
             let asked = bank.asked_of_event(stack);
             params.retain(|key, _| !tracks.contains_key(key) || asked.contains(key));
             for child in bank.targets(stack, &params)? {
-                if let Some(name) = names.get(&child.to_ascii_lowercase()) {
-                    pending.insert(*name);
+                if let Some(name) = find(child) {
+                    pending.insert(name);
                 }
             }
             bank.names

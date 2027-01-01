@@ -122,14 +122,13 @@ fn the_client_decoder_accepts_source_literal_group_operands_for_world_pings() {
 }
 
 #[test]
-fn a_system_is_cooked_though_a_field_that_does_not_matter_to_the_cooker_cannot_be_read() {
+fn a_system_whose_child_group_is_an_input_is_read_and_cooked() {
     let path =
         "particles/units/heroes/hero_largo/largo_amphibian_rhapsody_ui_background_feedback.vpcf";
     let install = super::install();
     install
         .resource(path, |r| {
-            let error = heatel::particle::System::read(r).unwrap_err();
-            assert!(error.to_string().contains("m_nChildGroupID"), "{error}");
+            heatel::particle::System::read(r)?;
             Ok(())
         })
         .unwrap();

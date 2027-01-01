@@ -83,8 +83,7 @@ pub(super) fn read(
 }
 
 /// Whether a system plays or picks animations on its models, which takes the models' own sources.
-/// Nothing else is asked of its data: `heatel` rejects a field, `m_nChildGroupID`, of twelve systems
-/// of build 7029, which has no bearing on this.
+/// Nothing else is asked of its data.
 fn uses_model_animations(data: &heatel::kv3::Document) -> bool {
     let is_enabled =
         |stage: &Value| stage.get("m_bDisableOperator").and_then(Value::as_bool) != Some(true);

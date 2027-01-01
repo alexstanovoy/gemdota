@@ -666,6 +666,8 @@ fn compound_matches(c: &CompoundSelector, p: Subject<'_>) -> bool {
             PseudoClass::DescendantFocus => s.descendant_focus,
             PseudoClass::ParentDisabled => s.parent_disabled,
             PseudoClass::Not(inner) => !compound_matches(inner, p),
+            // A subject does not know its place among its siblings yet.
+            PseudoClass::NthChild { .. } => false,
             PseudoClass::Other(key) => key == "activationdisabled" && s.disabled,
         })
 }

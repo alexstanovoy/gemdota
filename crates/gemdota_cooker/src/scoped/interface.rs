@@ -25,7 +25,7 @@ use gemdota_assets::{
     texture::{Class, Role},
 };
 use heatel::{
-    Budget,
+    Budget, entity,
     kv3::Value,
     panorama::{Panel as PanoramaPanel, read_layout_in},
 };
@@ -797,39 +797,16 @@ pub(super) fn discover_panorama_scene_refs(
 }
 
 fn parse_entity_vec3(entity: &Value, key: &str) -> Option<[f32; 3]> {
-    if let Some(arr) = entity.get(key).and_then(Value::f32_array::<3>) {
-        return arr.iter().all(|v| v.is_finite()).then_some(arr);
-    }
-    let text = entity.text(key)?;
-    let mut parts = text.split_ascii_whitespace();
-    let x = parts.next()?.parse::<f32>().ok()?;
-    let y = parts.next()?.parse::<f32>().ok()?;
-    let z = parts.next()?.parse::<f32>().ok()?;
-    (parts.next().is_none() && [x, y, z].iter().all(|v| v.is_finite())).then_some([x, y, z])
+    entity::vector(entity, key).map(|corner| corner.map(|axis| axis as f32))
 }
 
 fn parse_entity_f32(entity: &Value, keys: &[&str]) -> Option<f32> {
-    keys.iter().find_map(|&k| {
-        entity
-            .get(k)
-            .and_then(Value::finite_f32)
-            .or_else(|| entity.text(k).and_then(|s| s.parse::<f32>().ok()))
-            .filter(|v| v.is_finite())
-    })
+    let number = keys.iter().find_map(|key| entity::number(entity, key))?;
+    Some(number as f32)
 }
 
 fn parse_entity_bool(entity: &Value, keys: &[&str]) -> Option<bool> {
-    keys.iter().find_map(|&k| match entity.get(k) {
-        Some(Value::Bool(b)) => Some(*b),
-        Some(Value::Int(n)) => Some(*n != 0),
-        Some(Value::UInt(n)) => Some(*n != 0),
-        Some(Value::String(s)) => match s.trim() {
-            "1" | "true" | "True" | "TRUE" => Some(true),
-            "0" | "false" | "False" | "FALSE" => Some(false),
-            _ => None,
-        },
-        _ => None,
-    })
+    keys.iter().find_map(|key| entity::boolean(entity, key))
 }
 
 fn normalize_entity_targetname(raw: &str) -> &str {

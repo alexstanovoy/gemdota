@@ -22,7 +22,7 @@ gemdota_assets = { workspace = true, features = ["cache"] }
 gemdota_audio = { workspace = true, features = ["cook"] }
 gemdota_video.workspace = true
 gemdota_wire.workspace = true
-heatel = { workspace = true, features = ["world", "panorama", "particle", "talker", "physics", "shader", "locate"] }
+heatel = { workspace = true, features = ["world", "panorama", "particle", "talker", "locate"] }
 heatel_dota.workspace = true
 libm.workspace = true
 lz4_flex = { workspace = true, features = ["std", "safe-decode", "checked-decode", "safe-encode"] }

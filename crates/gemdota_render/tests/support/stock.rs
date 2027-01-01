@@ -218,7 +218,7 @@ impl Stock {
             mat.exponent = look.spec_exp;
             mat.specular = look.spec_color.map(|x| x * look.spec_scale);
             mat.rim = look.rim_color.map(|x| x * look.rim_scale);
-            mat.emission = look.glow_tint.map(|x| x * look.glow_scale);
+            mat.emission = [1.0; 3];
             if material.int("F_ALPHA_TEST") != 0 {
                 mat.cutoff = material.float("g_flAlphaTestReference").unwrap_or(0.5);
             }

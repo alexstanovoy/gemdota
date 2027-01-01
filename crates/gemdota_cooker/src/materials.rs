@@ -58,12 +58,23 @@ fn is_wind(slot: &str) -> bool {
 }
 
 // Source 2 shader semantics, including indexed terrain inputs (`g_tColor0..3`,
-// `g_tSpecular0..3`). `multiblend.vfx` and `global_lit_simple.vfx` mark
-// `g_tSpecular*` with `SrgbRead(true)`. Other parameters are linear data.
+// `g_tSpecular0..3`). What the shaders' own files mark with `SrgbRead(true)` and the client
+// samples is a colour: `g_tSpecular*` of `multiblend.vfx` and `global_lit_simple.vfx`, both
+// pictures of `ice_surface_dota.vfx`, and the speed of a scrolling surface. The rest is linear data.
 fn role(slot: &str) -> Role {
     match slot.trim_end_matches(|ch: char| ch.is_ascii_digit() || ch == '_') {
-        "g_tColor" | "g_tDetail" | "g_tCubeMap" | "g_tCubeMapExterior" | "g_tCubeMapInterior"
-        | "g_tSkyTexture" | "g_tAlbedo" | "g_tSelfIllum" | "g_tSpecular" => Role::Colour,
+        "g_tColor"
+        | "g_tDetail"
+        | "g_tCubeMap"
+        | "g_tCubeMapExterior"
+        | "g_tCubeMapInterior"
+        | "g_tSkyTexture"
+        | "g_tAlbedo"
+        | "g_tSelfIllum"
+        | "g_tSpecular"
+        | "g_tColorTranslucency"
+        | "g_tEnvironmentMap"
+        | "g_tScrollSpeed" => Role::Colour,
         "g_tNormal" | "g_tDetailNormal" => Role::Normal,
         "g_tDiffuseWarp"
         | "g_tFresnelWarp"
@@ -175,5 +186,22 @@ mod tests {
         }
         // It goes back to its start without an end.
         assert_eq!(settled(&[2, 0, 0]), None);
+    }
+
+    #[test]
+    fn shader_srgb_slots_are_classified_as_colour() {
+        for slot in [
+            "g_tColor",
+            "g_tColor0",
+            "g_tSpecular0",
+            "g_tColorTranslucency",
+            "g_tEnvironmentMap",
+            "g_tScrollSpeed",
+        ] {
+            assert_eq!(role(slot), Role::Colour, "{slot} should be Role::Colour");
+        }
+        assert_eq!(role("g_tNormal"), Role::Normal);
+        assert_eq!(role("g_tFresnelWarp"), Role::Lookup);
+        assert_eq!(role("g_tMasks1"), Role::Data);
     }
 }

@@ -270,6 +270,19 @@ fn mul(a: Value, b: Value) -> Value {
 fn blend(a: Value, b: Value, t: Value) -> Value {
     narrow(i64::from(a) + (((i64::from(b) - i64::from(a)) * i64::from(t)) >> 16))
 }
+/// The height at `x` of a ramp that is 1 between `b` and `c` and 0 outside `a` and `d`.
+fn ramp(corners: [Value; 4], x: Value) -> Value {
+    let ([a, b, c, d], x) = (corners.map(i64::from), i64::from(x));
+    if x <= a || x >= d {
+        0
+    } else if x < b {
+        narrow(((x - a) << 16) / (b - a))
+    } else if x > c {
+        narrow(((d - x) << 16) / (d - c))
+    } else {
+        1 << 16
+    }
+}
 
 struct Controller {
     low: Value,
@@ -286,6 +299,7 @@ enum Instruction {
     Div,
     Min,
     Max,
+    NWay(usize),
 }
 struct Rule {
     target: usize,
@@ -542,7 +556,8 @@ impl Rule {
                 Op::Const(v) => I::Number(fixed(v)?),
                 Op::Fetch1(i) if i < flex.controllers.len() => I::Controller(i),
                 Op::Fetch2(i) if i < flex.descs.len() => I::Target(i),
-                Op::Fetch1(_) | Op::Fetch2(_) => {
+                Op::NWay(i) if i < flex.controllers.len() => I::NWay(i),
+                Op::Fetch1(_) | Op::Fetch2(_) | Op::NWay(_) => {
                     return Err(DecodeError::InvalidFormat("invalid flex rule input"));
                 }
                 Op::Neg => I::Neg,
@@ -556,6 +571,8 @@ impl Rule {
             top = match step {
                 I::Number(_) | I::Controller(_) | I::Target(_) => top + 1,
                 I::Neg if top >= 1 => top,
+                I::NWay(_) if top >= 5 => top - 4,
+                I::NWay(_) => return Err(DecodeError::InvalidFormat("flex stack underflow")),
                 _ if top >= 2 => top - 1,
                 _ => return Err(DecodeError::InvalidFormat("flex stack underflow")),
             };
@@ -583,6 +600,12 @@ impl Rule {
                 I::Neg => {
                     n -= 1;
                     stack[n].saturating_neg()
+                }
+                I::NWay(i) => {
+                    n -= 5;
+                    let [a, b, c, d, at] = [0, 1, 2, 3, 4].map(|k| stack[n + k]);
+                    let chosen = usize::try_from(at >> 16).ok().and_then(|at| values.get(at));
+                    mul(ramp([a, b, c, d], chosen.map_or(0, |v| v.0)), values[i].0)
                 }
                 I::Add => binary(i32::saturating_add),
                 I::Sub => binary(i32::saturating_sub),
