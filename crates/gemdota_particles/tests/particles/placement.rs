@@ -4,7 +4,10 @@ use gemdota_particles::{
     BonePose, ControlPoint, ControlPoints, CpIndex, Hitbox, Hitboxes, Quat, Vec3,
     geometry::{Terrain, Trace},
 };
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 fn born(count: usize, initializers: &str) -> Written {
     Written::burst(count, &format!("m_Initializers = [ {initializers} ]"))
@@ -128,6 +131,51 @@ fn a_wall_pushes_what_is_born_beside_it_away() {
     assert_eq!(particles.vel(), [Vec3::NEG_X * 60.]);
 }
 
+/// Solid all around, so that every look ends where it began.
+#[derive(Debug, Default)]
+struct Buried {
+    looks: AtomicUsize,
+}
+
+impl Terrain for Buried {
+    fn trace(&self, start: Vec3, _: Vec3) -> Trace {
+        self.looks.fetch_add(1, Ordering::Relaxed);
+        Trace::Hit {
+            position: start,
+            normal: Vec3::Z,
+        }
+    }
+}
+
+#[test]
+fn a_push_that_looks_no_way_at_all_moves_nothing() {
+    for reach in [0., -48.] {
+        let still = format!(
+            r#"{{
+                _class = "C_INIT_InitialRepulsionVelocity" m_flTraceLength = {reach:?}
+                m_vecOutputMin = [ 1.0, 1.0, 1.0 ] m_vecOutputMax = [ 2.0, 2.0, 2.0 ]
+            }}"#
+        );
+        let mut points = placed(&[]);
+        points.set_terrain(Arc::new(Buried::default()));
+        let sim = born(1, &still).start(&points);
+        let particles = sim.root().particles();
+        assert_eq!(particles.pos(), [Vec3::ZERO], "{reach}");
+        assert_eq!(particles.vel(), [Vec3::ZERO], "{reach}");
+    }
+}
+
+/// All are born at one point, around which it is enough to look once.
+#[test]
+fn a_burst_looks_around_its_point_only_once() {
+    let ground = Arc::new(Buried::default());
+    let mut points = placed(&[]);
+    points.set_terrain(ground.clone());
+    let sim = born(50, PUSHED).start(&points);
+    assert_eq!(sim.root().particles().len(), 50);
+    assert_eq!(ground.looks.load(Ordering::Relaxed), 6);
+}
+
 #[test]
 fn a_child_takes_over_the_push_that_the_system_above_it_found() {
     let child = r#"{
@@ -161,6 +209,18 @@ fn sequences_with_weights_come_in_runs_or_by_chance() {
     assert_eq!(listed(entries, "m_bLinear = true"), [5, 5, 7, 5, 5, 7]);
     let entries = "{ m_nSequence = 3 m_flRelativeWeight = 0.0 }, { m_nSequence = 4 }";
     assert_eq!(listed(entries, "m_nSequenceMax = 9"), [4; 6]);
+}
+
+/// Each is a number, and all of them together are none.
+#[test]
+fn sequences_whose_weights_have_no_sum_are_refused() {
+    let heavy = "{ m_nSequence = 5 m_flRelativeWeight = 3e38 }";
+    let tree = born(
+        1,
+        &format!(r#"{{ _class = "C_INIT_RandomSequence" m_WeightedList = [ {heavy}, {heavy} ] }}"#),
+    );
+    let compiled = gemdota_particles::bridge::compile("root", &tree).expect("a system");
+    assert!(!compiled.coverage.program_complete());
 }
 
 const DRAWS_A_ROCK: &str = r#"

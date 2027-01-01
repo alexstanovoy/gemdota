@@ -238,6 +238,44 @@ fn a_signal_may_stand_for_a_death() {
     assert_eq!(heard(&signal, "KILLED", &[0.5, 0.9, 1.]), [0, 1, 1]);
 }
 
+/// Many that all tell of their deaths twice on the very step that they die.
+#[test]
+fn a_death_that_is_told_ahead_as_well_is_heard_once() {
+    const MANY: usize = 8;
+    let loud =
+        signal(r#"m_flRisingEdge = 1.0 m_nRisingEventType = "PARTICLE_EVENT_TYPE_MASK_KILLED""#);
+    let parent = format!(
+        r#"{{
+        m_nMaxParticles = {MANY}
+        m_flConstantLifespan = 0.3
+        m_Emitters = [ {{ _class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = {MANY} }} ]
+        m_Operators = [
+            {{
+                _class = "C_OP_SetFloat" m_nOutputField = 3
+                m_InputValue = {{
+                    m_nType = "PF_TYPE_PARTICLE_AGE_NORMALIZED" m_nMapType = "PF_MAP_TYPE_DIRECT"
+                }}
+            }},
+            {loud}, {loud}, {{ _class = "C_OP_Decay" }}
+        ]
+    }}"#
+    );
+    let child = emitter(
+        r#"_class = "C_OP_InstantaneousEmitter" m_nParticlesToEmit = 1
+           m_flInitFromKilledParentParticles = 1.0
+           m_nEventType = "PARTICLE_EVENT_TYPE_MASK_KILLED""#,
+    );
+    let points = ControlPoints::default();
+    let mut sim = Written::pair(&parent, &child).start(&points);
+    let room = sim.root().particles().storage_bytes();
+    advance(&mut sim, 200, &points);
+    assert_eq!(pool_below(&sim).len(), 0);
+    advance(&mut sim, 400, &points);
+    assert_eq!(sim.root().particles().len(), 0);
+    assert_eq!(pool_below(&sim).len(), MANY);
+    assert_eq!(sim.root().particles().storage_bytes(), room);
+}
+
 /// A child of group 1 with a particle that lives a tenth of a second.
 const SPARK: &str = r#"{
     m_nGroupID = 1
@@ -383,6 +421,21 @@ mod device {
             m_flInitFromKilledParentParticles = 1.0
             m_nEventType = "PARTICLE_EVENT_TYPE_MASK_USER_1""#;
         let tree = Written::pair(&signalling(&signals), &debris(emitter));
+        tree.match_devices(
+            &placed(&[(1, Vec3::ZERO)]),
+            &INSTANTS,
+            |_| vec![],
+            |at, points| {
+                let radius = if at % 700_000 < 400_000 { 1. } else { 0. };
+                points.clone_from(&placed(&[(1, Vec3::X * radius)]));
+            },
+        );
+    }
+
+    #[test]
+    fn a_signal_that_nobody_waits_for_matches_on_both_devices() {
+        let signals = signal("m_flRisingEdge = 0.8 m_flFallingEdge = 0.2");
+        let tree = Written(vec![("root", signalling(&signals))]);
         tree.match_devices(
             &placed(&[(1, Vec3::ZERO)]),
             &INSTANTS,

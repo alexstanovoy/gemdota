@@ -11,6 +11,7 @@ use crate::{
     math::particle_random,
     ops::*,
     pool::{Particle, ParticlePool},
+    repulsion::Looks,
     scalar::{Place, ScalarContext},
 };
 use std::{collections::BTreeMap, sync::Arc};
@@ -858,6 +859,7 @@ impl SystemInstance {
         } else {
             seconds(self.previous_step) as f32
         };
+        let mut looks = Looks::default();
         // Merge the sorted emitter sequences. Equal times keep declaration order.
         for slot in 0..births {
             let next = self
@@ -921,6 +923,11 @@ impl SystemInstance {
                     particle.missing_input = true;
                     break;
                 }
+                self.counts.invocations += 1;
+                if let Initializer::Repulsion(repulsion) = &stage.function {
+                    repulsion.apply(&mut particle, looks.push(repulsion, &self.points));
+                    continue;
+                }
                 stage.function.apply(
                     &mut particle,
                     &self.points,
@@ -935,7 +942,6 @@ impl SystemInstance {
                         subframe,
                     },
                 );
-                self.counts.invocations += 1;
             }
             particle.birth = since + birth;
             particle.record_birth(particle.step_time, flown);
@@ -947,11 +953,11 @@ impl SystemInstance {
             self.counts.emitted += 1;
         }
         self.points.place_between_steps(&positions, 1.);
-        self.leave_pushes();
+        self.leave_pushes(&mut looks);
     }
 
     /// Leaves the pushes that its initializers found to the children that go on with them.
-    fn leave_pushes(&mut self) {
+    fn leave_pushes(&mut self, looks: &mut Looks) {
         for stage in &self.definition.initializers {
             let Initializer::Repulsion(repulsion) = &stage.function else {
                 continue;
@@ -959,7 +965,7 @@ impl SystemInstance {
             let Some((group, cp)) = repulsion.children else {
                 continue;
             };
-            let (way, strength) = repulsion.push(&self.points);
+            let (way, strength) = looks.push(repulsion, &self.points);
             for child in &mut self.children {
                 if child.definition.group == group {
                     child.points.write_position(cp, way);

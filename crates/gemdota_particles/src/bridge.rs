@@ -468,7 +468,7 @@ impl<R: Resources> Compiler<'_, R> {
             if let Some(op) = decoded.operators.get(&ordinal) {
                 return Some((
                     op.reads(),
-                    op.scales_with_strength(),
+                    op.allows_ramps(),
                     Update::Particle(Box::new(op.clone())),
                 ));
             }
@@ -762,7 +762,7 @@ fn update(class: &source::Operator) -> Option<(CpMask, bool, Update)> {
     let op = attributes::operator(class)?;
     Some((
         op.reads(),
-        op.scales_with_strength(),
+        op.allows_ramps(),
         Update::Particle(Box::new(op)),
     ))
 }

@@ -6,6 +6,7 @@ use glam::{Quat, Vec3};
 use heatel::particle as source;
 
 use crate::{
+    attribute::Attribute,
     cp::{ControlPoints, CpIndex, CpMask, Skin},
     emit::EventSource,
     geometry::{Fall, Ground, Projection, Trace},
@@ -2145,7 +2146,7 @@ impl Initializer {
                 let way = particle.from_middle.normalize_or_zero();
                 particle.vel += way * rng.range(speed);
             }
-            Self::Repulsion(ref repulsion) => repulsion.apply(particle, points),
+            Self::Repulsion(ref repulsion) => repulsion.apply(particle, repulsion.push(points)),
             Self::RandomSequence { range, order } => {
                 particle.sequence = order.pick(range, particle.id, seed, rng);
             }
@@ -2866,6 +2867,17 @@ pub enum Force {
     },
 }
 
+/// The bounds of [`Operator::ClampScalar`], the second no less than the first. None unless both are
+/// finite: there is nothing to hold an attribute between then.
+pub(crate) fn held_between(
+    bounds: &[ScalarInput; 2],
+    at: &ScalarContext<'_>,
+    random: &mut SplitMix64,
+) -> Option<[f32; 2]> {
+    let [min, max] = bounds.each_ref().map(|bound| bound.eval(at, random));
+    (min.is_finite() && max.is_finite()).then(|| [min, max.max(min)])
+}
+
 /// The push of one particle that whirls what is around it, whole in its middle and none at its rim.
 fn whirl(place: Vec3, parent: &ParticlePool, source: usize, axis: Vec3, flips: bool) -> Vec3 {
     // The game turns the place of the particle round the middle of the world, and not its axis.
@@ -2876,7 +2888,12 @@ fn whirl(place: Vec3, parent: &ParticlePool, source: usize, axis: Vec3, flips: b
         parent.pos[source]
     };
     let away = place - middle;
-    let share = away.length() / (parent.radius[source] + 1e-5);
+    let rim = parent.radius[source] + 1e-5;
+    // Most are out of reach of most others.
+    if away.length_squared() >= rim * rim {
+        return Vec3::ZERO;
+    }
+    let share = away.length() / rim;
     let direction = away.normalize_or_zero();
     let outward = (direction - axis * direction.dot(axis)).normalize_or_zero();
     outward.cross(axis) * parent.alpha[source] * (1.0 - share * share).max(0.0)
@@ -3956,9 +3973,9 @@ impl Operator {
     }
 
     /// Whether a timing that ramps may stand: it scales what it does by the strength that gives,
-    /// or is known to run whole at any, as the plain alpha fades and what kills do. The others run
-    /// at full strength or not at all.
-    pub(crate) fn scales_with_strength(&self) -> bool {
+    /// or is known to run whole at any, as the plain alpha fades, what kills and what looks at
+    /// another particle do. The others run at full strength or not at all.
+    pub(crate) fn allows_ramps(&self) -> bool {
         matches!(
             self,
             Self::FadeIn { .. }
@@ -4019,6 +4036,10 @@ impl Operator {
     pub(crate) fn gives_color(&self) -> bool {
         match *self {
             Self::ShiftColor { .. } | Self::Lights(_) => true,
+            Self::Blend(ref blend) => blend.into == Attribute::Vector(VectorField::Color),
+            Self::Neighbor(ref neighbor) => {
+                neighbor.writes() == Attribute::Vector(VectorField::Color)
+            }
             Self::OscillateVector(ref oscillation) => oscillation.field == VectorField::Color,
             Self::ColorFade { field, .. }
             | Self::SetVector { field, .. }
@@ -4055,9 +4076,15 @@ impl Operator {
                 | Self::RemapSpeed { field, .. }
                 | Self::DistanceToCp { field, .. }
                 | Self::ScalePreviousDistance { field, .. }
-                | Self::ControlDistance { field, .. },
+                | Self::ControlDistance { field, .. }
+                | Self::PointVisibility { field, .. }
+                | Self::SwitchSequence { into: field, .. },
                 Pick::Scalar(wanted),
             ) => *field == wanted,
+            (Self::Switch(switch), _) => pick == Pick::Scalar(switch.into),
+            (Self::Blend(blend), _) => blend.into.is(pick),
+            // What ends lives makes none of them longer where they end by themselves.
+            (Self::Neighbor(neighbor), _) => !neighbor.kills() && neighbor.writes().is(pick),
             (
                 Self::Visibility {
                     field,
@@ -5189,9 +5216,10 @@ impl Operator {
             Self::ClampScalar { field, ref bounds } => {
                 let at = particle.scalar_context(context);
                 let mut rng = particle_random(context.seed, particle.pool.draw_key[index], ordinal);
-                let [min, max] = bounds.each_ref().map(|bound| bound.eval(&at, &mut rng));
-                let current = particle.attributes().get(field);
-                particle.set_scalar(field, current.clamp(min, max.max(min)));
+                if let Some([min, max]) = held_between(bounds, &at, &mut rng) {
+                    let current = particle.attributes().get(field);
+                    particle.set_scalar(field, current.clamp(min, max));
+                }
             }
             Self::ClampVector { field, min, max } => {
                 let held = particle.vector(field).clamp(min, max.max(min));

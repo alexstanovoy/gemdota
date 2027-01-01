@@ -14,7 +14,7 @@ use crate::{
 #[derive(serde::Serialize, Clone, Debug)]
 pub enum Neighbor {
     /// The attribute of the particle so many places on, or of the last there is that way
-    /// (`C_OP_ReadFromNeighboringParticle`).
+    /// (`C_OP_ReadFromNeighboringParticle`). The game does not let it know how strong it is.
     Read {
         from: Attribute,
         into: Attribute,
@@ -23,7 +23,8 @@ pub enum Neighbor {
         reach: ScalarInput,
         share: ScalarInput,
     },
-    /// The way from each particle to the next (`C_OP_PointVectorAtNextParticle`).
+    /// The way from each particle to the next (`C_OP_PointVectorAtNextParticle`). It does not know
+    /// how strong it is either.
     AimAtNext {
         field: VectorField,
         share: ScalarInput,
@@ -45,7 +46,7 @@ pub enum Neighbor {
 pub struct Keep {
     pub count: i32,
     pub scale: ScalarInput,
-    /// Seconds that one that is too many still lives.
+    /// Seconds that one that is too many still lives, and never less than none.
     pub delay: f32,
     /// Those that have lived for as long as they should go too.
     pub ends_lives: bool,
@@ -70,7 +71,6 @@ impl Neighbor {
     }
 
     /// The attribute it writes.
-    #[cfg(any(test, feature = "compute"))]
     pub(crate) fn writes(&self) -> Attribute {
         match self {
             Self::Read { into, .. } => *into,
@@ -101,8 +101,7 @@ impl Neighbor {
                     if reach > 0.0 && pool.pos[index].distance(pool.pos[source]) > reach {
                         continue;
                     }
-                    let share = (share * context.strength).clamp(0.0, 1.0);
-                    from.blend(pool, [source, index], [*into; 2], share);
+                    from.blend(pool, [source, index], [*into; 2], share.clamp(0.0, 1.0));
                 }
             }
             Self::AimAtNext { field, share } => aim(*field, share, pool, context, ordinal),
@@ -212,10 +211,10 @@ impl Keep {
                 surplus -= i64::from(!is_going);
             } else if surplus > 0 && !is_going {
                 surplus -= 1;
-                if self.delay == 0.0 {
-                    pool.dead[index] = true;
-                } else {
+                if self.delay > 0.0 {
                     pool.lifetime[index] = -(age + self.delay);
+                } else {
+                    pool.dead[index] = true;
                 }
             }
         }

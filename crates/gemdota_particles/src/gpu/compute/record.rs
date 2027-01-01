@@ -265,7 +265,6 @@ fn supports(op: &Op) -> bool {
             ..
         } => share.constant() == Some(1.0),
         Op::Decay
-        // The host tells the systems below, which take their births from it.
         | Op::Signal(_)
         | Op::BasicMovement { driven: None, .. }
         | Op::ControlDistance {
@@ -363,8 +362,7 @@ fn supports(op: &Op) -> bool {
         | Op::LerpScalar { field, .. }
         | Op::RampScalar { field, .. }
         | Op::OscillateScalar { field, .. }
-        | Op::OscillateScalarSimple { field, .. }
- => channel(*field).is_some(),
+        | Op::OscillateScalarSimple { field, .. } => channel(*field).is_some(),
         Op::ClampScalar { field, bounds } => {
             channel(*field).is_some() && bounds.iter().all(independent)
         }
@@ -855,6 +853,7 @@ impl Deferred {
                     self.rows[place].scalar(*field, mode(*method), value, birth, share, step);
                 }
             }
+            // Whole at any strength, as on the host.
             Neighbor::AimAtNext { .. } => {
                 let ways = pool.pos.windows(2);
                 let ways: Vec<_> = ways.map(|w| (w[1] - w[0]).normalize_or_zero()).collect();
@@ -884,6 +883,8 @@ impl Deferred {
             op.apply(p, ctx, ordinal);
         }
         match *op {
+            // Nobody waits for it, or the system would not be here.
+            Op::Signal(_) => {}
             Op::RadiusDecay { .. } | Op::AlphaDecay { .. } => op.apply(p, ctx, ordinal),
             Op::Switch(ref switch) => {
                 if switch.at.has_come(p, ctx) {
@@ -1237,8 +1238,9 @@ impl Deferred {
             }
             Op::ClampScalar { field, ref bounds } => {
                 let at = p.scalar_context(ctx);
-                let [min, max] = bounds.each_ref().map(|bound| bound.eval(&at, &mut rng));
-                row.scalar(field, 6., min, max.max(min), 1., 0.);
+                if let Some([min, max]) = crate::ops::held_between(bounds, &at, &mut rng) {
+                    row.scalar(field, 6., min, max, 1., 0.);
+                }
             }
             Op::LerpScalar {
                 field,

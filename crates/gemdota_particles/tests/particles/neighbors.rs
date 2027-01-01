@@ -70,6 +70,94 @@ fn a_particle_points_at_the_next_and_the_last_as_the_one_before_it() {
     assert_eq!(normals(1), alone.root().particles().normal());
 }
 
+/// The game does not tell either how strong it is, so they run whole while they rise.
+#[test]
+fn what_looks_at_another_particle_does_so_whole_at_any_strength() {
+    let half_risen = |operator: &str| {
+        let rises = format!("{{ {operator} m_flOpEndFadeInTime = 1.0 }}");
+        let points = ControlPoints::default();
+        let mut sim = row(3, &rises).start(&points);
+        advance(&mut sim, 500, &points);
+        sim
+    };
+    let aims = half_risen(r#"_class = "C_OP_PointVectorAtNextParticle""#);
+    assert_eq!(aims.root().particles().normal(), [Vec3::X; 3]);
+    let reads =
+        half_risen(r#"_class = "C_OP_ReadFromNeighboringParticle" m_flInterpolation = 0.5"#);
+    assert_eq!(reads.root().particles().radius(), [5., 15., 20.]);
+}
+
+/// Each lives a tenth of a second when it is born, and all but the first then for five.
+#[test]
+fn there_is_room_for_those_that_are_told_late_to_live_longer() {
+    let steady = r#"{
+        m_flMaximumTimeStep = 0.1
+        m_flConstantLifespan = 0.1
+        m_nMaxParticles = 500
+        m_Emitters = [ { _class = "C_OP_ContinuousEmitter" m_flEmitRate = 50.0 } ]
+        m_Operators = [
+            {
+                _class = "C_OP_RemapParticleCountToScalar" m_nFieldOutput = 1
+                m_nInputMax = 1 m_flOutputMin = 5.0 m_flOutputMax = 5.0
+            },
+            { _class = "C_OP_Decay" }
+        ]
+    }"#;
+    let points = ControlPoints::default();
+    let mut sim = Written(vec![("root", steady.to_owned())]).start(&points);
+    (1..=20).for_each(|tenth| advance(&mut sim, tenth * 100, &points));
+    assert_eq!(sim.root().counts().dropped, 0);
+    assert!(sim.root().particles().len() > 90);
+}
+
+#[test]
+fn whatever_gives_an_attribute_says_so() {
+    let operators = [
+        r#"_class = "C_OP_LerpToOtherAttribute" m_nFieldInput = 3"#,
+        r#"_class = "C_OP_ReadFromNeighboringParticle" m_nFieldInput = 3"#,
+        r#"_class = "C_OP_RemapParticleCountToScalar""#,
+        r#"_class = "C_OP_RemapScalarOnceTimed" m_nFieldInput = 3"#,
+        r#"_class = "C_OP_RemapCPVisibilityToScalar""#,
+    ];
+    for operator in operators {
+        for (field, is_alpha) in [(7, true), (16, true), (4, false)] {
+            let given = row(2, &format!("{{ {operator} m_nFieldOutput = {field} }}"));
+            assert_eq!(
+                given.compile().writes_alpha(),
+                is_alpha,
+                "{operator} {field}"
+            );
+        }
+    }
+}
+
+/// A shift of the colour starts from the one a particle was born with where nothing gives another.
+#[test]
+fn a_shift_starts_from_the_colour_that_something_of_other_particles_gave() {
+    let black =
+        r#"{ _class = "C_INIT_InitVec" m_nOutputField = 6 m_InputValue = [ 0.0, 0.0, 0.0 ] }"#;
+    for gives in [
+        r#"_class = "C_OP_LerpToOtherAttribute" m_nFieldInput = 21"#,
+        r#"_class = "C_OP_PointVectorAtNextParticle""#,
+        r#"_class = "C_OP_ReadFromNeighboringParticle" m_nFieldInput = 21"#,
+    ] {
+        let rest = format!(
+            r#"m_Initializers = [
+                {black},
+                {{ _class = "C_INIT_InitVec" m_nOutputField = 21 m_InputValue = [ 1.0, 0.0, 0.0 ] }},
+                {{ _class = "C_INIT_CreateWithinSphere" m_fRadiusMax = 9.0 }}
+            ]
+            m_Operators = [
+                {{ {gives} m_nFieldOutput = 6 }},
+                {{ _class = "C_OP_ColorAdjustHSL" }}
+            ]"#
+        );
+        let sim = Written::burst(2, &rest).start(&ControlPoints::default());
+        let colour = sim.root().particles().color_rgb()[0];
+        assert_ne!(colour, Vec3::ZERO, "{gives}");
+    }
+}
+
 #[test]
 fn the_place_of_a_particle_is_mapped_onto_an_attribute() {
     const NUMBER: &str = r#"_class = "C_OP_RemapParticleCountToScalar"
@@ -112,6 +200,17 @@ fn one_that_is_too_many_goes_after_its_delay() {
     }
     advance(&mut sim, 1_100, &points);
     advance(&mut sim, 1_200, &points);
+    assert_eq!(sim.root().particles().radius(), [20., 30.]);
+}
+
+#[test]
+fn one_that_is_too_many_goes_at_once_if_its_delay_is_below_none() {
+    let keep = r#"{
+        _class = "C_OP_DecayMaintainCount" m_nParticlesToMaintain = 2 m_flDecayDelay = -9.0
+    }"#;
+    let points = ControlPoints::default();
+    let mut sim = row(4, keep).start(&points);
+    advance(&mut sim, 100, &points);
     assert_eq!(sim.root().particles().radius(), [20., 30.]);
 }
 
@@ -263,6 +362,15 @@ mod device {
     }
 
     #[test]
+    fn ways_to_the_next_particle_match_on_both_devices_while_they_rise_and_fall() {
+        let aim = r#"{
+            _class = "C_OP_PointVectorAtNextParticle"
+            m_flOpEndFadeInTime = 0.6 m_flOpStartFadeOutTime = 0.9 m_flOpEndFadeOutTime = 1.2
+        }"#;
+        matches(&row(7, &format!("{MOVES}, {aim}")));
+    }
+
+    #[test]
     fn numbers_of_places_match_on_both_devices() {
         for keys in [
             "",
@@ -323,6 +431,26 @@ mod device {
             let child = format!("m_Operators = [ {{ {operator} }} ]");
             let child = Written::burst(5, &child).0[0].1.clone();
             matches(&Written::pair(&row(4, MOVES).0[0].1, &child));
+        }
+    }
+
+    /// The first of the parents face one way and the last the other.
+    #[test]
+    fn whirls_of_parents_that_are_turned_late_match_on_both_devices() {
+        let child = format!(
+            r#"{ROW} m_Operators = [ {MOVES} ] m_ForceGenerators = [
+                {{ _class = "C_OP_ParentVortices" m_flForceScale = 700.0 m_bFlipBasedOnYaw = true }}
+            ]"#
+        );
+        let child = Written::burst(6, &child).0[0].1.clone();
+        for turns in [
+            r#"_class = "C_OP_RemapParticleCountToScalar" m_nInputMax = 3 m_flOutputMax = 6.0"#,
+            r#"_class = "C_OP_LerpToOtherAttribute" m_nFieldInput = 3"#,
+            r#"_class = "C_OP_RemapScalarOnceTimed" m_nFieldInput = 3 m_flRemapTime = 0.2
+               m_flInputMax = 30.0 m_flOutputMax = 6.0"#,
+        ] {
+            let parent = row(4, &format!("{MOVES}, {{ {turns} m_nFieldOutput = 12 }}"));
+            matches(&Written::pair(&parent.0[0].1, &child));
         }
     }
 

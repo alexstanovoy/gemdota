@@ -42,6 +42,9 @@ impl Repulsion {
             let strength = self.cp.next().map_or(0.0, |cp| points[cp].pos.x);
             return (origin, strength);
         }
+        if self.reach <= 0.0 || !self.reach.is_finite() {
+            return (Vec3::ZERO, 0.0);
+        }
         let axes = [Vec3::X, Vec3::Y, Vec3::Z];
         let mut push = Vec3::ZERO;
         let mut strength = 0.0;
@@ -59,8 +62,7 @@ impl Repulsion {
     }
 
     /// The game moves the particle on from where it was, so it goes on at that step each frame.
-    pub(crate) fn apply(&self, particle: &mut Particle, points: &ControlPoints) {
-        let (way, strength) = self.push(points);
+    pub(crate) fn apply(&self, particle: &mut Particle, (way, strength): (Vec3, f32)) {
         let [low, high] = self.bounds;
         let size = if self.is_proportional {
             particle.radius
@@ -70,5 +72,43 @@ impl Repulsion {
         let step = lerp_vec(low, high, strength) * way * size;
         particle.pos += step;
         particle.vel += step * DRAWN_FRAMES;
+    }
+}
+
+/// What was found around points. To look around one takes six traces, and most particles of a burst
+/// are born while their point stands still.
+#[derive(Default)]
+pub(crate) struct Looks(Vec<Look>);
+
+struct Look {
+    cp: CpIndex,
+    reach: f32,
+    origin: Vec3,
+    push: (Vec3, f32),
+}
+
+impl Looks {
+    /// The same as [`Repulsion::push`], which it asks only where the point has not been yet.
+    pub(crate) fn push(&mut self, of: &Repulsion, points: &ControlPoints) -> (Vec3, f32) {
+        if of.is_inherited {
+            return of.push(points);
+        }
+        let origin = points[of.cp].pos;
+        let same = |look: &&mut Look| look.cp == of.cp && look.reach == of.reach;
+        let known = self.0.iter_mut().find(same);
+        if let Some(look) = known.as_ref().filter(|look| look.origin == origin) {
+            return look.push;
+        }
+        let push = of.push(points);
+        match known {
+            Some(look) => (look.origin, look.push) = (origin, push),
+            None => self.0.push(Look {
+                cp: of.cp,
+                reach: of.reach,
+                origin,
+                push,
+            }),
+        }
+        push
     }
 }

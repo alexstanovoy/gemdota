@@ -188,8 +188,15 @@ fn a_number_that_varies_is_drawn_anew_in_each_step_and_the_same_every_time() {
     assert_eq!(kept, [kept[0]; 4]);
 }
 
-#[test]
-fn an_attribute_is_held_between_bounds_that_a_point_gives() {
+const NO_BOUNDS: [(f32, f32); 4] = [
+    (f32::NAN, 0.5),
+    (0.5, f32::NAN),
+    (f32::NEG_INFINITY, 0.5),
+    (0.5, f32::INFINITY),
+];
+
+/// Holds the radius between what the first point has for x and for y.
+fn bounded() -> String {
     let from = |component: u8| {
         format!(
             r#"{{
@@ -198,17 +205,31 @@ fn an_attribute_is_held_between_bounds_that_a_point_gives() {
             }}"#
         )
     };
-    let clamp = format!(
+    format!(
         r#"_class = "C_OP_ClampScalar" m_nFieldOutput = 3 m_flOutputMin = {} m_flOutputMax = {}"#,
         from(0),
         from(1)
-    );
+    )
+}
+
+#[test]
+fn an_attribute_is_held_between_bounds_that_a_point_gives() {
     let held = |bounds: Vec3| {
-        let sim = sized(NUMBER, &operator(&clamp)).start(&placed(&[(1, bounds)]));
+        let sim = sized(NUMBER, &operator(&bounded())).start(&placed(&[(1, bounds)]));
         sim.root().particles().radius().to_vec()
     };
     assert_eq!(held(Vec3::new(0.25, 0.75, 0.)), [0.25, 0.75]);
     assert_eq!(held(Vec3::new(3., 9., 0.)), [3., 3.]);
+}
+
+/// A point far beyond all numbers says nothing of where an attribute belongs.
+#[test]
+fn an_attribute_is_left_alone_by_bounds_that_are_no_numbers() {
+    let tree = sized(NUMBER, &operator(&bounded()));
+    for (low, high) in NO_BOUNDS {
+        let sim = tree.start(&placed(&[(1, Vec3::new(low, high, 0.))]));
+        assert_eq!(sim.root().particles().radius(), [0., 1.], "{low} {high}");
+    }
 }
 
 /// That moves only the ages at which a function itself fades, and this one never does.
@@ -279,6 +300,17 @@ mod device {
                     Vec3::X * (at as f32 * 1e-6),
                     gemdota_particles::Quat::IDENTITY,
                 );
+            });
+        }
+    }
+
+    #[test]
+    fn bounds_match_on_both_devices_even_if_they_are_no_numbers() {
+        for (low, high) in NO_BOUNDS.into_iter().chain([(0.2, 0.6), (3., 2.)]) {
+            matches(&format!("{{ {} }}", bounded()), |at, points| {
+                if at >= 340_000 {
+                    points.clone_from(&placed(&[(1, Vec3::new(low, high, 0.))]));
+                }
             });
         }
     }

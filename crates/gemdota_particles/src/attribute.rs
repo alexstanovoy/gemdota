@@ -5,6 +5,7 @@ use crate::{
     math::{lerp, lerp_vec, particle_random},
     ops::{OperatorContext, ParticleStep, ScalarField, VectorField},
     pool::ParticlePool,
+    render::Pick,
     scalar::ScalarInput,
 };
 
@@ -22,6 +23,10 @@ impl Attribute {
             (self, other),
             (Self::Scalar(_), Self::Scalar(_)) | (Self::Vector(_), Self::Vector(_))
         )
+    }
+
+    pub(crate) fn is(self, pick: Pick) -> bool {
+        matches!((self, pick), (Self::Scalar(held), Pick::Scalar(wanted)) if held == wanted)
     }
 
     /// Gives the second of `fields` of the particle at `index` what is a share of the way from the

@@ -418,7 +418,7 @@ fn neighbor(name: &str, item: &Value) -> Option<Neighbor> {
             Neighbor::Keep(Keep {
                 count: whole(item, "m_nParticlesToMaintain", 100)?,
                 scale: input("m_flScale", 1.0)?,
-                delay: literal(item, "m_flDecayDelay", 0.0)?,
+                delay: literal(item, "m_flDecayDelay", 0.0)?.max(0.0),
                 ends_lives: flag(item, "m_bLifespanDecay", true),
                 newest_first: flag(item, "m_bKillNewest", false),
             })
@@ -781,7 +781,8 @@ fn weighted_sequence(item: &Value) -> Option<Initializer> {
     let entries = item.get("m_WeightedList")?.as_array()?.iter();
     let sequences: Vec<_> = entries.map(entry).collect::<Option<_>>()?;
     let whole: f32 = sequences.iter().map(|(_, weight)| weight).sum();
-    (whole > 0.0).then_some(Initializer::WeightedSequence {
+    let is_a_sum = whole > 0.0 && whole.is_finite();
+    is_a_sum.then_some(Initializer::WeightedSequence {
         sequences: sequences.into(),
         is_linear: flag(item, "m_bLinear", false),
     })

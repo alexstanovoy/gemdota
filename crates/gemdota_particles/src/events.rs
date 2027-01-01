@@ -143,9 +143,17 @@ impl ParticlePool {
         let mut all = std::mem::take(&mut self.heard);
         for heard in &mut all {
             if heard.event == ParticleEvent::Killed {
-                let dead = (0..self.len()).filter(|&index| self.dead[index]);
-                heard.slots.extend(dead.map(|index| index as u32));
-                // One may be told of its death ahead of it. They are found by their numbers.
+                // One may be told of its death ahead of it, and by several, and dies only once.
+                heard.slots.sort_unstable();
+                heard.slots.dedup();
+                let told = heard.slots.len();
+                for index in (0..self.len()).filter(|&index| self.dead[index]) {
+                    let index = index as u32;
+                    if heard.slots[..told].binary_search(&index).is_err() {
+                        heard.slots.push(index);
+                    }
+                }
+                // They are found by their numbers.
                 heard.slots.sort_unstable();
             }
             heard.particles.clear();
