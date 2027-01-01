@@ -100,7 +100,7 @@ class SemanticGateRules(unittest.TestCase):
             ("crates/gemdota_audio/data/criteria.tsv", {"audio"}, ()),
             ("crates/gemdota_audio/data/talker.tsv", {"audio"}, ()),
             ("crates/gemdota_anim/src/blend.rs", {"bodies", "anim"}, ()),
-            ("crates/gemdota_client/data/hidden_body.tsv", {"bodies", "anim"}, ()),
+            ("crates/gemdota_client/data/airborne_poses.tsv", {"bodies", "anim"}, ()),
             ("crates/gemdota_cooker/data/bodies.tsv", {"bodies", "anim"}, ()),
             ("crates/gemdota_cooker/data/gestures.tsv", {"bodies", "anim"}, ()),
             ("crates/gemdota_cooker/src/models.rs", {"cooker", "bodies", "anim"}, ("gemdota_cooker/lib:gemdota_cooker",)),

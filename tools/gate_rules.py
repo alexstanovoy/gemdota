@@ -125,7 +125,7 @@ SCENARIO_RULES: tuple[Rule, ...] = (
     Rule("bodies-anim",
          r"crates/gemdota_anim/src/.*|crates/gemdota_client/src/(?:cast|forms)(?:/.*|\.rs)"
          r"|crates/gemdota_client/src/(?:face|expression)\.rs|crates/gemdota_cooker/data/(?:bodies|gestures|forms)\.tsv"
-         r"|crates/gemdota_client/data/(?:airborne_poses|hero_mimic|hidden_body|opaque_invis)\.tsv|crates/gemdota_engine/data/visual_lift\.tsv",
+         r"|crates/gemdota_client/data/(?:airborne_poses|hero_mimic|opaque_invis)\.tsv|crates/gemdota_engine/data/visual_lift\.tsv",
          showcase=True, areas=("bodies", "anim"), reason="animation, body, or gesture data changed"),
 
     # --- Fog, Lighting, Camera, Trees ---
