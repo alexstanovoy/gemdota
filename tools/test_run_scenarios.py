@@ -762,6 +762,84 @@ class StandaloneCli(unittest.TestCase):
         runs = [json.loads(line) for line in self.trace.read_text().splitlines()]
         self.assertEqual(runs, [{"bin": "cooker", "args": ["--include-ignored"], "no_browser": "1"}])
 
+    def test_selective_exact_tests_batch_by_top_level_module_and_skip_open_red(self):
+        binary = Path("/target/deps/scenarios-0123456789abcdef")
+        all_tests = [
+            "scenarios::hud::a",
+            "scenarios::hud::b",
+            "scenarios::hud::c",
+            "scenarios::fx::one",
+            "scenarios::fx::two",
+            "scenarios::fx::red_broken",
+            "scenarios::audio::play",
+        ]
+        # Partial exact selection across two modules spawns 2 batched units (NOT 4 separate processes!).
+        exact = ["scenarios::hud::a", "scenarios::hud::c", "scenarios::fx::one", "scenarios::fx::two"]
+        units = {u.key: u for u in run_scenarios.native_units_from_list(binary, all_tests, exact_tests=exact)}
+        self.assertEqual(sorted(units), ["scenarios::fx::", "scenarios::hud::"])
+        self.assertEqual(
+            units["scenarios::hud::"].command,
+            (str(binary), "--exact", "scenarios::hud::a", "scenarios::hud::c", "--include-ignored", "--test-threads=4"),
+        )
+        self.assertEqual(
+            units["scenarios::fx::"].command,
+            (str(binary), "--exact", "scenarios::fx::one", "scenarios::fx::two", "--include-ignored", "--test-threads=4"),
+        )
+
+        # Open RED skip omits the RED test in normal module runs while leaving clean modules untouched.
+        normal = {
+            u.key: u
+            for u in run_scenarios.native_units_from_list(binary, all_tests, skip_tests=("scenarios::fx::red_broken",))
+        }
+        self.assertEqual(
+            normal["scenarios::audio::"].command,
+            (str(binary), "scenarios::audio::", "--include-ignored", "--test-threads=4"),
+        )
+        self.assertEqual(
+            normal["scenarios::fx::"].command,
+            (str(binary), "--exact", "scenarios::fx::one", "scenarios::fx::two", "--include-ignored", "--test-threads=4"),
+        )
+
+    def test_red_open_units_and_still_red_verification(self):
+        import red_ledger
+
+        binary = Path("/target/deps/scenarios-0123456789abcdef")
+        all_tests = ["scenarios::fx::red_a", "scenarios::fx::red_b", "scenarios::fx::green"]
+        open_rows = [
+            red_ledger.RedEntry("RED-1", "OPEN", "fx", "crates/gemdota_e2e/tests/scenarios/fx.rs", "red_a", 2, "a"),
+            red_ledger.RedEntry("RED-2", "OPEN", "fx", "crates/gemdota_e2e/tests/scenarios/fx.rs", "red_b", 5, "b"),
+        ]
+        units, expected = run_scenarios.red_open_units_from_list(binary, all_tests, open_rows)
+        self.assertEqual(len(units), 1)
+        self.assertEqual(
+            units[0].command,
+            (str(binary), "--exact", "scenarios::fx::red_a", "scenarios::fx::red_b", "--ignored", "--test-threads=4"),
+        )
+        self.assertEqual(expected["scenarios::fx::"], ("scenarios::fx::red_a", "scenarios::fx::red_b"))
+
+        log = self.root / "red.log"
+        log.write_text("test scenarios::fx::red_a ... FAILED\ntest scenarios::fx::red_b ... FAILED\n")
+        self.assertIsNone(run_scenarios.still_red_problem(log, expected["scenarios::fx::"]))
+
+        log.write_text("test scenarios::fx::red_a ... ok\ntest scenarios::fx::red_b ... FAILED\n")
+        problem = run_scenarios.still_red_problem(log, expected["scenarios::fx::"])
+        self.assertIsNotNone(problem)
+        self.assertIn("passed unexpectedly", problem)
+        self.assertIn("scenarios::fx::red_a", problem)
+
+    def test_cli_list_selection_for_showcase_hero_kind_area_and_red_open(self):
+        for args in (
+            ("--showcase", "--list-selection"),
+            ("--hero", "axe", "--list-selection"),
+            ("--kind", "building", "--list-selection"),
+            ("--area", "hud", "--list-selection"),
+            ("--red-open", "--list-selection"),
+        ):
+            with self.subTest(args=args):
+                done = self.run_cli(*args)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertIn("selection:", done.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

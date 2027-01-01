@@ -468,14 +468,14 @@ class Runner:
                 raise RuntimeError(bindgen_error)
             return run_scenarios.browser_units(
                 artifact.path, cwd=artifact.manifest_dir or ROOT, env=environment, memory=step.memory,
-                gpu_memory=step.gpu_memory, manifest_dir=artifact.manifest_dir,
+                gpu_memory=step.gpu_memory, manifest_dir=artifact.manifest_dir, root=ROOT,
                 stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
             )
         if step.per_unit_mode == "native":
             artifact = run_scenarios.parse_scenarios_artifact(build_output, root=ROOT)
             return run_scenarios.native_units(
                 artifact.path, cwd=artifact.manifest_dir or ROOT, env=environment, memory=step.memory,
-                gpu_memory=step.gpu_memory, manifest_dir=artifact.manifest_dir,
+                gpu_memory=step.gpu_memory, manifest_dir=artifact.manifest_dir, root=ROOT,
                 stop_fds=(self.stopped,), step_seconds=STEP_SECONDS, stop_seconds=STOP_SECONDS,
             )
         if step.per_unit_mode == "tests":
@@ -677,6 +677,7 @@ def parse(argv: list[str]) -> argparse.Namespace:
     crates.add_argument("--all", action="store_true", help="check every crate, as full does")
     parser.add_argument("--again", "--no-cache", action="store_true", help="run what passed already with this very tree as well")
     parser.add_argument("--dry-run", action="store_true", help="say what would run and run nothing")
+    parser.add_argument("--plan", action="store_true", help="print every selected rule, scenario, and step with reasons, and run nothing")
     parser.add_argument("--only", action="append", default=[], metavar="STEP", help="run this step, and the builds it needs, to iterate on it; may be "
                         "given again; never a pass")
     options = parser.parse_args(argv)
@@ -747,7 +748,8 @@ def gate(options: argparse.Namespace) -> int:
     new_beside = [source.name for source in unproven]
     worked_beside = [source.name for source in unproven if source.is_worked_on()]
     scope = gate_scope.scope(options.tier, options.base, options.all, worked_beside)  # after the tree, so no later change goes unseen
-    choice = gate_targets.choose(scope.changed, scope.workspace, ROOT) if is_quick else None
+    preview = options.dry_run or options.plan
+    choice = gate_targets.choose(scope.changed, scope.workspace, ROOT, base=options.base) if is_quick else None
     if choice is not None:
         steps = of_every_crate = gate_targets.steps(ROOT, scope, choice, options.wasm)
     else:
@@ -757,28 +759,32 @@ def gate(options: argparse.Namespace) -> int:
     logs = SCRATCH / options.tier
     logs.mkdir(parents=True, exist_ok=True)
     passed = Passed(known / "gate-passed", hashlib.sha256((tree + machine).encode()).hexdigest())
-    governor = None if options.dry_run else gate_machine.governor()
-    with contextlib.closing(Runner(steps, passed, tree, machine, logs, options.again, options.dry_run, governor)) as runner:
+    governor = None if preview else gate_machine.governor()
+    with contextlib.closing(Runner(steps, passed, tree, machine, logs, options.again, preview, governor)) as runner:
         due = [step for step in steps if step.name in names and runner.due(step)]
-        if due and not options.dry_run:
+        if due and not preview:
             needs_an_install(due)
             needs_the_machine_alone(due, governor)
         print(f"gate: {options.tier} of tree {tree[:12]}\n  crates  {scope.reason}", flush=True)
-        told = choice.told() if choice is not None else []
-        for line in (*told[:SHOWN_FILES], *([f"        and {len(told) - SHOWN_FILES} more"] if len(told) > SHOWN_FILES else [])):
+        told = choice.told(detailed=options.plan) if choice is not None else []
+        if options.plan:
+            shown = told
+        else:
+            shown = [*told[:SHOWN_FILES], *([f"        and {len(told) - SHOWN_FILES} more"] if len(told) > SHOWN_FILES else [])]
+        for line in shown:
             print(f"  {line}", flush=True)
         if new_beside and not scope.is_whole:
             print(f"  --      no gate of every crate has passed yet with {', '.join(new_beside)} as they are here: --all checks what a change there can "
                   "break", flush=True)
         with stopped_by_signals(runner), tempfile.TemporaryDirectory(dir=SCRATCH) as scratch:
             audit = BuildAudit(governor, Path(scratch))
-            missing = "nothing to build" if options.dry_run or not due else audit.begin()
+            missing = "nothing to build" if preview or not due else audit.begin()
             if runner.run(names) and missing is None:
                 runner.take(audit.step())
-            elif missing is not None and due and not options.dry_run:
+            elif missing is not None and due and not preview:
                 print(f"  --      build-audit: skipped ({missing})")
         status = conclude(options, runner, scope, time.monotonic() - began)
-    if status == 0 and scope.is_whole and not options.dry_run and not is_quick:
+    if status == 0 and scope.is_whole and not preview and not is_quick:
         beside.add(options.tier)
     return status
 
@@ -790,8 +796,9 @@ def conclude(options: argparse.Namespace, runner: Runner, scope: gate_scope.Scop
     if failure is not None:
         print(f"{failure}\ngate: what passed is remembered: the next run goes on from here ({told})")
         return 1
-    if options.dry_run:
-        print(f"gate: a dry run of {options.tier}: {len(tally.ran)} steps would run, {len(tally.reused)} had passed")
+    if options.dry_run or options.plan:
+        kind = "plan for" if options.plan else "a dry run of"
+        print(f"gate: {kind} {options.tier}: {len(tally.ran)} steps would run, {len(tally.reused)} had passed")
         return 0
     if options.only:
         print(f"GATE-PARTIAL {options.tier}: only {', '.join(options.only)} ({told}): that is not a pass")

@@ -76,7 +76,8 @@ class Wanted:
     """A few tests of a test binary."""
 
     binary: str  # as tools/run_scenarios.py names it: gemdota_ui/test:ui
-    modules: tuple[Module, ...] = ()  # all tests of the binary if there are none
+    modules: tuple[Module, ...] = ()  # all tests of the binary if neither modules nor tests are set
+    tests: tuple[str, ...] = ()  # exact test names (batched per top-level module)
 
 
 @dataclass(frozen=True)
@@ -180,12 +181,14 @@ def tool_steps(root: Path) -> list[Step]:
 
 
 def static_steps() -> list[Step]:
-    def python(name: str, script: str) -> Step:
-        return Step(name, STATIC, ("python3", "-B", script))
+    def python(name: str, script: str, *args: str) -> Step:
+        return Step(name, STATIC, ("python3", "-B", script, *args))
 
     return [
         python("gates", "tools/gates.py"),
         python("no-wall-clock-tests", "tools/no_wall_clock_tests.py"),
+        python("red-ledger", "tools/red_ledger.py", "check"),
+        python("showcase-valid", "tools/scenario_index.py", "--validate-showcase"),
         Step("check-product", STATIC, ("tools/check-product",)),
         Step("deny", STATIC, ("cargo", "deny", "check")),
         Step("fmt", STATIC, ("cargo", "fmt", "--", "--check")),
@@ -266,8 +269,8 @@ def wanted_steps(scope: "Scope", wanted: tuple[Wanted, ...], part: str) -> list[
     flags = dict.fromkeys(("--lib",) if kind == "lib" else (f"--{kind}", name) for kind, name in targets)  # cargo takes --lib once, for all
     chosen = (word for flag in flags for word in flag)
     build = (*cargo_test(scope, crates, no_run=True), *chosen, "--no-run", "--message-format=json-render-diagnostics")
-    shown = tuple(word for each in wanted for word in (each.binary, *(module.path for module in each.modules)))
-    looks_at = (PICTURES,) if f"{END_TO_END}/test:{SCENARIOS}" in shown else ()
+    shown = tuple(word for each in wanted for word in (each.binary, *(module.path for module in each.modules), *each.tests))
+    looks_at = (PICTURES,) if any(each.binary == f"{END_TO_END}/test:{SCENARIOS}" for each in wanted) else ()
     return [
         Step("pregate-build", "tests", build, builds_for=("pregate-tests",), json_stdout=True),
         Step("pregate-tests", "tests", shown, environment=NO_BROWSER | FREED_IS_GIVEN_BACK, needs_install=True, takes=looks_at,

@@ -22,7 +22,8 @@ import gate_machine
 import gate_steps
 from gate_steps import MEASURED, STATIC as STATIC_LANE, Step
 
-OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_scope.py", "gate_steps.py", "gate_targets.py", "precheck", "run_scenarios.py")
+OWN = ("browser.py", "gate", "gate_flow.py", "gate_machine.py", "gate_rules.py", "gate_scope.py", "gate_steps.py", "gate_targets.py", "precheck", "red_ledger.py", "run_scenarios.py", "scenario_index.py")
+STAND_IN_MODULES = frozenset({"red_ledger.py", "scenario_index.py"})
 STAND_INS = ("tools/bench_transitions.py", "tools/check-product", "tools/gates.py", "tools/no_wall_clock_tests.py", "tools/product",
              "tools/test_gates.py", "tools/test_other.py", "crates/gemdota_web/audio/probe/check.py")
 # The crates of the scratch workspace: the manifest of each, and its sources.
@@ -208,6 +209,7 @@ BROWSER_SCENARIO_CALLS = (
 )
 STANDARD: dict[str, str | tuple[str, ...]] = {
     "test-gates": "test_gates.py", "test-other": "test_other.py", "gates": "gates.py", "no-wall-clock-tests": "no_wall_clock_tests.py",
+    "red-ledger": "red_ledger.py check", "showcase-valid": "scenario_index.py --validate-showcase",
     "check-product": "check-product", "deny": "cargo deny check", "fmt": "cargo fmt -- --check",
     "scenarios-build": f"{TESTS_NO_RUN} --test scenarios --no-run --message-format=json-render-diagnostics",
     "scenarios": NATIVE_SCENARIO_CALLS,
@@ -233,7 +235,7 @@ FULL: dict[str, str | tuple[str, ...]] = WASM_CHECK | {
     "sound-cost": f"{TESTS} --test audio -- --include-ignored --nocapture {COST}",
 }
 ALL = len(STANDARD)
-STATIC = {name: STANDARD[name] for name in ("gates", "no-wall-clock-tests", "check-product", "deny", "fmt")}
+STATIC = {name: STANDARD[name] for name in ("gates", "no-wall-clock-tests", "red-ledger", "showcase-valid", "check-product", "deny", "fmt")}
 LINT = {"clippy": STANDARD["clippy"]}
 IN_A_BROWSER = {"browser-tests", "browser-units", "audio-probe", "transitions"}
 # What would let a step pass that does not pass for anybody else.
@@ -260,7 +262,13 @@ class GateRepository(unittest.TestCase):
         self.root = Path(directory.name)
         self.repo = self.root / "repo"
         for name in OWN:
-            self.write(f"tools/{name}", (TOOLS / name).read_text(), executable=True)
+            text = (TOOLS / name).read_text()
+            if name in STAND_IN_MODULES:
+                marker = 'if __name__ == "__main__":'
+                head, _, _ = text.partition(marker)
+                body = "\n".join(f"    {line}" if line else "" for line in STAND_IN.splitlines()[1:])
+                text = f"{head}{marker}\n{body}\n"
+            self.write(f"tools/{name}", text, executable=True)
         for name in STAND_INS:
             self.write(name, STAND_IN, executable=True)
         for name, (needs, files) in CRATES.items():
@@ -773,7 +781,7 @@ class GateFlow(GateRepository):
         calls = self.passes("full", HEAVY=heavy)
         # `env -v` says when it starts the command, which may say nothing for minutes. The governor looks past it.
         asked = {call.split(" -- env -v ", 1)[1]: call.split(" -- ")[0] for call in calls if call.startswith("heavy.py")}
-        static = {name for name in STANDARD | EXTENDED if name.startswith(("test-", "gates", "no-", "check-", "deny", "fmt", "provenance"))}
+        static = {name for name in STANDARD | EXTENDED if name.startswith(("test-", "gates", "no-", "red-", "showcase-", "check-", "deny", "fmt", "provenance"))}
         non_static_calls = self.calls(
             {k: v for k, v in STANDARD.items() if k not in static},
             {k: v for k, v in EXTENDED.items() if k not in static},

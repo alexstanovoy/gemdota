@@ -19,6 +19,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import re
 
+import gate_rules
 import gate_scope
 from gate_scope import Crate, Scope
 import gate_steps
@@ -36,23 +37,48 @@ class Choice:
 
     files: frozenset[str]
     wanted: dict[str, set[Module]] = field(default_factory=dict)  # by the test binary, its modules: none for all of it
+    exact_tests: dict[str, set[str]] = field(default_factory=dict)  # by the test binary, exact scenario/test paths
     scripts: set[str] = field(default_factory=set)  # the steps of the tools' own tests
     reasons: dict[str, list[str]] = field(default_factory=dict)  # by the test binary or the script
     later: dict[str, str] = field(default_factory=dict)  # the changed files that call for none, and why
+    rule_plan: gate_rules.SelectionPlan | None = None
 
     @property
     def changes_a_manifest(self) -> bool:
         return any(MANIFEST.fullmatch(file) for file in self.files)
 
     def tests(self) -> tuple[Wanted, ...]:
-        return tuple(Wanted(binary, tuple(sorted(modules))) for binary, modules in sorted(self.wanted.items()))
+        binaries = sorted(self.wanted.keys() | self.exact_tests.keys())
+        result: list[Wanted] = []
+        for binary in binaries:
+            if binary in self.wanted and not self.wanted[binary]:
+                result.append(Wanted(binary))
+            else:
+                modules = tuple(sorted(self.wanted.get(binary, ())))
+                exact = tuple(sorted(self.exact_tests.get(binary, ())))
+                result.append(Wanted(binary, modules, exact))
+        return tuple(result)
 
-    def told(self) -> list[str]:
-        """A line for each test binary and script, with its modules and why, and for each file that is left to the other tiers."""
+    def told(self, *, detailed: bool = False) -> list[str]:
+        """A line for each test binary and script, with its modules/scenarios and why, and for each file left to other tiers."""
         lines = []
         for what, reasons in self.reasons.items():
-            modules = f" ({', '.join(module.path for module in sorted(self.wanted[what]))})" if self.wanted.get(what) else ""
-            lines.append(f"tests   {what}{modules}: {'; '.join(reasons[:3])}{f'; and {len(reasons) - 3} more' if len(reasons) > 3 else ''}")
+            parts: list[str] = []
+            if self.wanted.get(what):
+                parts.append(", ".join(module.path for module in sorted(self.wanted[what])))
+            if exact := self.exact_tests.get(what):
+                mods = {f"{p.split('::')[0]}::{p.split('::')[1]}" if len(p.split("::")) >= 3 else p for p in exact}
+                sel = f": {self.rule_plan.selector_label()}" if (self.rule_plan and self.rule_plan.has_selectors and what == SCENARIOS) else ""
+                parts.append(f"{len(exact)} scenario{'' if len(exact) == 1 else 's'} across {len(mods)} module{'' if len(mods) == 1 else 's'}{sel}")
+            detail = f" ({'; '.join(parts)})" if parts else ""
+            shown_reasons = reasons if detailed else reasons[:3]
+            more = "" if detailed or len(reasons) <= 3 else f"; and {len(reasons) - 3} more"
+            lines.append(f"tests   {what}{detail}: {'; '.join(shown_reasons)}{more}")
+        if detailed and self.rule_plan is not None:
+            for match in self.rule_plan.matches:
+                lines.append(f"rule    {match.path} -> {match.rule} ({match.selectors}): {match.reason}")
+            for scenario in self.rule_plan.scenarios:
+                lines.append(f"scene   {scenario}")
         return lines + [f"later   {file}: {why}" for file, why in self.later.items()]
 
     def because(self, what: str, reason: str) -> None:
@@ -64,12 +90,22 @@ class Choice:
         """Adds the tests of a module, or all of a binary, which holds for its modules as well."""
         if module is None or self.wanted.get(binary) == set():
             self.wanted[binary] = set()
+            self.exact_tests.pop(binary, None)
         else:
             self.wanted.setdefault(binary, set()).add(module)
         self.because(binary, reason)
 
+    def take_tests(self, binary: str, reason: str, tests: Iterable[str]) -> None:
+        """Adds exact tests of a binary (ignored when the whole binary is already selected)."""
+        added = set(tests)
+        if not added:
+            return
+        if self.wanted.get(binary) != set():
+            self.exact_tests.setdefault(binary, set()).update(added)
+        self.because(binary, reason)
 
-def choose(files: Iterable[str], crates: tuple[Crate, ...], root: Path) -> Choice:
+
+def choose(files: Iterable[str], crates: tuple[Crate, ...], root: Path, *, base: str | None = None) -> Choice:
     """What these changed files call for."""
     choice = Choice(frozenset(files))
     trees = functools.cache(lambda crate, target: modules_of(crate, target, root))
@@ -85,6 +121,30 @@ def choose(files: Iterable[str], crates: tuple[Crate, ...], root: Path) -> Choic
             chosen = inside.parts[0] not in ("benches", "examples") and of_a_source(choice, inside, crate)
         if not chosen:
             choice.later.setdefault(file, NO_TEST)
+
+    plan = gate_rules.evaluate(choice.files, root, base=base)
+    choice.rule_plan = plan
+    crate_names = {crate.name for crate in crates}
+    if plan.scenarios and gate_steps.END_TO_END in crate_names:
+        for match in plan.matches:
+            if match.selectors != "scripts":
+                choice.later.pop(match.path, None)
+        reasons = [f"{m.path} ({m.rule}: {m.selectors})" for m in plan.matches if m.selectors != "scripts"]
+        for reason in reasons or [plan.selector_label()]:
+            choice.take_tests(SCENARIOS, reason, plan.scenarios)
+    for binary in plan.extra_binaries:
+        crate_name = binary.split("/", 1)[0]
+        if crate_name in crate_names:
+            choice.take(binary, f"semantic rule for {crate_name}")
+    available_scripts = {path.stem.replace("_", "-") for path in root.glob("tools/test_*.py")}
+    for script in plan.extra_scripts:
+        if script in available_scripts:
+            choice.scripts.add(script)
+            script_file = f"tools/{script.replace('-', '_')}.py"
+            for match in plan.matches:
+                if script in match.extra_scripts:
+                    choice.later.pop(match.path, None)
+                    choice.because(script_file, match.reason or f"tests {match.path}")
     return choice
 
 

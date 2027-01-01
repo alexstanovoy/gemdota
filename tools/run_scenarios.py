@@ -19,7 +19,7 @@ Used both by `tools/gate` (`scenarios`, `browser-tests`, `tests`) and directly f
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 import contextlib
 from dataclasses import dataclass
 import fcntl
@@ -48,6 +48,8 @@ import gate_machine  # noqa: E402
 from gate_machine import Queue, ROOT, Refusal  # noqa: E402
 import gate_scope  # noqa: E402
 import gate_steps  # noqa: E402
+import red_ledger  # noqa: E402
+import scenario_index  # noqa: E402
 
 MODES = ("browser", "native", "all", "tests")
 BUILD_MEMORY = "4G"
@@ -452,11 +454,17 @@ def module_group(test_name: str) -> tuple[str, bool]:
 
 
 def browser_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequence[str] = (), *,
+                            exact_tests: Collection[str] | None = None,
+                            skip_tests: Collection[str] = (),
                             memory: str = gate_steps.BROWSER_SCENE_MEMORY,
                             gpu_memory: str | None = gate_steps.BROWSER_SCENE_GPU_MEMORY,
                             manifest_dir: Path | None = None) -> list[Unit]:
     """Builds one `Unit` per `::chromium::` test."""
-    scenes = sorted({name for name in all_tests if gate_steps.IN_A_BROWSER in name})
+    skipped = set(skip_tests)
+    exact_set = set(exact_tests) if exact_tests is not None else None
+    scenes = sorted({name for name in all_tests if gate_steps.IN_A_BROWSER in name and name not in skipped})
+    if exact_set is not None:
+        scenes = [name for name in scenes if name in exact_set]
     if filters:
         scenes = [name for name in scenes if any(part in name for part in filters)]
     return [Unit(name, (str(binary), "--exact", name, "--test-threads=1", "--include-ignored"),
@@ -464,16 +472,20 @@ def browser_units_from_list(binary: Path, all_tests: Sequence[str], filters: Seq
 
 
 def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequence[str] = (), *,
+                           exact_tests: Collection[str] | None = None,
+                           skip_tests: Collection[str] = (),
                            memory: str = gate_steps.NATIVE_SCENE_MEMORY,
                            gpu_memory: str | None = gate_steps.NATIVE_SCENE_GPU_MEMORY,
                            test_threads: int = gate_steps.NATIVE_SCENARIO_THREADS,
                            manifest_dir: Path | None = None) -> list[Unit]:
-    """Builds one `Unit` per top-level native scenario module (or `--exact` for standalone/narrowly filtered tests).
+    """Builds one `Unit` per top-level native scenario module (batching selective exact sets per module).
 
     Omits `--skip ::chromium::` for modules with no `::chromium::` tests so pure-CPU modules never carry `chromium`
     in argv and never match the resource governor's `gpu_capture` rule.
     """
     unique = sorted(set(all_tests))
+    skipped = set(skip_tests)
+    exact_set = set(exact_tests) if exact_tests is not None else None
     chromium_tests = [name for name in unique if gate_steps.IN_A_BROWSER in name]
     grouped: dict[tuple[str, bool], list[str]] = {}
     for name in unique:
@@ -481,17 +493,43 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
             grouped.setdefault(module_group(name), []).append(name)
 
     units: list[Unit] = []
-    for (group_key, is_exact), members in sorted(grouped.items()):
-        if filters:
-            matched = [name for name in members if any(part in name for part in filters)]
+    for (group_key, is_exact), all_members in sorted(grouped.items()):
+        runnable = [name for name in all_members if name not in skipped]
+        if not runnable:
+            continue
+        has_skipped = len(runnable) < len(all_members)
+
+        if exact_set is not None:
+            matched = [name for name in runnable if name in exact_set]
+            if filters:
+                matched = [name for name in matched if any(part in name for part in filters)]
             if not matched:
                 continue
-            if not is_exact and len(matched) < len(members):
+            if not is_exact and not has_skipped and len(matched) == len(all_members):
+                skip = ("--skip", gate_steps.IN_A_BROWSER) if any(group_key in name for name in chromium_tests) else ()
+                units.append(Unit(group_key, (str(binary), group_key, "--include-ignored", *skip, f"--test-threads={test_threads}"),
+                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+            else:
+                threads = test_threads if len(matched) > 1 else 1
+                key = group_key if not is_exact else matched[0]
+                units.append(Unit(key, (str(binary), "--exact", *matched, "--include-ignored", f"--test-threads={threads}"),
+                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+            continue
+
+        if filters:
+            matched = [name for name in runnable if any(part in name for part in filters)]
+            if not matched:
+                continue
+            if not is_exact and (len(matched) < len(all_members) or has_skipped):
                 units.extend(Unit(name, (str(binary), "--exact", name, "--include-ignored", "--test-threads=1"),
                                   memory, gpu_memory, gate_steps.END_TO_END, manifest_dir) for name in matched)
                 continue
         if is_exact:
             units.append(Unit(group_key, (str(binary), "--exact", group_key, "--include-ignored", "--test-threads=1"),
+                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
+        elif has_skipped:
+            threads = test_threads if len(runnable) > 1 else 1
+            units.append(Unit(group_key, (str(binary), "--exact", *runnable, "--include-ignored", f"--test-threads={threads}"),
                               memory, gpu_memory, gate_steps.END_TO_END, manifest_dir))
         else:
             skip = ("--skip", gate_steps.IN_A_BROWSER) if any(group_key in name for name in chromium_tests) else ()
@@ -500,13 +538,67 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
     return units
 
 
+def red_open_units_from_list(binary: Path, all_tests: Sequence[str], open_entries: Sequence[red_ledger.RedEntry],
+                             *, crate: str = gate_steps.END_TO_END, filters: Sequence[str] = (),
+                             include_browser: bool = False,
+                             memory: str = gate_steps.NATIVE_SCENE_MEMORY,
+                             gpu_memory: str | None = gate_steps.NATIVE_SCENE_GPU_MEMORY,
+                             test_threads: int = gate_steps.NATIVE_SCENARIO_THREADS,
+                             manifest_dir: Path | None = None) -> tuple[list[Unit], dict[str, tuple[str, ...]]]:
+    """Builds module-batched `--ignored` units for OPEN RED ledger tests and returns `(units, expected_by_unit_key)`."""
+    matched = [
+        name for name in sorted(set(all_tests))
+        if (include_browser or gate_steps.IN_A_BROWSER not in name)
+        and red_ledger.open_red_matches_test(name, crate, open_entries)
+        and (not filters or any(part in name for part in filters))
+    ]
+    grouped: dict[tuple[str, bool], list[str]] = {}
+    for name in matched:
+        grouped.setdefault(module_group(name), []).append(name)
+    units: list[Unit] = []
+    expected: dict[str, tuple[str, ...]] = {}
+    for (group_key, is_exact), members in sorted(grouped.items()):
+        key = group_key if not is_exact else members[0]
+        threads = test_threads if len(members) > 1 else 1
+        units.append(Unit(key, (str(binary), "--exact", *members, "--ignored", f"--test-threads={threads}"),
+                          memory, gpu_memory, crate, manifest_dir))
+        expected[key] = tuple(members)
+    return units, expected
+
+
+_LIBTEST_RESULT_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+(ok|FAILED)\s*$", re.MULTILINE)
+
+
+def still_red_problem(log_path: Path, expected_tests: Sequence[str]) -> str | None:
+    """Verifies every OPEN RED test executed with `--ignored` reported `FAILED` (none passed or went silent)."""
+    text = log_path.read_text(errors="replace") if log_path.is_file() else ""
+    results = {m.group(1): m.group(2) for m in _LIBTEST_RESULT_RE.finditer(text)}
+    passing = [name for name in expected_tests if results.get(name) == "ok"]
+    silent = [name for name in expected_tests if results.get(name) not in ("ok", "FAILED")]
+    problems: list[str] = []
+    if passing:
+        problems.append(f"OPEN RED test(s) passed unexpectedly (close in tools/red_ledger.tsv): {' '.join(passing)}")
+    if silent:
+        problems.append(f"OPEN RED test(s) reported no result: {' '.join(silent)}")
+    return "; ".join(problems) or None
+
+
+def _open_red_skips(all_tests: Sequence[str], crate: str, root: Path,
+                    open_red: Sequence[red_ledger.RedEntry] | None = None) -> set[str]:
+    entries = red_ledger.open_entries(root) if open_red is None else list(open_red)
+    if not entries:
+        return set()
+    return {name for name in all_tests if red_ledger.open_red_matches_test(name, crate, entries)}
+
+
 def browser_units(binary: Path, filters: Sequence[str] = (), *, cwd: Path = ROOT, env: Mapping[str, str] | None = None,
                   memory: str = gate_steps.BROWSER_SCENE_MEMORY, gpu_memory: str | None = gate_steps.BROWSER_SCENE_GPU_MEMORY,
-                  manifest_dir: Path | None = None, stop_fds: Sequence[int] = (),
+                  manifest_dir: Path | None = None, root: Path = ROOT, stop_fds: Sequence[int] = (),
                   step_seconds: float = STEP_SECONDS, stop_seconds: float = STOP_SECONDS) -> list[Unit]:
     tests = list_tests(binary, required=gate_steps.IN_A_BROWSER, cwd=cwd, env=env,
                        stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
-    units = browser_units_from_list(binary, tests, filters, memory=memory, gpu_memory=gpu_memory, manifest_dir=manifest_dir)
+    skips = _open_red_skips(tests, gate_steps.END_TO_END, root)
+    units = browser_units_from_list(binary, tests, filters, skip_tests=skips, memory=memory, gpu_memory=gpu_memory, manifest_dir=manifest_dir)
     if not units:
         detail = f" matched {', '.join(filters)}" if filters else ""
         raise RuntimeError(f"no {gate_steps.IN_A_BROWSER} scenarios{detail} found in {binary}")
@@ -516,10 +608,12 @@ def browser_units(binary: Path, filters: Sequence[str] = (), *, cwd: Path = ROOT
 def native_units(binary: Path, filters: Sequence[str] = (), *, cwd: Path = ROOT, env: Mapping[str, str] | None = None,
                  memory: str = gate_steps.NATIVE_SCENE_MEMORY, gpu_memory: str | None = gate_steps.NATIVE_SCENE_GPU_MEMORY,
                  test_threads: int = gate_steps.NATIVE_SCENARIO_THREADS, manifest_dir: Path | None = None,
-                 stop_fds: Sequence[int] = (), step_seconds: float = STEP_SECONDS, stop_seconds: float = STOP_SECONDS) -> list[Unit]:
+                 root: Path = ROOT, stop_fds: Sequence[int] = (),
+                 step_seconds: float = STEP_SECONDS, stop_seconds: float = STOP_SECONDS) -> list[Unit]:
     tests = list_tests(binary, required="", cwd=cwd, env=env,
                        stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
-    units = native_units_from_list(binary, tests, filters, memory=memory, gpu_memory=gpu_memory,
+    skips = _open_red_skips(tests, gate_steps.END_TO_END, root)
+    units = native_units_from_list(binary, tests, filters, skip_tests=skips, memory=memory, gpu_memory=gpu_memory,
                                    test_threads=test_threads, manifest_dir=manifest_dir)
     if not units:
         detail = f" matched {', '.join(filters)}" if filters else ""
@@ -564,6 +658,7 @@ def crate_test_units(build_output: str, *, crates: Sequence[str] | None = None,
     elif not binaries:
         raise RuntimeError("no compiled test binaries found in cargo output")
 
+    open_red = red_ledger.open_entries(root)
     units: list[Unit] = []
     for binary in binaries:
         if filters and not any(part in binary.key for part in filters):
@@ -571,15 +666,20 @@ def crate_test_units(build_output: str, *, crates: Sequence[str] | None = None,
         list_cwd = binary.manifest_dir if (binary.manifest_dir and binary.manifest_dir.is_dir()) else root
         tests = list_tests(binary.path, required="", cwd=list_cwd, env=env,
                            stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
-        has_chromium = any(gate_steps.IN_A_BROWSER in name for name in tests)
-        has_sound_cost = any(gate_steps.SOUND_COST in name for name in tests)
-        if not any(gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name for name in tests):
+        red_skips = _open_red_skips(tests, binary.crate, root, open_red)
+        runnable = [name for name in tests if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name and name not in red_skips]
+        if not runnable:
             continue
-        argv = [str(binary.path), "--include-ignored"]
-        if has_chromium:
-            argv += ["--skip", gate_steps.IN_A_BROWSER]
-        if has_sound_cost:
-            argv += ["--skip", gate_steps.SOUND_COST]
+        if red_skips:
+            argv = [str(binary.path), "--exact", *runnable, "--include-ignored"]
+        else:
+            has_chromium = any(gate_steps.IN_A_BROWSER in name for name in tests)
+            has_sound_cost = any(gate_steps.SOUND_COST in name for name in tests)
+            argv = [str(binary.path), "--include-ignored"]
+            if has_chromium:
+                argv += ["--skip", gate_steps.IN_A_BROWSER]
+            if has_sound_cost:
+                argv += ["--skip", gate_steps.SOUND_COST]
         default_mem, default_vram = gate_steps.crate_test_resources(binary.crate)
         unit_vram: str | None = default_vram if gpu_memory is _UNSET else gpu_memory  # type: ignore[assignment]
         units.append(Unit(binary.key, tuple(argv), default_mem if memory is None else memory,
@@ -591,24 +691,48 @@ def crate_test_units(build_output: str, *, crates: Sequence[str] | None = None,
 
 def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root: Path = ROOT, env: Mapping[str, str] | None = None,
                  stop_fds: Sequence[int] = (), step_seconds: float = STEP_SECONDS, stop_seconds: float = STOP_SECONDS) -> list[Unit]:
-    """Builds one `Unit` per wanted module, or per binary that is wanted whole. None starts a browser."""
+    """Builds one `Unit` per wanted module, per batched exact-test module, or per binary wanted whole. None starts a browser."""
     binaries = {binary.key: binary for binary in parse_test_binaries(build_output, root=root)}
+    open_red = red_ledger.open_entries(root)
     units: list[Unit] = []
     for each in wanted:
         if (binary := binaries.get(each.binary)) is None:
             raise RuntimeError(f"no compiled {each.binary} in cargo output")
         list_cwd = binary.manifest_dir if (binary.manifest_dir and binary.manifest_dir.is_dir()) else root
         tests = list_tests(binary.path, cwd=list_cwd, env=env, stop_fds=stop_fds, step_seconds=step_seconds, stop_seconds=stop_seconds)
+        available = set(tests)
+        red_skips = _open_red_skips(tests, binary.crate, root, open_red)
         is_scenarios = binary.target_name == gate_steps.SCENARIOS
         resources = (gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY) if is_scenarios else gate_steps.crate_test_resources(binary.crate)
         threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS}",) if is_scenarios else ()
-        for module in each.modules or (None,):
-            inside = [name for name in tests if module is None or module.holds(name)]
-            if module is not None and not inside:
-                raise RuntimeError(f"{each.binary} has no test of its own in {module.path}")
-            names = [name for name in inside if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name]
-            if names:
-                units.append(Unit(f"{each.binary}{f' {module.path}' if module else ''}", (str(binary.path), "--exact", *names, "--include-ignored", *threads),
+
+        covered: set[str] = set()
+        if each.modules or not each.tests:
+            for module in each.modules or (None,):
+                inside = [name for name in tests if module is None or module.holds(name)]
+                if module is not None and not inside:
+                    raise RuntimeError(f"{each.binary} has no test of its own in {module.path}")
+                names = [name for name in inside if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name and name not in red_skips]
+                if names:
+                    covered.update(names)
+                    units.append(Unit(f"{each.binary}{f' {module.path}' if module else ''}", (str(binary.path), "--exact", *names, "--include-ignored", *threads),
+                                      *resources, binary.crate, binary.manifest_dir))
+
+        if each.tests:
+            missing = sorted(name for name in each.tests if name not in available)
+            if missing:
+                raise RuntimeError(f"{each.binary} is missing selected test(s): {', '.join(missing[:5])}")
+            remaining = [
+                name for name in sorted(set(each.tests))
+                if name not in covered and gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name and name not in red_skips
+            ]
+            grouped: dict[tuple[str, bool], list[str]] = {}
+            for name in remaining:
+                grouped.setdefault(module_group(name), []).append(name)
+            for (group_key, is_exact), batch in sorted(grouped.items()):
+                unit_threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS if len(batch) > 1 else 1}",) if is_scenarios else ()
+                label = group_key if not is_exact else batch[0]
+                units.append(Unit(f"{each.binary} {label}", (str(binary.path), "--exact", *batch, "--include-ignored", *unit_threads),
                                   *resources, binary.crate, binary.manifest_dir))
     return units
 
@@ -648,6 +772,7 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
               fail_fast: bool = True, stop_fds: Sequence[int] = (),
               is_passed: Callable[[Unit], bool] | None = None,
               verify_unit: Callable[[Unit], str | None] | None = None,
+              check_status: Callable[[Unit, int, Path], str | None] | None = None,
               on_reuse_summary: Callable[[tuple[str, ...], int], None] | None = None,
               on_pass: Callable[[Unit, float, str, Path], None] | None = None,
               on_fail: Callable[[UnitFailure], None] | None = None,
@@ -738,9 +863,11 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
                         if is_stopped(all_stop_fds):
                             return
                         problem = f"no end after {step_seconds:g} s"
+                    elif check_status is not None:
+                        problem = check_status(unit, status, current_log)
                     elif status != 0:
                         problem = f"exit status {status}"
-                    elif verify_unit is not None:
+                    if problem is None and verify_unit is not None:
                         problem = verify_unit(unit)
                 if problem is not None:
                     record_failure(UnitFailure(unit.key, seconds, problem, current_log))
@@ -784,17 +911,36 @@ def positive_int(raw: str) -> int:
     return value
 
 
+def _split_csv(values: Sequence[str]) -> list[str]:
+    return [part.strip() for item in values for part in item.split(",") if part.strip()]
+
+
+def _has_scenario_selectors(options: argparse.Namespace) -> bool:
+    return bool(options.showcase or options.heroes or options.kinds or options.areas)
+
+
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="tools/run_scenarios.py",
         description="Build test binaries once and run each scenario module, browser test, or crate test binary in its own process and heavy.py lease.",
     )
-    parser.add_argument("--mode", choices=MODES, default="all",
+    parser.add_argument("--mode", choices=MODES, default=None,
                         help="browser: per-test ::chromium:: scenarios; native: per-module native scenarios; "
-                             "all (default): native modules then browser scenes; tests: per-binary crate unit/integration tests")
+                             "all: native modules then browser scenes (default without selectors); tests: per-binary crate tests")
     parser.add_argument("filters", nargs="*", metavar="FILTER", help="run only units/tests matching any of these substrings")
     parser.add_argument("--filter", action="append", default=[], dest="extra_filters", metavar="PATTERN",
                         help="additional substring filter (may be repeated)")
+    parser.add_argument("--showcase", action="store_true", help="select the curated showcase scenarios from tools/scenario_showcase.tsv")
+    parser.add_argument("--hero", action="append", default=[], dest="heroes", metavar="HERO",
+                        help="select scenarios involving the named hero (repeatable)")
+    parser.add_argument("--kind", action="append", default=[], dest="kinds", metavar="KIND",
+                        help="select scenarios involving the named entity kind (repeatable)")
+    parser.add_argument("--area", action="append", default=[], dest="areas", metavar="AREA",
+                        help="select scenarios in the named functional area (repeatable)")
+    parser.add_argument("--red-open", action="store_true",
+                        help="run only OPEN rows in tools/red_ledger.tsv with --ignored and verify each still fails")
+    parser.add_argument("--list-selection", action="store_true",
+                        help="print the resolved exact test list and summary count without building or running")
     parser.add_argument("-j", "--jobs", type=positive_int, default=None,
                         help="max concurrent child processes (defaults: 2/2 browser, 6/3 native, 6/4 tests)")
     parser.add_argument("--dry-run", action="store_true", help="print what would run without running any build or test")
@@ -811,8 +957,15 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--log-dir", type=Path, default=None, metavar="DIR",
                         help="directory for per-unit logs (default: <target>/gate/run-scenarios)")
     options = parser.parse_args(argv)
+    has_sel = _has_scenario_selectors(options)
+    if options.mode is None:
+        options.mode = "native" if (has_sel or options.red_open) else "all"
     if options.binary is not None and options.mode == "tests":
         parser.error("argument --bin: not allowed with --mode tests")
+    if has_sel and options.mode == "tests":
+        parser.error("arguments --showcase/--hero/--kind/--area: not allowed with --mode tests")
+    if has_sel and options.red_open:
+        parser.error("argument --red-open: cannot be combined with --showcase/--hero/--kind/--area")
     return options
 
 
@@ -851,18 +1004,76 @@ def _tests_mode_plan(options: argparse.Namespace) -> tuple[tuple[str, ...], tupl
     return _package_args(options), gate_steps.test_targets(list(tested)), tested
 
 
+def resolve_exact_selection(options: argparse.Namespace, filters: Sequence[str] = (), *, root: Path = ROOT) -> list[str] | None:
+    """Resolves `--showcase`/`--hero`/`--kind`/`--area` selectors via static `scenario_index`."""
+    if not _has_scenario_selectors(options):
+        return None
+    index = scenario_index.build_index(root)
+    include_browser = options.mode in ("browser", "all")
+    try:
+        tests = index.select(
+            showcase=options.showcase,
+            heroes=_split_csv(options.heroes),
+            kinds=_split_csv(options.kinds),
+            areas=_split_csv(options.areas),
+            include_browser=include_browser,
+            include_ignored=False,
+        )
+    except ValueError as error:
+        raise Refusal(2, f"run-scenarios: {error}") from None
+    paths = [t.test_path for t in tests if options.mode != "browser" or t.is_browser]
+    if filters:
+        paths = [p for p in paths if any(part in p for part in filters)]
+    return paths
+
+
+def _list_selection(options: argparse.Namespace, filters: Sequence[str], *, root: Path = ROOT) -> int:
+    if options.red_open:
+        entries = red_ledger.open_entries(root)
+        if filters:
+            entries = [e for e in entries if any(part in e.test or part in e.path for part in filters)]
+        for entry in entries:
+            print(f"{entry.entry_id}\t{entry.area}\t{entry.path}:{entry.line}\t{entry.test}")
+        print(f"selection: {len(entries)} OPEN red ledger test{'' if len(entries) == 1 else 's'}")
+        return 0
+    if options.mode == "tests":
+        _, _, tested = _tests_mode_plan(options)
+        for crate in tested:
+            print(crate.name)
+        print(f"selection: {len(tested)} crate{'' if len(tested) == 1 else 's'}")
+        return 0
+    exact = resolve_exact_selection(options, filters, root=root)
+    if exact is None:
+        index = scenario_index.build_index(root)
+        include_browser = options.mode in ("browser", "all")
+        tests = index.select(include_browser=include_browser, include_ignored=False)
+        exact = [t.test_path for t in tests if options.mode != "browser" or t.is_browser]
+        if filters:
+            exact = [p for p in exact if any(part in p for part in filters)]
+    modules = {module_group(p)[0] for p in exact}
+    for path in exact:
+        print(path)
+    print(f"selection: {len(exact)} scenario{'' if len(exact) == 1 else 's'} across {len(modules)} module{'' if len(modules) == 1 else 's'} (mode={options.mode})")
+    return 0
+
+
 def _scenario_units_for_mode(mode: str, binary: Path, all_tests: Sequence[str], filters: Sequence[str],
-                             options: argparse.Namespace, manifest_dir: Path | None) -> tuple[list[Unit], list[Unit]]:
+                             options: argparse.Namespace, manifest_dir: Path | None,
+                             *, exact_tests: Collection[str] | None = None,
+                             root: Path = ROOT) -> tuple[list[Unit], list[Unit]]:
     vram_override = _vram_override(options.vram)
+    skips = _open_red_skips(all_tests, gate_steps.END_TO_END, root)
     native: list[Unit] = []
     browser: list[Unit] = []
     if mode in ("native", "all"):
         vram = gate_steps.NATIVE_SCENE_GPU_MEMORY if vram_override is _UNSET else vram_override
-        native = native_units_from_list(binary, all_tests, filters, memory=options.mem or gate_steps.NATIVE_SCENE_MEMORY,
+        native = native_units_from_list(binary, all_tests, filters, exact_tests=exact_tests, skip_tests=skips,
+                                        memory=options.mem or gate_steps.NATIVE_SCENE_MEMORY,
                                         gpu_memory=vram, manifest_dir=manifest_dir)  # type: ignore[arg-type]
     if mode in ("browser", "all"):
         vram = gate_steps.BROWSER_SCENE_GPU_MEMORY if vram_override is _UNSET else vram_override
-        browser = browser_units_from_list(binary, all_tests, filters, memory=options.mem or gate_steps.BROWSER_SCENE_MEMORY,
+        browser = browser_units_from_list(binary, all_tests, filters, exact_tests=exact_tests, skip_tests=skips,
+                                          memory=options.mem or gate_steps.BROWSER_SCENE_MEMORY,
                                           gpu_memory=vram, manifest_dir=manifest_dir)  # type: ignore[arg-type]
     return native, browser
 
@@ -879,16 +1090,27 @@ def _dry_run(options: argparse.Namespace, filters: Sequence[str], governor: Path
               f"{f' (filtered by: {', '.join(filters)})' if filters else ''} (jobs={jobs})")
         return 0
 
+    exact = resolve_exact_selection(options, filters, root=ROOT)
     binary = options.binary.absolute() if options.binary is not None else None
     manifest_dir = default_scenarios_manifest_dir(ROOT)
     if binary is None:
+        if options.red_open:
+            entries = red_ledger.open_entries(ROOT)
+            print(f"red-open:    {len(entries)} OPEN row{'' if len(entries) == 1 else 's'} in tools/red_ledger.tsv")
+            if not entries:
+                return 0
         print(f"would build: {shlex.join(governed_command(gate_steps.scenarios_build_command(packages), governor=governor, memory=BUILD_MEMORY, gpu_memory='0', env=env))}")
         if options.mode in ("browser", "all") and not options.no_build:
             print(f"would build (capture): {shlex.join(governed_command(gate_steps.capture_build_command(), governor=governor, memory=BUILD_MEMORY, gpu_memory='0', env=env))}")
+        if exact is not None:
+            modules = {module_group(p)[0] for p in exact}
+            print(f"selection:   {len(exact)} scenario{'' if len(exact) == 1 else 's'} across {len(modules)} module batch{'' if len(modules) == 1 else 'es'}")
         for mode, sample_args, def_mem, def_vram in (
-            ("native", ("<scenarios_bin>", "scenarios::<module>::", "--include-ignored", f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS}"),
+            ("native", ("<scenarios_bin>", "scenarios::<module>::", "--ignored" if options.red_open else "--include-ignored",
+                        f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS}"),
              gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY),
-            ("browser", ("<scenarios_bin>", "--exact", "<test_name>", "--test-threads=1", "--include-ignored"),
+            ("browser", ("<scenarios_bin>", "--exact", "<test_name>", "--test-threads=1",
+                         "--ignored" if options.red_open else "--include-ignored"),
              gate_steps.BROWSER_SCENE_MEMORY, gate_steps.BROWSER_SCENE_GPU_MEMORY),
         ):
             if options.mode in (mode, "all"):
@@ -901,7 +1123,21 @@ def _dry_run(options: argparse.Namespace, filters: Sequence[str], governor: Path
         return 0
 
     all_tests = list_tests(binary, required=gate_steps.IN_A_BROWSER if options.mode == "browser" else "", cwd=ROOT, env=env)
-    native, browser = _scenario_units_for_mode(options.mode, binary, all_tests, filters, options, manifest_dir)
+    if options.red_open:
+        entries = red_ledger.open_entries(ROOT)
+        vram = gate_steps.NATIVE_SCENE_GPU_MEMORY if vram_override is _UNSET else vram_override
+        red_units, _ = red_open_units_from_list(binary, all_tests, entries, filters=filters,
+                                                include_browser=options.mode in ("browser", "all"),
+                                                memory=options.mem or gate_steps.NATIVE_SCENE_MEMORY,
+                                                gpu_memory=vram, manifest_dir=manifest_dir)  # type: ignore[arg-type]
+        for unit in red_units:
+            extra = (("CARGO_MANIFEST_DIR", str(unit.manifest_dir)),) if unit.manifest_dir else ()
+            cmd = governed_command(unit.command, governor=governor, memory=unit.memory, gpu_memory=unit.gpu_memory, env=env, extra_env=extra)
+            print(f"  would   {unit.key}: {shlex.join(cmd)}")
+        print(f"run-scenarios: dry run of {len(red_units)} red-open unit{'' if len(red_units) == 1 else 's'}")
+        return 0
+
+    native, browser = _scenario_units_for_mode(options.mode, binary, all_tests, filters, options, manifest_dir, exact_tests=exact)
     shown = 0
     for label, unit_list in (("native", native), ("browser", browser)):
         if unit_list:
@@ -920,6 +1156,14 @@ def _dry_run(options: argparse.Namespace, filters: Sequence[str], governor: Path
 def main(argv: Sequence[str] | None = None) -> int:
     options = parse_args(sys.argv[1:] if argv is None else argv)
     filters = [*options.filters, *options.extra_filters]
+
+    if options.list_selection:
+        try:
+            return _list_selection(options, filters, root=ROOT)
+        except (Refusal, RuntimeError) as error:
+            print(error if isinstance(error, Refusal) else f"run-scenarios: {error}", file=sys.stderr)
+            return error.status if isinstance(error, Refusal) else 1
+
     try:
         governor = None if options.no_heavy else gate_machine.governor()
     except Refusal as refusal:
@@ -966,11 +1210,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 print(tail, flush=True)
             print(f"  FAIL    {failed.unit} after {failed.seconds:.1f} s ({failed.problem}; full output: {failed.log})", flush=True)
 
-    def run_phase(label: str, units: Sequence[Unit], phase_env: Mapping[str, str], phase_dir: Path) -> RunResult:
+    def run_phase(label: str, units: Sequence[Unit], phase_env: Mapping[str, str], phase_dir: Path,
+                  *, check_status: Callable[[Unit, int, Path], str | None] | None = None) -> RunResult:
         jobs = default_jobs(label, governor, phase_env) if options.jobs is None else options.jobs
         print(f"run-scenarios: running {len(units)} {label} unit{'' if len(units) == 1 else 's'} (jobs={jobs})", flush=True)
         res = run_units(units, phase_dir, env=phase_env, cwd=ROOT, governor=governor, mode=label, jobs=jobs,
-                        fail_fast=fail_fast, stop_fds=(stopped_fd,), on_pass=on_pass, on_fail=on_fail)
+                        fail_fast=fail_fast, stop_fds=(stopped_fd,), check_status=check_status, on_pass=on_pass, on_fail=on_fail)
         check_signal()
         return res
 
@@ -987,7 +1232,39 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         all_failures: list[UnitFailure] = []
         total_ran = 0
-        if options.mode == "tests":
+        if options.red_open:
+            entries = red_ledger.open_entries(ROOT)
+            if not entries:
+                print("run-scenarios: no OPEN red ledger tests")
+                return 0
+            binary = options.binary.absolute() if options.binary is not None else None
+            manifest_dir = default_scenarios_manifest_dir(ROOT)
+            if binary is None:
+                build_out = build_once("scenarios-build", gate_steps.scenarios_build_command(_package_args(options)), json_stdout=True)
+                artifact = parse_scenarios_artifact(build_out, root=ROOT)
+                binary, manifest_dir = artifact.path, artifact.manifest_dir or manifest_dir
+            elif not binary.is_file():
+                print(f"run-scenarios: binary not found: {binary}", file=sys.stderr)
+                return 2
+            all_tests = list_tests(binary, required="", cwd=manifest_dir or ROOT, env=env, stop_fds=(stopped_fd,))
+            check_signal()
+            vram_override = _vram_override(options.vram)
+            vram = gate_steps.NATIVE_SCENE_GPU_MEMORY if vram_override is _UNSET else vram_override
+            red_units, expected_map = red_open_units_from_list(
+                binary, all_tests, entries, filters=filters, include_browser=options.mode in ("browser", "all"),
+                memory=options.mem or gate_steps.NATIVE_SCENE_MEMORY, gpu_memory=vram, manifest_dir=manifest_dir,  # type: ignore[arg-type]
+            )
+            if not red_units:
+                print("run-scenarios: no OPEN red ledger scenarios matched in binary")
+                return 0
+
+            def verify_red(unit: Unit, _status: int, log_path: Path) -> str | None:
+                return still_red_problem(log_path, expected_map[unit.key])
+
+            res = run_phase("native", red_units, env | gate_steps.NO_BROWSER, log_dir / "red-open", check_status=verify_red)
+            total_ran += len(res.ran)
+            all_failures.extend(res.failures)
+        elif options.mode == "tests":
             pkg_args, targets, tested = _tests_mode_plan(options)
             build_out = build_once("tests-build", gate_steps.tests_build_command(pkg_args, targets), json_stdout=True)
             test_env = env | gate_steps.NO_BROWSER
@@ -998,6 +1275,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             total_ran += len(res.ran)
             all_failures.extend(res.failures)
         else:
+            exact = resolve_exact_selection(options, filters, root=ROOT)
+            if exact is not None and not exact:
+                raise RuntimeError("no scenarios matched the requested selector(s)")
             binary = options.binary.absolute() if options.binary is not None else None
             manifest_dir = default_scenarios_manifest_dir(ROOT)
             if binary is None:
@@ -1010,7 +1290,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             all_tests = list_tests(binary, required=gate_steps.IN_A_BROWSER if options.mode == "browser" else "",
                                    cwd=manifest_dir or ROOT, env=env, stop_fds=(stopped_fd,))
             check_signal()
-            native, browser = _scenario_units_for_mode(options.mode, binary, all_tests, filters, options, manifest_dir)
+            native, browser = _scenario_units_for_mode(options.mode, binary, all_tests, filters, options, manifest_dir, exact_tests=exact)
             if not native and not browser:
                 what = f" matched {', '.join(filters)}" if filters else ""
                 raise RuntimeError(f"no {options.mode} scenarios{what} in {binary}")

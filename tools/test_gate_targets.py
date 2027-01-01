@@ -44,7 +44,34 @@ class AfterAnEdit(flow.GateRepository):
         self.assertEqual(self.passes("pregate"), self.calls(STATIC, self.ui()))
         self.assertIn("  crates  gemdota_ui changed since main (", self.told)
         self.assertIn("  tests   gemdota_ui/lib:gemdota_ui: the unit tests of gemdota_ui, which changed\n", self.told)
-        self.assertRegex(self.told, r"GATE-OK pregate \(1 crate\): 7 steps ran, .*; tools/gate standard checks the rest, and nothing twice\n$")
+        self.assertRegex(self.told, rf"GATE-OK pregate \(1 crate\): {len(STATIC) + 3} steps ran, .*; tools/gate standard checks the rest, and nothing twice\n$")
+
+    def test_semantic_rules_run_selected_scenarios_in_pregate_and_do_not_suppress_standard(self):
+        self.write("crates/gemdota_e2e/tests/scenarios.rs", "mod scenarios {\n    mod clock;\n    mod menu_screens;\n}\n")
+        self.write("crates/gemdota_e2e/tests/scenarios/clock.rs", "#[test]\nfn ticks() {}\n")
+        self.write("crates/gemdota_e2e/tests/scenarios/menu_screens.rs", "#[test]\nfn title() {}\nmod chromium { #[test] fn title() {} }\n")
+        self.write("tools/scenario_showcase.tsv", "test_path\tcategory\tnotes\nscenarios::clock::ticks\treplay\tClock\n")
+        self.commit()
+        self.git("branch", "-f", "main")
+        self.write("crates/gemdota_ui/src/hud/minimap.rs", "fn minimap_changed() {}\n")
+
+        plan = self.gate("pregate", "--plan")
+        self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+        self.assertIn("rule    crates/gemdota_ui/src/hud/minimap.rs -> ui-hud-minimap (showcase + area:hud,minimap)", plan.stdout)
+        self.assertIn("scene   scenarios::clock::ticks", plan.stdout)
+        self.assertIn("gate: plan for pregate:", plan.stdout)
+
+        pregate_calls = self.passes("pregate")
+        self.assertIn(f"{SCENARIOS_BIN} --exact scenarios::clock::ticks --include-ignored --test-threads=1", pregate_calls)
+        self.assertIn(binary("gemdota_ui_lib_gemdota_ui", "unit::works"), pregate_calls)
+        # Re-running pregate reuses everything; running standard --all still runs the full scenarios step!
+        self.assertEqual(self.passes("pregate"), [])
+        std_dry = self.gate("standard", "--all", "--dry-run")
+        self.assertEqual(std_dry.returncode, 0, std_dry.stdout + std_dry.stderr)
+        std_due = set(re.findall(r"^  would   (\S+):", std_dry.stdout, re.MULTILINE))
+        self.assertIn("scenarios", std_due)
+        self.assertNotIn("red-ledger", std_due)
+        self.assertNotIn("showcase-valid", std_due)
 
     def test_a_file_of_the_scenarios_runs_its_own_tests_and_none_in_a_browser(self):
         self.back()
@@ -178,14 +205,14 @@ class ThisRepository(unittest.TestCase):
     def test_each_file_calls_for_its_own_tests(self):
         e2e, ui, scenarios = "crates/gemdota_e2e/tests/scenarios", "crates/gemdota_ui/tests", "gemdota_e2e/test:scenarios"
         for files, wanted in (
-            (["crates/gemdota_client/src/cast.rs"], [("gemdota_client/lib:gemdota_client", "")]),
+            (["crates/gemdota_client/src/cast.rs"], [("gemdota_client/lib:gemdota_client", ""), (scenarios, "")]),
             (["crates/gemdota_client/Cargo.toml"], [("gemdota_client/lib:gemdota_client", "")]),
             ([f"{e2e}/clock.rs"], [(scenarios, "scenarios::clock")]),
             ([f"{e2e}/clock.rs", f"{e2e}/camera.rs", f"{e2e}.rs"], [(scenarios, "scenarios::camera"), (scenarios, "scenarios::clock")]),
             ([f"{ui}/ui/stock.rs"], [("gemdota_ui/test:ui", "stock")]),
             ([f"{ui}/ui/stock.rs", f"{ui}/ui.rs"], [("gemdota_ui/test:ui", "stock")]),
             ([f"{ui}/ui.rs"], [("gemdota_ui/test:ui", "")]),
-            ([f"{ui}/ui/stock.rs", "crates/gemdota_ui/src/draw.rs"], [("gemdota_ui/lib:gemdota_ui", ""), ("gemdota_ui/test:ui", "stock")]),
+            ([f"{ui}/ui/stock.rs", "crates/gemdota_ui/src/draw.rs"], [(scenarios, ""), ("gemdota_ui/lib:gemdota_ui", ""), ("gemdota_ui/test:ui", "stock")]),
             (["crates/gemdota_assets/tests/scenarios/cache.rs"], [("gemdota_assets/test:pack", "cache")]),
         ):
             with self.subTest(files=files):
