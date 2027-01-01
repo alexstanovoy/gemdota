@@ -47,7 +47,7 @@ impl EncodedStore {
             + self
                 .bundles
                 .iter()
-                .map(|b| b.bytes.len() as u64)
+                .map(|b| u64::from(b.stored_len))
                 .sum::<u64>()
     }
 }
@@ -428,6 +428,16 @@ pub struct EncodedBucket {
     bundle: EncodedBundle,
 }
 
+/// Finds the stored bundle of a raw digest, as the one of a bucket.
+pub type Held<'a> = dyn Fn(&[u8; 32], u16) -> Option<(Codec, Vec<u8>)> + Sync + 'a;
+
+impl EncodedBucket {
+    /// The finished bundle, which its place in the manifest does not change any more.
+    pub fn bundle_mut(&mut self) -> &mut EncodedBundle {
+        &mut self.bundle
+    }
+}
+
 impl Partition {
     #[must_use]
     pub fn bucket_count(&self) -> usize {
@@ -448,6 +458,19 @@ impl Partition {
     /// Encode one logical bucket into its `.gd2b` bundle (Frame 0 = solid metadata,
     /// Frames 1..N = 16-byte-aligned bulk blobs with relocated `ByteSpan` offsets).
     pub fn encode_bucket<F>(&self, ord: usize, encode_frame: F) -> Result<EncodedBucket>
+    where
+        F: FnMut(&[u8]) -> Result<(Codec, Vec<u8>)>,
+    {
+        self.encode_bucket_after(None, ord, encode_frame)
+    }
+
+    /// [`Self::encode_bucket`] that reuses a matching bundle from an earlier pack when available.
+    pub fn encode_bucket_after<F>(
+        &self,
+        previous: Option<&Held<'_>>,
+        ord: usize,
+        encode_frame: F,
+    ) -> Result<EncodedBucket>
     where
         F: FnMut(&[u8]) -> Result<(Codec, Vec<u8>)>,
     {
@@ -491,8 +514,17 @@ impl Partition {
         }
 
         let bulk_frames = bulk_builder.into_frames();
-        let (wire, raw_len, raw_digest, codec) =
-            encode_bundle(bid.0, &meta_frame, &bulk_frames, encode_frame)?;
+        let held = previous.and_then(|previous| {
+            let bulk: Vec<&[u8]> = bulk_frames.iter().map(Vec::as_slice).collect();
+            let raw_digest = super::bundle::bundle_raw_digest(&meta_frame, &bulk);
+            let (codec, wire) = previous(&raw_digest, bid.0)?;
+            let raw_len = meta_frame.len() + bulk.iter().map(|frame| frame.len()).sum::<usize>();
+            Some((wire, u32::try_from(raw_len).ok()?, raw_digest, codec))
+        });
+        let (wire, raw_len, raw_digest, codec) = match held {
+            Some(held) => held,
+            None => encode_bundle(bid.0, &meta_frame, &bulk_frames, encode_frame)?,
+        };
         let bundle_b3 = *blake3::hash(&wire).as_bytes();
         let stored_len = wire.len() as u32;
 

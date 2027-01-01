@@ -13,10 +13,11 @@
 mod cli {
     use gemdota_assets::{Cache, Codec, Pack, Tier};
     use gemdota_cooker::{
-        CookOptions, Error, HeroSelection, MapChoice, Result, cook_abi_hex, cook_pack,
-        inspect_replay, options_from_replay,
+        CookOptions, Error, HeroSelection, MapChoice, Result,
+        codec::encoder_stamp,
+        cook_abi_hex, cook_pack, inspect_replay, options_from_replay,
         pack_cache::{FULL_PACKS, Limits, PackCache, default_root},
-        store_pack,
+        store_pack_with_encoder,
     };
     use std::{env, path::PathBuf, process::ExitCode, time::Duration};
 
@@ -393,9 +394,14 @@ mod cli {
             options.include_all_units = flag;
         }
 
-        let report = cook_pack(&options)?;
         let cache = Cache::new(&cli.store);
-        store_pack(&cache, &report.cooked.store)?;
+        let _lease = cache.write_lease()?;
+        options.stream_to_cache = Some(cli.store.clone());
+        options.reuse_cache = Some(cli.store.clone());
+
+        let report = cook_pack(&options)?;
+        let stamp = encoder_stamp(options.codec, options.zstd_level);
+        store_pack_with_encoder(&cache, &report.cooked.store, Some(&stamp))?;
         println!(
             "CAS store written: {} (root={})",
             cli.store.display(),

@@ -1,7 +1,9 @@
 #![cfg(all(feature = "cache", not(target_arch = "wasm32")))]
 use gemdota_assets::{
-    AssetState, Assets, BootDescriptor, Cache, CurrentIndex, Epoch, Error, Identity, Link,
-    SourceSound, Tier, Writer,
+    AssetState, Assets, BootDescriptor, BucketId, BucketRole, BucketSpec, Cache, CurrentIndex,
+    Epoch, Error, Identity, Link, PartitionLayout, Previous, Screen, ScreenPlan, SourceSound, Tier,
+    Writer,
+    pack::{Held, compress_frame_lz4},
 };
 use std::fs;
 use std::path::PathBuf;
@@ -123,5 +125,209 @@ fn current_json_rejects_incompatible_schema_immediately() {
     assert_eq!(
         err.to_string(),
         "pack schema 12 ≠ client 45 — run gemdota_cooker cook"
+    );
+}
+
+fn two_bucket_writer(
+    identity: Identity,
+    first_payload: Vec<u8>,
+    second_payload: Vec<u8>,
+    swap_order: bool,
+) -> (Writer, PartitionLayout) {
+    let link_a = Link::<SourceSound>::from_digest([0x11; 16]);
+    let link_b = Link::<SourceSound>::from_digest([0x22; 16]);
+    let mut writer = Writer::new(identity, 64).unwrap();
+    writer
+        .insert(
+            link_a,
+            &SourceSound {
+                bytes: first_payload.into(),
+            },
+        )
+        .unwrap();
+    writer
+        .insert(
+            link_b,
+            &SourceSound {
+                bytes: second_payload.into(),
+            },
+        )
+        .unwrap();
+    let mut buckets = vec![
+        BucketSpec {
+            role: BucketRole::Boot,
+            name: "first".to_owned(),
+            deps: Vec::new(),
+            primary: vec![link_a.id()],
+            extra: Vec::new(),
+        },
+        BucketSpec {
+            role: BucketRole::Audio,
+            name: "second".to_owned(),
+            deps: Vec::new(),
+            primary: vec![link_b.id()],
+            extra: Vec::new(),
+        },
+    ];
+    if swap_order {
+        buckets.swap(0, 1);
+    }
+    let layout = PartitionLayout {
+        buckets,
+        plans: vec![ScreenPlan {
+            screen: Screen::Boot,
+            buckets: vec![BucketId(0), BucketId(1)],
+        }],
+        ..PartitionLayout::default()
+    };
+    (writer, layout)
+}
+
+#[test]
+fn store_ahead_streams_bit_exact_store_blocks_gc_while_leased_and_sweeps_aborted_blobs() {
+    let identity = Identity::new([5; 32], [6; 32], [7; 32], Tier::Bc);
+    let payload_a = vec![0x3a; 4096];
+    let payload_b = (0..4096).map(|i| (i % 19) as u8).collect::<Vec<_>>();
+
+    // Baseline in-memory store.
+    let mem_dir = Scratch::new("stream_mem");
+    let mem_cache = Cache::new(&mem_dir.0);
+    let (writer, layout) = two_bucket_writer(identity, payload_a.clone(), payload_b.clone(), false);
+    let baseline = writer
+        .finish_partitioned(layout, compress_frame_lz4)
+        .unwrap();
+    mem_cache.store_encoded(&baseline).unwrap();
+
+    // Streamed store using `write_lease` + `store_ahead` + `finish_store_with_encoder`.
+    let stream_dir = Scratch::new("stream_ahead");
+    let stream_cache = Cache::new(&stream_dir.0);
+    let lease = stream_cache.write_lease().unwrap();
+    let (writer, layout) = two_bucket_writer(identity, payload_a, payload_b, false);
+    let partition = writer.partition(layout).unwrap();
+    let mut buckets = Vec::new();
+    for ord in 0..partition.bucket_count() {
+        let mut bucket = partition.encode_bucket(ord, compress_frame_lz4).unwrap();
+        stream_cache.store_ahead(bucket.bundle_mut()).unwrap();
+        assert!(
+            bucket.bundle_mut().bytes.is_empty(),
+            "store_ahead must release payload bytes after writing"
+        );
+        assert!(bucket.bundle_mut().stored_len > 0);
+        buckets.push(bucket);
+    }
+
+    // Active lease must block `gc` so unreferenced in-flight blobs cannot be swept.
+    assert!(matches!(
+        stream_cache.gc(&[]),
+        Err(Error::Invalid("cache busy with active store"))
+    ));
+
+    let streamed = partition.finish(buckets, compress_frame_lz4).unwrap();
+    assert_eq!(streamed.root_b3, baseline.root_b3);
+    assert_eq!(streamed.manifest, baseline.manifest);
+    assert_eq!(streamed.total_stored_bytes(), baseline.total_stored_bytes());
+
+    let pack = stream_cache.begin_store(&streamed).unwrap();
+    for bundle in &streamed.bundles {
+        stream_cache.store_bundle(&pack, bundle).unwrap();
+    }
+    stream_cache
+        .finish_store_with_encoder(&streamed, Some("lz4-flex:v1"))
+        .unwrap();
+    drop(lease);
+
+    stream_cache.verify_root(streamed.root_b3).unwrap();
+    for bundle in &baseline.bundles {
+        let a = fs::read(mem_cache.blob_path(bundle.bundle_b3)).unwrap();
+        let b = fs::read(stream_cache.blob_path(bundle.bundle_b3)).unwrap();
+        assert_eq!(a, b);
+    }
+
+    // Simulate an aborted streaming write: drop its lease without publishing, then confirm `gc`
+    // sweeps the orphan blob while keeping the published pack intact.
+    let (orphan_writer, orphan_layout) =
+        two_bucket_writer(identity, vec![0x99; 2048], vec![0x44; 2048], false);
+    let orphan_partition = orphan_writer.partition(orphan_layout).unwrap();
+    let mut orphan_bucket = orphan_partition
+        .encode_bucket(0, compress_frame_lz4)
+        .unwrap();
+    {
+        let _aborted_lease = stream_cache.write_lease().unwrap();
+        stream_cache
+            .store_ahead(orphan_bucket.bundle_mut())
+            .unwrap();
+    }
+    let stats = stream_cache.gc(&[]).unwrap();
+    assert_eq!(stats.removed_blobs, 1);
+    assert_eq!(stats.kept_roots, 1);
+    stream_cache.verify_root(streamed.root_b3).unwrap();
+}
+
+#[test]
+fn previous_reuses_unchanged_bundles_only_when_encoder_stamp_matches() {
+    let dir = Scratch::new("previous_reuse");
+    let cache = Cache::new(&dir.0);
+    let identity = Identity::new([3; 32], [4; 32], [5; 32], Tier::Bc);
+    let payload_a = vec![0x7c; 8192];
+    let payload_b = (0..8192).map(|i| ((i * 7) % 31) as u8).collect::<Vec<_>>();
+
+    let (writer, layout) = two_bucket_writer(identity, payload_a.clone(), payload_b.clone(), false);
+    let initial = writer
+        .finish_partitioned(layout, compress_frame_lz4)
+        .unwrap();
+    let pack = cache.begin_store(&initial).unwrap();
+    for bundle in &initial.bundles {
+        cache.store_bundle(&pack, bundle).unwrap();
+    }
+    cache
+        .finish_store_with_encoder(&initial, Some("lz4-flex:v1"))
+        .unwrap();
+
+    // Encoder mismatch must strictly refuse reuse.
+    assert!(
+        Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "zstd:v1:level=9:wlog=23")
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        Previous::open_for_encoder(Cache::new(&dir.0), Tier::Astc, "lz4-flex:v1")
+            .unwrap()
+            .is_none()
+    );
+
+    // Exact stamp match enables reuse, even when bucket ordinals move (header bytes 14..16 rewritten).
+    let prev = Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "lz4-flex:v1")
+        .unwrap()
+        .expect("matching encoder stamp must open Previous");
+    let held = |digest: &[u8; 32], bucket: u16| prev.bundle(digest, bucket);
+
+    let (swapped_writer, swapped_layout) =
+        two_bucket_writer(identity, payload_a.clone(), payload_b.clone(), true);
+    let expected_swapped = swapped_writer
+        .finish_partitioned(swapped_layout, compress_frame_lz4)
+        .unwrap();
+
+    let (reuse_writer, reuse_layout) = two_bucket_writer(identity, payload_a, payload_b, true);
+    let partition = reuse_writer.partition(reuse_layout).unwrap();
+    let mut reused_buckets = Vec::new();
+    for ord in 0..partition.bucket_count() {
+        let bucket = partition
+            .encode_bucket_after(Some(&held as &Held<'_>), ord, |_| {
+                Err(Error::Invalid("encoder must not run on reused bundle"))
+            })
+            .unwrap();
+        reused_buckets.push(bucket);
+    }
+    let reused = partition
+        .finish(reused_buckets, compress_frame_lz4)
+        .unwrap();
+    assert_eq!(reused, expected_swapped);
+
+    // Verify unstamped publish clears the root's stamp and refuses reuse.
+    cache.store_encoded(&reused).unwrap();
+    assert!(
+        Previous::open_for_encoder(Cache::new(&dir.0), Tier::Bc, "lz4-flex:v1")
+            .unwrap()
+            .is_none()
     );
 }

@@ -70,6 +70,7 @@ pub fn cook_cache_key_with(
         dota_dir,
         tier,
         codec,
+        zstd_level,
         skip_mips,
         map,
         heroes,
@@ -82,6 +83,8 @@ pub fn cook_cache_key_with(
         include_hud,
         include_particles,
         include_audio,
+        stream_to_cache: _,
+        reuse_cache: _,
     } = options;
 
     let mut hasher = blake3::Hasher::new_derive_key(KEY_DOMAIN);
@@ -106,6 +109,7 @@ pub fn cook_cache_key_with(
         MapChoice::Demo => 2,
     };
     hasher.update(&[tier_tag, codec_tag, *skip_mips, map_tag]);
+    hasher.update(&zstd_level.to_le_bytes());
 
     match heroes {
         HeroSelection::All => {
@@ -238,6 +242,21 @@ mod tests {
         alt_codec.codec = Codec::Lz4;
         assert_ne!(
             cook_cache_key_with(&alt_codec, 13, 13, shape, fp, rules_id).unwrap(),
+            base
+        );
+
+        let mut alt_level = base_opts.clone();
+        alt_level.zstd_level = 5;
+        assert_ne!(
+            cook_cache_key_with(&alt_level, 13, 13, shape, fp, rules_id).unwrap(),
+            base
+        );
+
+        let mut streamed = base_opts.clone();
+        streamed.stream_to_cache = Some(dir.join("out"));
+        streamed.reuse_cache = Some(dir.join("prev"));
+        assert_eq!(
+            cook_cache_key_with(&streamed, 13, 13, shape, fp, rules_id).unwrap(),
             base
         );
 

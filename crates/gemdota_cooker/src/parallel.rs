@@ -19,11 +19,22 @@ where
 
 /// [`Cache::store_encoded`] on all cores.
 pub fn store_pack(cache: &Cache, store: &EncodedStore) -> Result<Pack> {
+    store_pack_with_encoder(cache, store, None)
+}
+
+/// [`Cache::store_encoded`] on all cores, recording `encoder_stamp` in `encoder.txt` for safe
+/// incremental bundle reuse.
+pub fn store_pack_with_encoder(
+    cache: &Cache,
+    store: &EncodedStore,
+    encoder_stamp: Option<&str>,
+) -> Result<Pack> {
+    let _lease = cache.write_lease()?;
     let pack = cache.begin_store(store)?;
     in_order(&store.bundles, |bundle| {
         Ok(cache.store_bundle(&pack, bundle)?)
     })?;
-    cache.finish_store(store)?;
+    cache.finish_store_with_encoder(store, encoder_stamp)?;
     Ok(pack)
 }
 

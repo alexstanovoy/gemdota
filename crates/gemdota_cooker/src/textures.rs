@@ -95,21 +95,25 @@ fn unpadded(stored: [u32; 2], shown: Option<[u32; 2]>) -> Option<[u32; 2]> {
 /// last row or column is left out.
 fn halved(rgba: &[u8], [width, height]: [u32; 2]) -> (Vec<u8>, [u32; 2]) {
     let (texels, _) = rgba.as_chunks::<4>();
-    let at = |x: u32, y: u32| {
-        let [x, y] = [x.min(width - 1), y.min(height - 1)];
-        texels[(y * width + x) as usize]
-    };
-    let mean = |x: u32, y: u32| {
-        let four = [at(x, y), at(x + 1, y), at(x, y + 1), at(x + 1, y + 1)];
-        std::array::from_fn::<u8, 4, _>(|channel| {
-            let sum: u16 = four.iter().map(|texel| u16::from(texel[channel])).sum();
-            ((sum + 2) / 4) as u8
-        })
-    };
+    let (width, height) = (width as usize, height as usize);
     let half = [width, height].map(|side| (side / 2).max(1));
-    let places = (0..half[1]).flat_map(|y| (0..half[0]).map(move |x| (x, y)));
-    let texels = places.flat_map(|(x, y)| mean(x * 2, y * 2)).collect();
-    (texels, half)
+    let mut out = vec![0; half[0] * half[1] * 4];
+    let rows = out.as_chunks_mut::<4>().0.chunks_exact_mut(half[0]);
+    for (y, row) in rows.enumerate() {
+        let [above, below] = [y * 2, y * 2 + 1].map(|y| {
+            let start = y.min(height - 1) * width;
+            &texels[start..start + width]
+        });
+        for (x, texel) in row.iter_mut().enumerate() {
+            let [left, right] = [x * 2, x * 2 + 1].map(|x| x.min(width - 1));
+            let four = [above[left], above[right], below[left], below[right]];
+            for (channel, mean) in texel.iter_mut().enumerate() {
+                let sum = four.iter().map(|texel| u16::from(texel[channel]));
+                *mean = ((sum.sum::<u16>() + 2) / 4) as u8;
+            }
+        }
+    }
+    (out, half.map(|side| side as u32))
 }
 
 /// The longer side of the largest picture of a sheet, or of the texture if it is none, in texels.
@@ -361,6 +365,8 @@ fn try_collapse_vtex(ctx: &VtexCollapse<'_>, encoder: &mut Encoder) -> Result<Op
         let color = if all_blocks_identical {
             let one = unpack(&raw[..block_bytes], format, block as usize, block as usize)?;
             collapsed_solid_color(&one, max_delta, allow_transparent_collapse)
+        } else if is_surely_not_solid(raw, format, [w, h], max_delta, allow_transparent_collapse)? {
+            None
         } else {
             let rgba = unpack(raw, format, w as usize, h as usize)?;
             collapsed_solid_color(&rgba, max_delta, allow_transparent_collapse)
@@ -917,13 +923,47 @@ fn unpack(data: &[u8], format: Format, w: usize, h: usize) -> Result<Vec<u8>> {
         _ => return Err(Error::Invalid("source block format")),
     };
     decoder(data, w, h, &mut pixels).map_err(Error::Invalid)?;
-    Ok(pixels
-        .into_iter()
-        .flat_map(|v| {
-            let [b, g, r, a] = v.to_le_bytes();
-            [r, g, b, a]
-        })
-        .collect())
+    let mut rgba = vec![0; pixels.len() * 4];
+    for (texel, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&pixels) {
+        let [b, g, r, a] = pixel.to_le_bytes();
+        *texel = [r, g, b, a];
+    }
+    Ok(rgba)
+}
+
+/// Whether some blocks alone show that an image is not of one colour, so that
+/// [`collapsed_solid_color`] need not see all of it.
+fn is_surely_not_solid(
+    data: &[u8],
+    format: Format,
+    [w, h]: [u32; 2],
+    max_delta: u8,
+    allow_all_transparent: bool,
+) -> Result<bool> {
+    // So many, spread over an image, hit another colour in almost every one that has any. The few
+    // images that they say nothing about are looked at in full.
+    const SAMPLES: usize = 64;
+    let (block, size) = (format.block(), format.block_bytes());
+    let across = w.div_ceil(block) as usize;
+    // Blocks at the edge can hold texels that the image does not have.
+    let inside = [w / block, h / block].map(|side| side as usize);
+    let count = inside[0] * inside[1];
+    if block != 4 || count < SAMPLES * 4 {
+        return Ok(false);
+    }
+    let mut some = Vec::with_capacity(SAMPLES * size);
+    for sample in 0..SAMPLES {
+        let nth = sample * (count - 1) / (SAMPLES - 1);
+        let start = (nth / inside[0] * across + nth % inside[0]) * size;
+        let Some(bytes) = data.get(start..start + size) else {
+            return Ok(false);
+        };
+        some.extend_from_slice(bytes);
+    }
+    let texels = unpack(&some, format, SAMPLES * 4, 4)?;
+    let transparent = texels.as_chunks::<4>().0.iter().all(|px| px[3] == 0);
+    Ok(!(allow_all_transparent && transparent)
+        && collapsed_solid_color(&texels, max_delta, false).is_none())
 }
 
 fn pad(pixels: Vec<u8>, [w, h]: [u32; 2], [pw, ph]: [u32; 2]) -> Result<Vec<u8>> {

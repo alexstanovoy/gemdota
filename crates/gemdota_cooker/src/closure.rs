@@ -444,25 +444,30 @@ impl PanoramaClosure {
         let mut by_root: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut parsed: BTreeMap<String, ParsedLayout> = BTreeMap::new();
 
-        for entry in install.all_entries() {
-            if entry.ext() != "vxml_c" || !entry.dir().starts_with("panorama/layout") {
-                continue;
-            }
-            let path = entry.path();
-            let bytes = install.read(&path)?;
+        let paths: Vec<String> = install
+            .all_entries()
+            .into_iter()
+            .filter(|entry| entry.ext() == "vxml_c" && entry.dir().starts_with("panorama/layout"))
+            .map(|entry| entry.path())
+            .collect();
+        let layouts = crate::parallel::in_order(&paths, |path| {
+            let bytes = install.read(path)?;
             let resource = Resource::parse(&bytes)?;
             let mut layout_budget = Budget::new(64 << 20);
             let layout = layout_from_resource(&resource, &mut layout_budget)?;
             let mut source_budget = Budget::new(64 << 20);
             let images =
                 source_from_resource(&resource, SourceKind::Layout, &mut source_budget)?.images;
-            if let Some(root) = &layout.root {
+            Ok(ParsedLayout { layout, images })
+        })?;
+        for (path, entry) in paths.into_iter().zip(layouts) {
+            if let Some(root) = &entry.layout.root {
                 by_root
                     .entry(root.kind.clone())
                     .or_default()
                     .push(path.clone());
             }
-            parsed.insert(path, ParsedLayout { layout, images });
+            parsed.insert(path, entry);
         }
 
         let mut alias_map: BTreeMap<&str, &str> = BTreeMap::new();

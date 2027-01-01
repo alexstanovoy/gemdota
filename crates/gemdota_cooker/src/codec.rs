@@ -16,6 +16,20 @@ pub const DEFAULT_ZSTD_LEVEL: i32 = 9;
 /// Maximum Zstd window log matching runtime `MAX_ZSTD_WINDOW = 8 MiB` (`2^23`).
 pub const MAX_ZSTD_WINDOW_LOG: u32 = 23;
 
+/// Stable encoder stamp recorded next to `current.json` so incremental bundle reuse strictly
+/// refuses whenever the codec, Zstd library version, compression level, or window log changes.
+#[must_use]
+pub fn encoder_stamp(codec: Codec, zstd_level: i32) -> String {
+    match codec {
+        Codec::Raw => "raw:v1".to_owned(),
+        Codec::Lz4 => "lz4-flex:v1".to_owned(),
+        Codec::Zstd => format!(
+            "zstd:v{}:level={zstd_level}:wlog={MAX_ZSTD_WINDOW_LOG}",
+            zstd::zstd_safe::version_number()
+        ),
+    }
+}
+
 /// Reusable deterministic frame encoder (avoids per-frame zstd `CCtx` allocation across bundles).
 pub struct FrameEncoder {
     codec: Codec,

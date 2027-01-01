@@ -7,7 +7,7 @@
 //! `StaticVertex` chunks (each strictly `<= 16 MiB` raw, tightly bounded for
 //! GPU frustum culling).
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use heatel::{
     Budget,
@@ -162,6 +162,14 @@ enum RawBucketVerts {
 }
 
 impl RawBucketVerts {
+    fn append(&mut self, other: Self) {
+        match (self, other) {
+            (Self::Static(all), Self::Static(more)) => all.extend(more),
+            (Self::Terrain(all), Self::Terrain(more)) => all.extend(more),
+            _ => unreachable!("the priority in the key decides the kind"),
+        }
+    }
+
     fn len(&self) -> usize {
         match self {
             Self::Static(v) => v.len(),
@@ -224,11 +232,12 @@ impl WaterZHistogram {
         }
     }
 
-    fn observe(&mut self, p0: [f64; 3], p1: [f64; 3], p2: [f64; 3]) {
+    /// The bin of a triangle of water and how much it weighs, unless it is no flat one.
+    fn observe(p0: [f64; 3], p1: [f64; 3], p2: [f64; 3]) -> Option<(i32, f64)> {
         let dz01 = libm::fabs(fsub(p0[2], p1[2]));
         let dz02 = libm::fabs(fsub(p0[2], p2[2]));
         if dz01 > 1.0 || dz02 > 1.0 {
-            return;
+            return None;
         }
         let ux = fsub(p1[0], p0[0]);
         let uy = fsub(p1[1], p0[1]);
@@ -236,15 +245,17 @@ impl WaterZHistogram {
         let vy = fsub(p2[1], p0[1]);
         let area2 = libm::fabs(fsub(fmul(ux, vy), fmul(uy, vx)));
         if !area2.is_finite() || area2 <= 1.0 {
-            return;
+            return None;
         }
         let z_avg = fmul(fadd(fadd(p0[2], p1[2]), p2[2]), INV_3);
-        if !z_avg.is_finite() {
-            return;
-        }
-        let bin = libm::round(fmul(z_avg, 2.0)) as i32;
+        z_avg
+            .is_finite()
+            .then(|| (libm::round(fmul(z_avg, 2.0)) as i32, area2))
+    }
+
+    fn add(&mut self, (bin, weight): (i32, f64)) {
         let entry = self.bins.entry(bin).or_insert(0.0);
-        *entry = fadd(*entry, area2);
+        *entry = fadd(*entry, weight);
     }
 
     fn resolve(&self) -> Option<f32> {
@@ -641,8 +652,7 @@ pub(super) fn cook_world_chunks(
     }
 
     // Main pass over remaining non-instanced placements (terrain, water, static props/overlays).
-    let mut buckets: BTreeMap<BucketKey, WorldBucket> = BTreeMap::new();
-    let mut water_hist = WaterZHistogram::new();
+    let mut emits = Vec::new();
 
     for (p_idx, raw) in raw_placements.iter().enumerate() {
         if instanced_flag[p_idx] {
@@ -730,22 +740,39 @@ pub(super) fn cook_world_chunks(
                     flip,
                     tint,
                 };
-                if !append_world_primitive(
-                    &mut buckets,
-                    &mut water_hist,
-                    PrimitiveEmit {
-                        class,
-                        lie: lie_of(raw.source),
-                        nth: p_idx,
-                        mat_path: &mat_path,
-                        mat_link,
-                        data: buffer,
-                        src_indices: &primitive.indices,
-                        xform,
-                    },
-                ) {
-                    stats.dropped_invalid_geometry =
-                        stats.dropped_invalid_geometry.saturating_add(1);
+                emits.push(PrimitiveEmit {
+                    class,
+                    lie: lie_of(raw.source),
+                    nth: p_idx,
+                    mat_path,
+                    mat_link,
+                    data: buffer,
+                    src_indices: &primitive.indices,
+                    xform,
+                });
+            }
+        }
+    }
+
+    let made = crate::parallel::in_order(&emits, |emit| Ok(world_primitive(emit)))?;
+    let mut buckets: BTreeMap<BucketKey, WorldBucket> = BTreeMap::new();
+    let mut water_hist = WaterZHistogram::new();
+    for primitive in made {
+        let Some((parts, water)) = primitive else {
+            stats.dropped_invalid_geometry = stats.dropped_invalid_geometry.saturating_add(1);
+            continue;
+        };
+        water.into_iter().for_each(|seen| water_hist.add(seen));
+        for (key, part) in parts {
+            match buckets.entry(key) {
+                Entry::Vacant(place) => {
+                    place.insert(part);
+                }
+                Entry::Occupied(place) => {
+                    let bucket = place.into_mut();
+                    let base = bucket.vertices.len() as u32;
+                    bucket.vertices.append(part.vertices);
+                    bucket.indices.extend(part.indices.iter().map(|i| i + base));
                 }
             }
         }
@@ -1283,39 +1310,37 @@ struct PrimitiveEmit<'a> {
     lie: Lie,
     /// Which placement of the map it is of.
     nth: usize,
-    mat_path: &'a str,
+    mat_path: String,
     mat_link: Link<Material>,
     data: &'a VertexBuffer,
     src_indices: &'a [u32],
     xform: PlacementTransform,
 }
 
-fn append_world_primitive(
-    buckets: &mut BTreeMap<BucketKey, WorldBucket>,
-    water_hist: &mut WaterZHistogram,
-    emit: PrimitiveEmit<'_>,
-) -> bool {
-    let PrimitiveEmit {
+/// The buckets that one primitive fills alone, and the water it shows.
+type MadePrimitive = (BTreeMap<BucketKey, WorldBucket>, Vec<(i32, f64)>);
+
+fn world_primitive(emit: &PrimitiveEmit<'_>) -> Option<MadePrimitive> {
+    let &PrimitiveEmit {
         class,
         lie,
         nth,
-        mat_path,
+        ref mat_path,
         mat_link,
         data,
         src_indices,
         xform,
     } = emit;
-    let Some(uv) = data
+    let mut buckets: BTreeMap<BucketKey, WorldBucket> = BTreeMap::new();
+    let mut water = Vec::new();
+    let uv = data
         .attributes
         .iter()
         .find(|a| a.semantic == "TEXCOORD" && a.index == 0)
-        .map(|a| &a.values)
-    else {
-        return false;
-    };
+        .map(|a| &a.values)?;
     let n = data.positions.len();
     if uv.len() != n || data.normals.len() != n || data.tangents.len() != n {
-        return false;
+        return None;
     }
     let channel = |semantic: &str, index| {
         data.attributes
@@ -1353,7 +1378,11 @@ fn append_world_primitive(
             continue;
         }
         if is_water {
-            water_hist.observe(world_pos[0], world_pos[1], world_pos[2]);
+            water.extend(WaterZHistogram::observe(
+                world_pos[0],
+                world_pos[1],
+                world_pos[2],
+            ));
         }
         let cx = fmul(
             fadd(fadd(world_pos[0][0], world_pos[1][0]), world_pos[2][0]),
@@ -1375,7 +1404,7 @@ fn append_world_primitive(
                 material: mat_link,
                 cell,
             })
-            .or_insert_with(|| WorldBucket::new(priority, nth, mat_path.to_owned()));
+            .or_insert_with(|| WorldBucket::new(priority, nth, mat_path.clone()));
 
         for (idx, pos) in tri.into_iter().zip(world_pos) {
             let i = idx as usize;
@@ -1443,7 +1472,7 @@ fn append_world_primitive(
             bucket.indices.push(out_idx);
         }
     }
-    true
+    Some((buckets, water))
 }
 
 #[cfg(test)]

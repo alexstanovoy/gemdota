@@ -60,9 +60,9 @@ pub use coverage::{
 pub use hud::{cook_keymap, cook_shop_catalog};
 pub use install::{Install, install_digest, mount_digest};
 pub use models::model;
-pub use parallel::store_pack;
+pub use parallel::{store_pack, store_pack_with_encoder};
 pub use partition::{BucketStats, PartitionAudit, audit_partition};
-pub use plan::{Audit, Cooked, Plan};
+pub use plan::{Audit, Cooked, EncodeOptions, Plan};
 pub use scoped::{
     CookOptions, CookReport, HeroKit, HeroSelection, MapChoice, ReplaySummary, all_hero_kits,
     cook_pack, count_appearances, inspect_replay, options_from_replay,

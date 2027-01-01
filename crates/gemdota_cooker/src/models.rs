@@ -283,16 +283,19 @@ pub(super) fn strip_source_model(bytes: &[u8]) -> Vec<u8> {
         return bytes.to_vec();
     };
 
-    // Verify round-trip parse + rig + animation extraction before accepting stripped bytes.
-    let Ok(reparsed) = Resource::parse(&out) else {
-        return bytes.to_vec();
-    };
-    if ModelRig::read(&resource).is_ok() && ModelRig::read(&reparsed).is_err() {
-        return bytes.to_vec();
-    }
-    if heatel::anim::AnimationSet::read(&resource).is_ok()
-        && heatel::anim::AnimationSet::read(&reparsed).is_err()
-    {
+    // Every block that a reader of rigs or animations looks at is there byte for byte.
+    let kept = Resource::parse(&out).is_ok_and(|reparsed| {
+        blocks.len() == reparsed.blocks().len()
+            && blocks.iter().zip(reparsed.blocks()).all(|(old, new)| {
+                old.kind == new.kind
+                    && (is_strippable(&old.kind)
+                        || matches!(
+                            (resource.bytes(old), reparsed.bytes(new)),
+                            (Ok(old), Ok(new)) if old == new
+                        ))
+            })
+    });
+    if !kept {
         return bytes.to_vec();
     }
     out

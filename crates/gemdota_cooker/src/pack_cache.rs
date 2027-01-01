@@ -5,7 +5,10 @@
 //! exclusive `flock` on `<key>.lock`; whoever uses it holds a shared one until the process ends.
 //! `.ready` marks a whole pack, and its date tells when the pack was last used. Whoever adds a pack
 //! removes those that were not used for longest, as [`Limits`] say, but never a locked one.
-use crate::{CookOptions, Error, Result, cook_cache_key_hex, cook_pack, store_pack};
+use crate::{
+    CookOptions, Error, Result, codec::encoder_stamp, cook_cache_key_hex, cook_pack,
+    store_pack_with_encoder,
+};
 use gemdota_assets::Cache;
 use std::{
     collections::BTreeMap,
@@ -111,7 +114,14 @@ impl PackCache {
     pub fn pack(&self, options: &CookOptions) -> Result<PathBuf> {
         let key = cook_cache_key_hex(options)?;
         self.entry(&key, is_ready_pack, |stage| {
-            store_pack(&Cache::new(stage), cook_pack(options)?.cooked.complete()?)?;
+            let mut staged = options.clone();
+            staged.stream_to_cache = Some(stage.to_path_buf());
+            let stamp = encoder_stamp(staged.codec, staged.zstd_level);
+            store_pack_with_encoder(
+                &Cache::new(stage),
+                cook_pack(&staged)?.cooked.complete()?,
+                Some(&stamp),
+            )?;
             Ok(())
         })
     }

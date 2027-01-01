@@ -114,6 +114,18 @@ enum Task {
     Material(Link<Material>, Class),
 }
 
+/// Optional bundle encoding, store-streaming, and reuse controls for [`Plan::cook_partitioned_with`].
+#[derive(Default)]
+pub struct EncodeOptions<'a> {
+    /// Zstd compression level when `codec == Codec::Zstd` (defaults to [`crate::codec::DEFAULT_ZSTD_LEVEL`]).
+    pub zstd_level: Option<i32>,
+    /// When set, verify and write each encoded bundle to `blobs/` as workers finish, freeing its
+    /// in-memory payload bytes immediately while holding a shared write lease against [`gemdota_assets::Cache::gc`].
+    pub stream_to: Option<&'a gemdota_assets::Cache>,
+    /// When set, reuse unchanged bundles from an earlier store published with the same encoder stamp.
+    pub reuse_from: Option<&'a gemdota_assets::Previous>,
+}
+
 pub struct Cooked {
     pub identity: Identity,
     pub store: EncodedStore,
@@ -565,22 +577,59 @@ impl Plan {
     where
         F: FnOnce(&Writer, BTreeMap<Id, String>) -> Result<PartitionLayout>,
     {
+        self.cook_partitioned_with(
+            install,
+            digest,
+            codec,
+            EncodeOptions::default(),
+            build_layout,
+        )
+    }
+
+    /// Like [`Self::cook_partitioned`], with explicit Zstd level, streaming bundle writes, and
+    /// encoder-stamped incremental bundle reuse.
+    pub fn cook_partitioned_with<F>(
+        self,
+        install: &Install,
+        digest: [u8; 32],
+        codec: Codec,
+        encode: EncodeOptions<'_>,
+        build_layout: F,
+    ) -> Result<Cooked>
+    where
+        F: FnOnce(&Writer, BTreeMap<Id, String>) -> Result<PartitionLayout>,
+    {
+        let zstd_level = encode
+            .zstd_level
+            .unwrap_or(super::codec::DEFAULT_ZSTD_LEVEL);
         let identity = self.identity_with_codec(install, digest, codec);
         let (writer, entry_keys, missing) = self.populate_writer(install, identity)?;
         let layout = build_layout(&writer, entry_keys)?;
         let partition = writer.partition(layout)?;
+        let _lease = encode
+            .stream_to
+            .map(gemdota_assets::Cache::write_lease)
+            .transpose()?;
+        let held = |digest: &[u8; 32], bucket: u16| encode.reuse_from?.bundle(digest, bucket);
+        let previous = encode
+            .reuse_from
+            .map(|_| &held as &gemdota_assets::pack::Held<'_>);
         // The largest take longest, so they go first. Each has an encoder of its own, so that its
         // bytes do not depend on what the same thread encoded before.
         let mut order: Vec<usize> = (0..partition.bucket_count()).collect();
         order.sort_by_cached_key(|&ord| std::cmp::Reverse(partition.bucket_raw_bytes(ord)));
         let mut buckets = in_order(order.into_par_iter().with_max_len(1), |ord| {
-            let mut encoder = super::codec::FrameEncoder::new(codec)?;
-            let bucket = partition.encode_bucket(ord, |raw| encoder.encode(raw))?;
+            let mut encoder = super::codec::FrameEncoder::with_zstd_level(codec, zstd_level)?;
+            let mut bucket =
+                partition.encode_bucket_after(previous, ord, |raw| encoder.encode(raw))?;
+            if let Some(cache) = encode.stream_to {
+                cache.store_ahead(bucket.bundle_mut())?;
+            }
             Ok((ord, bucket))
         })?;
         buckets.sort_unstable_by_key(|&(ord, _)| ord);
         let buckets = buckets.into_iter().map(|(_, bucket)| bucket).collect();
-        let mut encoder = super::codec::FrameEncoder::new(codec)?;
+        let mut encoder = super::codec::FrameEncoder::with_zstd_level(codec, zstd_level)?;
         let store = partition.finish(buckets, |raw| encoder.encode(raw))?;
         Ok(Cooked {
             identity,

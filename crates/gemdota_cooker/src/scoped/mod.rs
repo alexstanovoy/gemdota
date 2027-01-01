@@ -56,6 +56,7 @@ pub struct CookOptions {
     pub dota_dir: PathBuf,
     pub tier: Tier,
     pub codec: Codec,
+    pub zstd_level: i32,
     pub skip_mips: u8,
     pub map: MapChoice,
     pub heroes: HeroSelection,
@@ -68,6 +69,10 @@ pub struct CookOptions {
     pub include_hud: bool,
     pub include_particles: bool,
     pub include_audio: bool,
+    /// Optional target CAS store directory to stream verified `.gd2b` blobs into as workers finish.
+    pub stream_to_cache: Option<PathBuf>,
+    /// Optional previous CAS store directory to reuse unchanged bundles from when `encoder.txt` matches.
+    pub reuse_cache: Option<PathBuf>,
 }
 
 impl CookOptions {
@@ -76,6 +81,7 @@ impl CookOptions {
             dota_dir,
             tier: Tier::Bc,
             codec: Codec::Zstd,
+            zstd_level: crate::codec::DEFAULT_ZSTD_LEVEL,
             skip_mips: 0,
             map,
             heroes,
@@ -88,6 +94,8 @@ impl CookOptions {
             include_hud: true,
             include_particles: true,
             include_audio: true,
+            stream_to_cache: None,
+            reuse_cache: None,
         }
     }
 }
@@ -226,6 +234,7 @@ pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOp
         dota_dir,
         tier: Tier::Bc,
         codec: Codec::Zstd,
+        zstd_level: crate::codec::DEFAULT_ZSTD_LEVEL,
         skip_mips: 0,
         map: summary.map,
         heroes: HeroSelection::List(summary.heroes.clone()),
@@ -238,6 +247,8 @@ pub fn options_from_replay(dota_dir: PathBuf, summary: &ReplaySummary) -> CookOp
         include_hud: true,
         include_particles: true,
         include_audio: true,
+        stream_to_cache: None,
+        reuse_cache: None,
     }
 }
 
@@ -462,10 +473,37 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
         .map(|(label, path)| (label.as_str(), path.as_path()))
         .collect();
     let digest = mount_digest(&digest_refs)?;
-    let cooked = plan.cook_partitioned(&install, digest, options.codec, |writer, entry_keys| {
-        roots.entry_keys = entry_keys;
-        partition::build_partition_layout(writer, &roots)
-    })?;
+    let stamp = crate::codec::encoder_stamp(options.codec, options.zstd_level);
+    let stream_cache = options
+        .stream_to_cache
+        .as_ref()
+        .map(gemdota_assets::Cache::new);
+    let previous = options
+        .reuse_cache
+        .as_ref()
+        .map(|dir| {
+            gemdota_assets::Previous::open_for_encoder(
+                gemdota_assets::Cache::new(dir),
+                options.tier,
+                &stamp,
+            )
+        })
+        .transpose()?
+        .flatten();
+    let cooked = plan.cook_partitioned_with(
+        &install,
+        digest,
+        options.codec,
+        crate::plan::EncodeOptions {
+            zstd_level: Some(options.zstd_level),
+            stream_to: stream_cache.as_ref(),
+            reuse_from: previous.as_ref(),
+        },
+        |writer, entry_keys| {
+            roots.entry_keys = entry_keys;
+            partition::build_partition_layout(writer, &roots)
+        },
+    )?;
     let pack = Pack::open_manifest(
         &cooked.store.manifest,
         Some(cooked.store.root_b3),
@@ -504,13 +542,7 @@ pub fn cook_pack(options: &CookOptions) -> Result<CookReport> {
     }
     let pack_graph = pack.graph();
     let raw_bytes = pack.raw_bytes();
-    let stored_bytes = cooked.store.manifest.len() as u64
-        + cooked
-            .store
-            .bundles
-            .iter()
-            .map(|b| b.bytes.len() as u64)
-            .sum::<u64>();
+    let stored_bytes = cooked.store.total_stored_bytes();
     let bucket_count = cooked.store.bundles.len();
     let hud_layout_count = boot_descriptor.hud_layouts.len();
     let font_count = boot_descriptor.fonts.len();

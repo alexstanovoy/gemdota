@@ -13,7 +13,7 @@ pub use bundle::{
     transcode_decoded_to_lz4_bundle, unpack_decoded_bundle_flat,
 };
 pub use writer::{
-    BucketSpec, EncodedBucket, EncodedBundle, EncodedStore, Partition, PartitionLayout,
+    BucketSpec, EncodedBucket, EncodedBundle, EncodedStore, Held, Partition, PartitionLayout,
     PreparedEntry, Writer,
 };
 

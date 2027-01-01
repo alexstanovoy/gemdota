@@ -254,23 +254,31 @@ fn cook_effect_cues(
     let worn = worn
         .iter()
         .map(|(unit, system)| cues::worn_by_unit(unit, system));
+    let wanted: Vec<cues::Row> = table_rows
+        .into_iter()
+        .chain(worn)
+        .filter(|row| {
+            let everybodys = AbilityId::from_key(&row.ability).is_none();
+            (everybodys || abilities.contains(&row.ability))
+                && install.contains_resource(&row.system)
+        })
+        .collect();
+    crate::parallel::in_order(&wanted, |row| {
+        crate::particle::check_velocity(install, &row.system, &row.cue)?;
+        crate::particle::check_path_points(install, &row.system, &row.cue)
+    })?;
     for cues::Row {
         ability,
         system,
         cue,
-    } in table_rows.into_iter().chain(worn)
+    } in wanted
     {
-        let everybodys = AbilityId::from_key(&ability).is_none();
-        if (everybodys || abilities.contains(&ability)) && install.contains_resource(&system) {
-            crate::particle::check_velocity(install, &system, &cue)?;
-            crate::particle::check_path_points(install, &system, &cue)?;
-            bindings.push(ParticleBinding {
-                ability,
-                path: compiled(&system),
-                set: plan.distant_particle(&system, Class::Hero)?,
-                cue,
-            });
-        }
+        bindings.push(ParticleBinding {
+            ability,
+            path: compiled(&system),
+            set: plan.distant_particle(&system, Class::Hero)?,
+            cue,
+        });
     }
     Ok(bindings)
 }

@@ -38,7 +38,7 @@ pub use appearance::{
 pub use assets::{AssetKey, AssetState, Assets, Census, Completion, Epoch, MissingReason};
 pub use body::{BodyChange, BodyLimit, GestureBinding, GestureCause, GestureMoment, PoseCue};
 #[cfg(all(feature = "cache", not(target_arch = "wasm32")))]
-pub use cache::{Cache, GcStats};
+pub use cache::{Cache, GcStats, Previous, WriteLease};
 pub use cue::{
     Ahead, Amount, Bearers, Cue, CuePoint, CueRow, FanOut, Flown, Given, MAX_CONTROL_POINTS,
     Numbers, Orbit, Place, Product, Quotient, Repeat, Scaled, Sector, Source, Spot, Spread, Term,

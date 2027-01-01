@@ -1562,7 +1562,7 @@ pub fn audit_partition(
         let stored_len = store
             .bundles
             .get(ord)
-            .map_or(u64::from(bucket.stored_len), |b| b.bytes.len() as u64);
+            .map_or(u64::from(bucket.stored_len), |b| u64::from(b.stored_len));
         let raw_len = u64::from(bucket.raw_len);
         audit.total_extra_slots += bucket.extra_slots.len();
         if bucket.slots().is_empty() && !bucket.extra_slots.is_empty() {
