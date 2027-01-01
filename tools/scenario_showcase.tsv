@@ -1,0 +1,199 @@
+test_path	category	notes
+scenarios::ability_and_fx::complete_ability_closes_animation_cps_sound_child_particles_and_vulkan_render	fx	Full ability cast lifecycle across animation, particles, audio, and render
+scenarios::ability_and_fx::concealment_revokes_position_effects_sound_and_render_body_without_leaks	fx	Concealment revokes actor, FX, and audio cleanly without leaks
+scenarios::aims::a_blow_is_aimed_by_the_wedge_it_strikes_within_the_ring_of_its_reach	camera_world	Wedge aim preview within cast reach ring
+scenarios::aims::a_hook_is_aimed_along_a_lit_corridor_that_turns_with_the_cursor	camera_world	Linear corridor aim preview tracking cursor direction
+scenarios::aims::a_pair_of_wards_shows_how_far_the_one_that_is_next_sees	camera_world	Ward dispenser aim circle reflects active ward vision radius
+scenarios::aims::high_ground::a_ring_lies_on_ground_one_and_two_steps_higher_and_lower_and_on_the_ramps_between	camera_world	Ground aim ring conforms across elevation steps and ramps
+scenarios::airborne::earthshaker_aghs_totem_lifts_mesh_hp_bar_and_plays_leap_pose_without_flail	bodies_anim	Airborne leap lifts mesh, overhead bar, and plays leap pose
+scenarios::airborne::elevated_unit_hitbox_tracks_airborne_height_and_leaves_ground_unpicked	bodies_anim	Elevated unit hitbox tracks vertical lift during picking
+scenarios::airborne::euls_cyclone_lifts_flails_hides_overhead_plate_and_spins_continuously_in_yaw	bodies_anim	Cyclone lift flail pose, yaw spin, and overhead plate hiding
+scenarios::ambient::a_pond_has_some_animals_by_day_and_others_by_night	camera_world	Day/night ambient pond wildlife scheduling
+scenarios::ambient::the_fog_of_a_side_hides_animals_and_leaves_plants	camera_world	Fog of war hides ambient animals while preserving flora
+scenarios::ambient::what_lives_at_a_pond_moves_and_is_the_same_again_after_a_seek_back	camera_world	Ambient water life animates deterministically across seek
+scenarios::ambient_residency::animals_of_a_demo_leave_with_it_however_late_the_next_map_comes	render	Ambient entity residency cleans up across map transitions
+scenarios::animation::a_live_windup_resolves_only_the_disclosed_script_binding	bodies_anim	Live cast windup resolves disclosed script animation binding
+scenarios::animation::death_animation_corpse_live_replay_parity_unpickable_decay_and_respawn	bodies_anim	Death animation, corpse decay, unpickability, and respawn parity
+scenarios::animation::disclosed_edges_get_distinct_draws_and_only_complete_records_supply_game_time	bodies_anim	Disclosed animation edges produce distinct draws on complete records
+scenarios::appearance::a_disclosed_template_resolves_its_actual_model_and_animation_source	render	Disclosed unit template resolves cooked model and animation source
+scenarios::appearance::picking_the_stock_tower_box_selects_the_displayed_tower_before_the_ground	render	Stock tower bounding box takes picking priority over ground
+scenarios::assets::cas_bundle_responses_share_the_verified_manifest_and_publish_only_at_completion	render	CAS bundle verification shares manifest and publishes on completion
+scenarios::assets::completion_is_an_event_and_a_late_shard_cannot_fill_a_replacement_mount	render	Late asset shards never populate a replacement mount
+scenarios::attack_projectiles::a_hit_bursts_as_the_end_cap_of_its_missile_says	fx	Attack projectile impact burst follows end-cap particle definition
+scenarios::attack_projectiles::a_launch_flashes_in_the_hand_and_a_bolt_leaves_it	fx	Attack launch flash and bolt projectile spawn at weapon hand
+scenarios::attack_projectiles::a_tower_lets_go_from_where_the_map_has_it_turned_to	fx	Tower projectile spawns from oriented launch attachment
+scenarios::audio::a_melee_blow_is_heard_as_it_is_struck_and_a_critical_one_once_more	audio	Melee attack and critical hit audio triggers on strike
+scenarios::audio::a_projected_marker_reaches_the_engine_audio_stream_without_a_render	audio	Projected audio marker reaches engine audio stream headlessly
+scenarios::audio::live_cast_commit_uses_the_typed_registry_and_a_projected_emitter	audio	Live cast commit drives typed audio registry and spatial emitter
+scenarios::audio_announcer::every_use_of_a_glyph_is_called_out_at_once_to_both_sides_and_to_a_spectator	audio	Glyph announcer callout reaches both teams and spectators
+scenarios::audio_casts::a_spell_that_is_over_is_no_longer_heard	audio	Completed spell audio stops cleanly when effect ends
+scenarios::audio_casts::each_of_the_three_shadowrazes_is_heard_by_its_caster_and_by_the_enemy	audio	Ability cast sounds reach both caster and visible enemy
+scenarios::audio_casts::pudge_meat_hook_plays_impact_on_exact_latch_tick_retract_during_return_and_stop_at_end	audio	Multi-phase hook audio covers latch, retract, and clean stop
+scenarios::audio_draft::the_first_spells_and_words_of_a_match_are_heard_with_only_what_its_draft_has_fetched	audio	Draft prefetch supplies initial match spell and voice audio
+scenarios::audio_effects::a_spell_is_heard_as_it_strikes_and_as_its_effect_ends	audio	Spell impact and end-of-effect audio cues fire on schedule
+scenarios::audio_last_words::a_hero_that_the_aegis_brings_back_has_other_last_words_and_only_for_who_is_told_of_it	audio	Aegis reincarnation plays distinct last-words voice disclosure
+scenarios::audio_loops::a_missile_is_heard_where_it_flies_and_not_where_it_was_launched	audio	Looping projectile sound tracks live missile position
+scenarios::audio_loops::a_shield_that_breaks_falls_silent_and_the_one_on_another_ally_is_heard_on	audio	Independent looping shield sounds isolate end of one instance
+scenarios::audio_sessions::a_recording_taken_back_into_the_roll_of_a_meteor_lets_it_be_heard_on	audio	Seeking back into active rolling spell restores looping audio
+scenarios::audio_stages::a_blast_out_of_the_fog_is_heard_by_whom_it_strikes	audio	Fog-originated spell impact audio is audible to struck target
+scenarios::audio_stages::a_chaos_meteor_is_cast_lands_and_rolls_on_until_it_is_spent	audio	Multi-stage spell audio sequences cast, landing, and rolling loops
+scenarios::audio_streams::no_frame_unpacks_more_than_a_megabyte_however_long_the_sounds_of_a_hero_are	audio	Streaming audio decoder enforces per-frame unpack budget
+scenarios::bodies::ball::a_ball_goes_once_around_on_a_way_as_long_as_its_girth	bodies_anim	Rolling ball body rotates proportionally to distance traveled
+scenarios::bodies::couriers::each_side_has_its_own_courier_that_walks_and_then_flies_on_wings	bodies_anim	Faction couriers animate ground walking and flying wing states
+scenarios::bodies::gestures::a_jump_into_a_gesture_shows_what_watching_it_does	bodies_anim	Seeking into a gesture animation matches continuous playback
+scenarios::bodies::sizes::a_hero_who_comes_out_of_the_fog_again_and_again_is_as_large_as_he_is	bodies_anim	Modifier model scale persists accurately across fog re-entry
+scenarios::buildings::a_building_stands_as_high_as_the_map_has_it_whatever_the_ground	combat_entities	Buildings sit at authored map elevation regardless of terrain height
+scenarios::buildings::an_objective_out_of_sight_rests_as_far_as_its_side_can_know	combat_entities	Fogged objectives show last disclosed team state only
+scenarios::buildings::an_objective_rests_as_the_state_it_is_in_has_it	combat_entities	Objective building models reflect healthy, damaged, and destroyed states
+scenarios::buyback::a_dead_hero_can_buy_back_from_the_stock_panel_without_a_visible_body	combat_entities	Dead hero executes buyback via stock HUD panel
+scenarios::buyback::the_same_hero_cannot_reuse_an_old_price_for_a_later_buyback	combat_entities	Stale buyback price cannot authorize a subsequent buyback
+scenarios::camera::camera_edge_pan_works_over_hud_borders_suppresses_during_drags_and_tracks_cursor_confine	camera_world	Camera edge pan respects HUD borders, drag suppression, and confinement
+scenarios::camera::camera_pan_edge_pan_zoom_and_hero_center_are_sampling_invariant	camera_world	Camera panning, zoom, and hero center are frame-rate invariant
+scenarios::camera::shared_presenter_routes_live_camera_keyboard_and_pointer_orders	camera_world	Shared presenter routes camera, keyboard, and pointer orders uniformly
+scenarios::casts::enigma_black_hole_plays_cast_animation_through_windup_and_sustained_channel	fx	Channeled ability drives windup and sustained cast loop animations
+scenarios::casts::invoker_sun_strike_and_earthshaker_echo_slam_play_their_cast_animations	fx	Instant and delayed casts play their stock cast animations
+scenarios::clock::regressing_port_never_rewinds_the_clock	replay_feed	Monotonic clock port rejects backward time regressions
+scenarios::combat::a_bolt_leaps_from_one_it_struck_to_the_next	combat_entities	Chained combat bolt leaps between successive targets
+scenarios::combat::a_link_runs_between_the_two_it_binds	combat_entities	Tether link particle renders between both bound units
+scenarios::combat_feel::coins::coins_fly_up_once_from_every_kind_of_creep_the_player_hits_last	combat_entities	Gold coin burst triggers once per player creep last-hit
+scenarios::combat_feel::coins::no_coins_fly_up_from_a_deny_a_hero_a_building_or_what_others_kill	combat_entities	Denies and non-player kills emit no coin burst
+scenarios::combat_feel::cursors::a_carried_item_tells_who_it_is_over_but_not_who_is_behind_a_panel	combat_entities	Targeted item cursor highlights hovered units and respects HUD occlusion
+scenarios::combat_feel::cursors::an_attack_is_aimed_with_a_cursor_for_each_kind_of_target	combat_entities	Attack-move cursor distinguishes enemy, ally, and ground targets
+scenarios::courier::the_disclosed_courier_delivery_role_issues_for_its_owner_only	combat_entities	Courier delivery action binds strictly to owning player
+scenarios::courier::the_installed_courier_button_and_hotkeys_target_the_same_displayed_body	combat_entities	Courier HUD button and hotkeys resolve the same courier entity
+scenarios::deterministic_capture::hero_mid_day_spectator	render	Deterministic daytime spectator render capture of hero scene
+scenarios::deterministic_capture::hud_hover_tooltips_and_camera_stability	render	Deterministic HUD hover tooltip and camera stability capture
+scenarios::deterministic_capture::map_mid_day_radiant_fow	render	Deterministic Radiant fog-of-war daytime world capture
+scenarios::deterministic_capture::map_mid_night_spectator	render	Deterministic nighttime spectator lighting capture
+scenarios::device::every_animated_vertex_matches_independent_wide_integer_skinning	render	GPU skinned vertices match independent wide-integer reference skinning
+scenarios::device::live_bracket_and_cooked_skeleton_reach_the_device_exactly	render	Animation bracket and cooked skeleton upload faithfully to GPU
+scenarios::effect_texts::an_effect_of_an_item_tells_what_its_row_in_the_rules_changes	hud	Modifier tooltip text reflects active item stat values
+scenarios::effect_texts::buff_duration_ring_empties_clockwise_from_twelve_oclock	hud	Buff icon duration ring sweeps clockwise from top
+scenarios::effects::a_signed_pregame_release_survives_the_horn_on_cpu_and_compute	fx	Pre-horn particle release remains valid across match clock zero
+scenarios::effects::effect_stage_stays_bounded_across_many_one_shot_casts_and_retirements	fx	Effect stage bounds active slots across repeated one-shot casts
+scenarios::effects::flagbearer_creeps_spawn_banner_and_ring_vfx_for_both_sides_and_all_tiers	fx	Flagbearer creeps spawn faction banner and aura ring particles
+scenarios::feed::abort_before_selection_keeps_its_reason_and_never_names_a_winner	replay_feed	Early match abort preserves reason without fabricating winner
+scenarios::feed::chat_is_published_only_on_echo_and_unaddressed_lines_are_discarded	replay_feed	Chat publishes strictly on server echo and drops unaddressed lines
+scenarios::feed::invalid_opening_never_publishes_a_match	replay_feed	Malformed feed opening rejects cleanly without publishing match state
+scenarios::frame_determinism::instant_and_fast_cast_animations_are_seek_deterministic	render	Fast cast animations stay bit-deterministic after seek
+scenarios::frame_determinism::live_and_recorded_links_produce_identical_draw_frames	render	Live and replay feeds produce identical rendered draw frames
+scenarios::frame_determinism::shard_arrival_order_and_remount_are_deterministic	render	Asset shard arrival permutation produces identical output
+scenarios::fx_et_ring_smoke::elder_titan_earth_splitter_cracks_toward_cast_target	fx	Directional ground crack particle aligns with cast target
+scenarios::fx_et_ring_smoke::smoke_of_deceit_cast_buff_initiation_translucency_and_break	fx	Smoke of Deceit FX, buff translucency, and proximity break
+scenarios::fx_et_ring_smoke::target_click_confirmation_ring_lies_horizontally_on_ground	fx	Target confirmation ring renders flat on terrain plane
+scenarios::fx_facts::a_hero_dies_in_a_way_of_its_own_where_it_stood	fx	Hero death effect spawns at final unit location
+scenarios::fx_facts::a_killing_blow_shows_where_its_victim_stood_and_by_what_it_was	fx	Killing blow effect records victim location and source
+scenarios::fx_mechanisms::abaddon_aphotic_shield_renders_sphere_and_plasma_trails_on_ally	fx	Attached shield sphere and plasma trails follow target ally
+scenarios::fx_mechanisms::dark_seer_ion_shell_renders_on_ally_with_body_hugging_radius	fx	Aura-bound particle shell matches target body radius
+scenarios::fx_mechanisms::invoker_emp_charges_and_detonates_without_legacy_fx	fx	Delayed ground charge-and-detonate particle mechanism
+scenarios::fx_mechanisms::opposing_team_sees_fissure	fx	Enemy team observes disclosed ground-wall fissure FX
+scenarios::fx_rows::a_coil_is_seen_on_its_way_where_the_match_has_it	fx	Linear spell projectile tracks match coordinates
+scenarios::fx_rows::a_glyph_has_a_dome_for_what_is_built_and_another_for_what_walks	fx	Glyph fortification selects distinct dome FX for buildings vs creeps
+scenarios::glyphs::installed_glyphs_share_a_guttered_atlas_and_publish_tight_rows_before_quads	render	Font glyph atlas packs tight guttered rows before quad submission
+scenarios::gpu_scene::entity_id_keyed_actors_do_not_clobber	render	GPU scene keys actor slots by entity ID without clobbering
+scenarios::gpu_scene::rebase_clears_instances_and_fog_without_rebuilding_gpu_scene	render	Scene rebase clears actors and fog without rebuilding GPU pipeline
+scenarios::gpu_scene::resize_preserves_hud_and_scene	render	Viewport resize preserves rendered HUD and 3D world scene
+scenarios::hero_page::the_demo_button_tries_the_hero_out_on_the_small_map_unless_told_otherwise	menu	Hero page demo button launches hero demo on default map
+scenarios::hero_turn::a_hero_turns_with_the_hand_that_holds_the_scene	bodies_anim	Turntable drag rotates hero preview smoothly
+scenarios::hidden_and_forms::hidden_in_dash_abilities_hide_world_mesh_while_keeping_hud_portrait	fx	Banish/dash hide world mesh while keeping live HUD portrait
+scenarios::hidden_and_forms::real_match_morph_swaps_world_model_coat_and_portrait_while_keeping_morphling_identity	fx	Form morph swaps world mesh, coat, and portrait cleanly
+scenarios::hosted_lobby::a_lobby_without_bots_starts_with_the_player_alone	menu	Hosted lobby starts cleanly without bots
+scenarios::hosted_lobby::a_player_takes_seats_and_keeps_their_side_when_the_mode_changes	menu	Hosted lobby preserves player team slot across mode switch
+scenarios::hotkeys::the_keys_of_orders_and_panels_do_the_same_on_another_key_and_no_more_on_their_own	hud	Rebound order and panel hotkeys move actions cleanly
+scenarios::hud_choices::a_scepter_waits_in_the_inventory_until_its_option_is_chosen_with_its_key	hud	Upgrade choice popup waits until confirmed via hotkey
+scenarios::hud_choices::the_card_of_spells_opens_and_closes_and_tells_all_ten_recipes	hud	Spell recipe card toggles and lists all combinations
+scenarios::hud_demo::a_hero_is_picked_with_a_click_before_anything_is_typed	hud	Hero demo picker selects hero on click before search typing
+scenarios::hud_demo::a_search_dims_the_heroes_that_it_does_not_find	hud	Hero picker search dims non-matching hero portraits
+scenarios::hud_facts::a_match_that_is_paused_says_so_until_it_goes_on	hud	Pause banner stays visible until match resumes
+scenarios::hud_facts::an_item_in_the_backpack_is_grey_until_it_is_taken_out	hud	Backpack items render muted until moved to active inventory
+scenarios::hud_gameplay::a_box_takes_own_units_first_and_otherwise_the_enemy_in_it	hud	Marquee box selection prioritizes owned units over enemies
+scenarios::hud_gameplay::a_click_with_a_moving_mouse_still_selects_the_unit_it_began_on	hud	Slight pointer jitter during click preserves pressed unit selection
+scenarios::hud_hands::a_talent_to_choose_lights_the_tree_and_its_tab_opens_the_choice	hud	Available talent point highlights talent tree and opens selection
+scenarios::hud_heroes::a_hero_has_a_button_for_all_but_the_innate_that_works_by_itself	hud	Ability bar renders buttons for castable abilities and passive innate badge
+scenarios::hud_heroes::invoker_has_two_dark_frames_for_the_spells_he_has_not_invoked	hud	Empty invoked ability slots render dark placeholder frames
+scenarios::hud_interactions::live_match_left_click_in_the_shop_costs_nothing_and_right_click_pays	hud	Shop left-click inspects recipe while right-click purchases
+scenarios::hud_match::a_kill_is_told_in_the_colours_of_the_players_with_a_gap_before_the_gold	hud	Kill feed renders player colors and bounty spacing
+scenarios::hud_match::a_tower_is_as_large_on_the_minimap_as_in_the_game_by_day_and_by_night	hud	Minimap tower icon sizing stays consistent day and night
+scenarios::hud_match::each_unit_on_the_ground_has_the_bar_the_game_gives_its_kind	hud	Overhead health bars match unit kind styles
+scenarios::hud_match::roshan_has_a_wide_bar_and_what_nobody_can_hurt_has_none	hud	Roshan displays wide overhead bar while invulnerables hide bar
+scenarios::hud_roster::a_passive_innate_has_no_button_unless_its_script_asks_for_one	hud	Roster-wide innate button rule matches cooked metadata
+scenarios::hud_shop::a_left_click_shows_the_tree_of_an_item_and_only_the_right_button_takes_it	hud	Shop item recipe tree opens on left-click and buys on right-click
+scenarios::hud_shop::a_part_that_the_hero_has_is_ticked_in_the_tree	hud	Owned recipe components show checkmarks in shop tree
+scenarios::hud_states::a_bottle_is_as_full_as_it_has_charges	hud	Bottle HUD icon reflects remaining charge count
+scenarios::hud_states::a_ward_dispenser_shows_which_ward_is_next	hud	Ward dispenser HUD slot reflects active ward type
+scenarios::hud_watchers::a_bottle_shows_the_rune_that_it_holds	hud	Stored rune updates bottle icon for spectators and players
+scenarios::input::a_ground_click_uses_the_displayed_ray_and_shift_only_queues_queueable_orders	replay_feed	Ground click projects displayed camera ray and shift-queues valid orders
+scenarios::input::a_new_feed_invalidates_presented_input_even_at_the_same_tick	replay_feed	Feed replacement invalidates stale queued input at matching tick
+scenarios::inspection::a_right_click_while_a_tower_is_looked_at_moves_all_in_hand_and_the_hud_goes_back_to_them	camera_world	Issuing move order while inspecting tower restores selected squad HUD
+scenarios::journey::join_chat_pick_move_attack_and_cast_through_the_live_presentation	replay_feed	End-to-end match journey across lobby, draft, movement, attack, and cast
+scenarios::keys::alt_ability_toggles_autocast_via_the_installed_key_and_live_admission	replay_feed	Alt-ability chord toggles autocast through live admission
+scenarios::keys::the_installed_template_and_modifier_dependencies_define_each_chord	replay_feed	Installed keymap template defines chords and modifier dependencies
+scenarios::loader_barrier::chunked_commit_digest_equals_instant_digest	render	Chunked frame resource commit matches instant commit digest
+scenarios::loader_barrier::cold_boot_rejected_menu_bucket_surfaces_boot_error_not_hang	render	Rejected menu asset bucket surfaces clear boot error without hang
+scenarios::lobbies::a_lobby_is_made_changed_and_played	menu	Custom lobby creation, configuration, and match start
+scenarios::local_demo::embedded_hero_demo_shadow_fiend_spawns_focuses_hydrates_abilities_and_moves	replay_feed	Embedded Hero Demo spawns hero, hydrates abilities, and moves
+scenarios::local_lobby::join_chat_start_select_and_play_a_live_solo_match	menu	Local solo lobby joins, chats, drafts, and starts live match
+scenarios::looks::a_form_takes_the_place_of_the_body_in_the_world_and_on_the_portrait_until_it_ends	render	Transformation form replaces world and portrait models until expiry
+scenarios::marks::a_mark_set_on_the_minimap_with_alt_stands_on_the_ground_at_once	fx	Alt-click minimap ping appears immediately on world terrain
+scenarios::match_hud::hud_tooltips_update_live_for_talents_scepter_and_shard_and_render_upgrade_sections	hud	Tooltips live-update for talents, Scepter, and Shard upgrades
+scenarios::match_hud::kill_feed_filters_illusions_clears_on_seek_localizes_non_heroes_and_attaches_streak_to_killer	hud	Kill feed filters illusions, clears on seek, and tracks streaks
+scenarios::match_hud::minimap_arrows_and_self_hollow_marker_respect_team_and_spectator_mode	hud	Minimap hero arrows and self marker follow team and spectator modes
+scenarios::match_hud::scoreboard_respects_fow_privacy_and_discloses_under_spectator	hud	Scoreboard enforces FoW privacy and reveals full stats to spectators
+scenarios::menu::menu_dashboard_topbar_right_fill_and_tab_hover_switching	menu	Dashboard top bar layout and tab hover switching
+scenarios::menu::menu_hero_pick_square_minimap_abilities_tentative_pick_and_chat_typing	menu	Hero pick screen minimap, ability previews, tentative pick, and chat
+scenarios::menu::menu_settings_dropdown_scrollbar_and_reset_defaults_work_end_to_end	menu	Settings dropdowns, scrollbars, and reset-to-defaults flow
+scenarios::menu_accounts::a_profile_has_the_fields_that_its_service_knows	menu	Account profile page displays known service fields
+scenarios::menu_coordinator::direct_search_and_cancel_go_through_direct_coordinator	menu	Matchmaking search and cancel flow via coordinator
+scenarios::menu_hands::embers_fly_around_the_logo_at_home_and_nowhere_else	menu	Home dashboard ember particles stay scoped to home page
+scenarios::menu_ladder::a_hundred_players_are_in_one_list_that_scrolls_from_the_first_to_the_last	menu	Leaderboard table scrolls cleanly across 100 entries
+scenarios::menu_lifecycle::full_live_lifecycle_menu_to_lobby_selecting_starting_playing_and_ended	menu	Complete menu-to-match-end client lifecycle transition
+scenarios::menu_pages::every_page_of_the_menu_is_gone_before_the_next_one_comes	menu	Menu page navigation tears down prior page before mounting next
+scenarios::menu_queue::every_card_names_its_mode_and_offers_bots_right_over_the_button	menu	Matchmaking queue cards display mode titles and bot toggle
+scenarios::menu_screens::a_filter_that_is_on_stands_out_as_in_the_game	menu	Hero grid filter highlight matches active selection state
+scenarios::network::one_stalled_frame_holds_the_stream_then_delivers_each_scene_cut_and_tick_once	replay_feed	Stalled network frame holds and delivers cuts once on recovery
+scenarios::news::a_denied_tower_and_a_felled_ward_are_told_to_both_sides_by_the_match_itself	combat_entities	Denied towers and destroyed wards publish feed events to both sides
+scenarios::news::a_glyph_a_scan_and_a_courier_are_news_once_and_never_ahead_of_the_first_tick	combat_entities	Glyph, scan, and courier events fire once without pre-tick leaks
+scenarios::open_replay::a_replay_chosen_in_the_menu_plays	replay_feed	Selecting a local replay from Watch menu launches playback
+scenarios::order_marks::a_click_on_the_ground_leaves_a_green_arrow_that_the_next_one_takes_the_place_of	fx	Move command spawns ground arrow replaced by next order
+scenarios::outcries::a_critical_blow_writes_its_number_in_red_over_whom_it_struck	combat_entities	Critical strike renders red floating damage number over target
+scenarios::panorama_hud::replay_and_live_hud_hover_tooltips_aspect_and_gradients	hud	Panorama HUD layout, aspect scaling, gradients, and hover tooltips
+scenarios::picking::a_hero_is_picked_where_the_game_picks_it	menu	Hero bounding box ray-pick matches game hit region
+scenarios::picking::live_server_right_click_picks_up_rune_and_loot_and_a_click_denies_rune	combat_entities	World rune and loot pickup/deny via right-click and attack-click
+scenarios::playout::clean_link_presents_one_tick_plus_one_millisecond_behind_transport	replay_feed	Playout pacing anchors clean stream behind transport frontier
+scenarios::pointer::one_pointer_cannot_click_through_the_stock_hud_or_cross_a_second_finger	replay_feed	Stock HUD panels block world click-through cleanly
+scenarios::portrait_fx::the_fire_of_a_mage_burns_behind_her_on_her_portrait	hud	Hero portrait background particle FX renders behind portrait model
+scenarios::portraits_and_states::dead_selected_unit_portrait_flashes_desaturates_and_keeps_frozen_3d_portrait	hud	Dead unit portrait flashes, desaturates, and freezes 3D pose
+scenarios::portraits_and_states::invisibility_renders_translucent_world_body_while_keeping_opaque_hud_portrait	hud	Invisible hero world body turns translucent while HUD portrait stays opaque
+scenarios::presentation_streams::identical_hud_digest_live_vs_recording	render	Live and replay presentation streams produce identical HUD digest
+scenarios::presentation_streams::perspective_switch_reprojects_audio	render	Switching spectator perspective reprojects audio stream cleanly
+scenarios::queue::equal_timestamps_use_causal_rank_then_insertion_order	replay_feed	Event queue breaks equal-timestamp ties by causal rank
+scenarios::reconnect::a_line_that_breaks_is_dialed_again_and_no_order_is_given_meanwhile	replay_feed	Disconnect triggers reconnect and blocks orders until restored
+scenarios::recorded_match::heroes_and_lane_creeps_move_wherever_a_recording_is_sought_to	replay_feed	Seeking a recorded match positions heroes and lane creeps accurately
+scenarios::rematches::demos_that_are_left_again_and_again_leave_nothing_behind_and_their_heroes_move	replay_feed	Repeated demo exits leak no state and next hero moves cleanly
+scenarios::replay::replay_feed_controls_pause_speed_seek_and_perspective_isolation	replay_feed	Replay controls verify pause, playback speed, seek, and perspective
+scenarios::residency::post_device_loss_re_admission_produces_identical_digest_and_pixels	render	Device-loss recovery re-admits assets with identical output pixels
+scenarios::rts_playability::stock_hud_open_battlefield_passes_clicks_through_to_world	hud	Open battlefield viewport passes world clicks through transparent HUD regions
+scenarios::scene::ordered_cuts_reconstruct_exact_positions_and_revoke_before_slot_reuse	camera_world	Ordered scene cuts reconstruct unit transforms and revoke prior slots
+scenarios::service_lobbies::the_lobbies_of_a_service_are_listed_with_their_hosts_and_locks	menu	Service lobby browser lists active hosts and password locks
+scenarios::settings::the_settings_of_the_camera_change_how_it_moves	menu	Camera settings update pan speed and movement behavior
+scenarios::settings_frames::no_frame_shows_a_wrong_glyph_while_the_settings_open_and_close_over_a_match	menu	Opening and closing settings over a match keeps glyph atlas valid
+scenarios::shop::a_stock_alias_search_row_buys_the_exact_product_on_the_real_server	hud	Shop alias search purchases matching item on live server
+scenarios::sight::what_spells_light_up_is_lit	camera_world	Spell dynamic lights illuminate terrain and units accurately
+scenarios::sounds::a_blow_is_heard_on_the_frame_that_shows_it	audio	Combat hit audio aligns with rendered impact frame
+scenarios::sounds::a_draft_opens_with_its_music_and_the_announcer_and_every_pick_is_heard	audio	Draft music, announcer, and pick audio cues play in order
+scenarios::spells::a_spell_is_shown_with_every_system_the_game_has_for_it	fx	Cast spell spawns all expected child particle systems
+scenarios::squads::the_bodies_of_a_hero_stand_down_the_left_edge_as_the_game_has_them	hud	Multi-unit squad portrait column renders along left HUD edge
+scenarios::summons::hero_summons_cook_hydrate_and_render_visible_models_without_extra_templates	combat_entities	Hero summons cook, hydrate, and render visible world models
+scenarios::team::restored_team_controls_keep_displayed_charges_separate_from_live_admission	replay_feed	Team control restoration keeps displayed charges isolated from admission
+scenarios::transitions::the_fog_closes_in_over_a_quarter_of_a_second_as_night_falls	camera_world	Day-to-night transition interpolates fog smoothly over 250ms
+scenarios::ui::dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items	hud	All hero and item tooltips resolve with zero raw format tokens
+scenarios::ui::live_scoreboard_binds_only_disclosed_gold_and_a_confirmed_win_opens_the_end_panel	hud	Live scoreboard respects gold disclosure and opens end screen on win
+scenarios::ui::live_stock_hud_shows_the_delayed_record_and_clicks_the_displayed_ability	hud	Stock HUD renders delayed record and triggers displayed ability on click
+scenarios::voices::a_hero_below_a_fifth_of_its_health_answers_every_order_in_pain	audio	Low-health hero responds to orders with pain voice lines
+scenarios::wards_and_channelbar::channel_bar_renders_advances_and_hides_for_abilities_tp_and_items	hud	Channel bar renders, advances, and hides across spells, TP, and items
+scenarios::wards_and_channelbar::observer_and_sentry_wards_render_distinct_models_skins_and_ambient_fx	hud	Observer and sentry wards render distinct models, skins, and ambient FX
+scenarios::windowed::no_line_stands_left_of_the_attributes_in_the_bar_of_the_hero	camera_world	Windowed aspect preserves clean hero attribute bar borders
+scenarios::world::extreme_coordinates_and_shortest_arc_interpolate_without_overflow	camera_world	World transform interpolation handles extreme coords and shortest yaw arc
+scenarios::world_actors::a_felled_tree_leaves_its_stump_and_a_planted_one_stands_until_it_is_gone	camera_world	Felled trees swap to stumps and planted trees render until cleared
+scenarios::world_actors::a_hero_is_drawn_larger_than_its_script_says_and_a_creep_beside_it_is_not	camera_world	Hero and creep world actor scale matches authored proportions
+scenarios::world_parity::cooked_dota_world_lighting_upload_and_fow_parity	camera_world	Cooked Dota map lighting upload and FoW rendering parity
