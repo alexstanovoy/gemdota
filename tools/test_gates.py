@@ -1536,7 +1536,6 @@ class Gates(unittest.TestCase):
 
     def test_workarounds_end_requires_until_headers_and_binds_to_dotaoss_proto(self):
         proto_syms = frozenset({
-            "StatusFlags::HIDDEN_BODY",
             "ForcedView.height",
         })
         tables = {

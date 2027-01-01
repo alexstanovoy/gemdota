@@ -1,7 +1,0 @@
-# until: StatusFlags::HIDDEN_BODY
-# Modifiers measured in Dota 7.42a (build 7029) that hide the unit's world body (mesh, shadow,
-# selection ring, overhead bar, and picking) while keeping dash/split particles and HUD portrait
-# visible, even when the simulation only marks the unit invulnerable without `HIDDEN_BODY`.
-modifier_morphling_waveform
-modifier_naga_siren_mirror_image_invuln
-modifier_storm_spirit_ball_lightning

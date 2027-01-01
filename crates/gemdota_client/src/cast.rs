@@ -4041,25 +4041,6 @@ fn bind_attack(
     Some(binding.with_alternate(graph.activity(SECOND_ATTACK_ACTIVITY)))
 }
 
-/// Modifiers measured in build 7029 that hide the unit's world body while invulnerable even when
-/// `StatusFlags::HIDDEN_BODY` is not explicitly set on the wire.
-const HIDDEN_BODY_TABLE: &str = include_str!("../data/hidden_body.tsv");
-
-fn hidden_body_effects() -> &'static [dotaoss_proto::EffectId] {
-    static EFFECTS: std::sync::OnceLock<Vec<dotaoss_proto::EffectId>> = std::sync::OnceLock::new();
-    EFFECTS.get_or_init(|| {
-        let mut ids: Vec<dotaoss_proto::EffectId> = HIDDEN_BODY_TABLE
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty() && !line.starts_with('#'))
-            .filter_map(dotaoss_proto::EffectId::from_key)
-            .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        ids
-    })
-}
-
 /// Whether `rc` is an active instant/near-instant cast (`cast_point <= 50ms`) whose one-shot clip
 /// has not yet finished at `at`. Stateless so live playback and direct replay seeks agree identically.
 fn fast_cast_active(
@@ -4227,20 +4208,7 @@ pub(crate) fn displayed_template_of(
 /// neither a model nor a shadow nor a ring there.
 #[must_use]
 pub(crate) fn has_body(unit: &UnitView) -> bool {
-    if !unit.has_world_body() || unit.statuses.bits & StatusFlags::OUT_OF_GAME != 0 {
-        return false;
-    }
-    if unit.statuses.bits & StatusFlags::INVULNERABLE != 0 {
-        let hidden = hidden_body_effects();
-        if unit
-            .effects
-            .iter()
-            .any(|eff| hidden.binary_search(&eff.id).is_ok())
-        {
-            return false;
-        }
-    }
-    true
+    unit.has_world_body() && unit.statuses.bits & StatusFlags::OUT_OF_GAME == 0
 }
 
 fn combat_meta_of(
@@ -4635,41 +4603,16 @@ mod bonemerge_tests {
     }
 
     #[test]
-    fn hidden_body_table_hides_invulnerable_dashes_and_splits() {
-        let raw_keys: Vec<&str> = HIDDEN_BODY_TABLE
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.starts_with('#'))
-            .collect();
-        assert!(!raw_keys.is_empty(), "hidden_body.tsv must not be empty");
-        for &key in &raw_keys {
-            assert!(
-                dotaoss_proto::EffectId::from_key(key).is_some(),
-                "unknown modifier key in hidden_body.tsv: {key}"
-            );
-        }
+    fn hidden_body_status_flags_hide_world_body_and_airborne_poses_resolve() {
         let mut unit = crate::forms::tests::unit(1, Vec::new(), Vec::new());
         assert!(has_body(&unit));
         unit.statuses.bits = StatusFlags::HIDDEN_BODY;
         assert!(!has_body(&unit));
         unit.statuses.bits = StatusFlags::OUT_OF_GAME;
         assert!(!has_body(&unit));
-        // Invulnerable dash/split hides world body; plain invulnerability without one does not.
+        // Plain invulnerability without HIDDEN_BODY or OUT_OF_GAME keeps the world body visible.
         unit.statuses.bits = StatusFlags::INVULNERABLE;
         assert!(has_body(&unit));
-        unit.effects.push(dotaoss_proto::EffectView {
-            key: 0,
-            id: hidden_body_effects()[0],
-            caster: None,
-            inflictor: None,
-            stacks: None,
-            time: Some(dotaoss_proto::CooldownView {
-                left: dotaoss_proto::Ticks::new(10),
-                total: dotaoss_proto::Ticks::new(15),
-            }),
-            effective_controls: 0,
-        });
-        assert!(!has_body(&unit));
         // Every entry in airborne_poses.tsv must resolve to a live simulator ID.
         for line in AIRBORNE_POSES_TABLE
             .lines()

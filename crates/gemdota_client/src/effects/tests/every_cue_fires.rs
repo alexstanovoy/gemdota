@@ -30,7 +30,6 @@ mod rare_facts;
 
 const EFFECTS_TSV: &str = include_str!("../../../../gemdota_cooker/data/effects.tsv");
 const BASELINE_TSV: &str = include_str!("../../../data/unreachable_cues_baseline.tsv");
-const HIDDEN_BODY_TSV: &str = include_str!("../../../data/hidden_body.tsv");
 
 type CueKey = (String, String, String, String);
 
@@ -229,8 +228,6 @@ struct Driver {
     watched_effect_ends: BTreeMap<EffectId, Vec<u64>>,
     watched_ground_ends: BTreeMap<AbilityId, Vec<u64>>,
     blast_abilities: BTreeSet<AbilityId>,
-    hidden_body_watched: BTreeMap<EffectId, &'static str>,
-    hidden_body_ticks: BTreeMap<&'static str, (u32, u32)>,
 }
 
 impl Driver {
@@ -252,17 +249,6 @@ impl Driver {
                 _ => {}
             }
         }
-        let mut hidden_body_watched = BTreeMap::new();
-        let mut hidden_body_ticks = BTreeMap::new();
-        for line in HIDDEN_BODY_TSV.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some(id) = EffectId::from_key(line) {
-                hidden_body_watched.insert(id, line);
-                hidden_body_ticks.insert(line, (0u32, 0u32));
-            }
-        }
         Self {
             stage,
             terrain: TerrainGrid::flat(Fixed::from_int(128)),
@@ -278,8 +264,6 @@ impl Driver {
             watched_effect_ends,
             watched_ground_ends,
             blast_abilities,
-            hidden_body_watched,
-            hidden_body_ticks,
         }
     }
 
@@ -309,15 +293,9 @@ impl Driver {
                 if let Some(tpl) = unit.template {
                     self.observed_units.insert(tpl);
                 }
-                let has_hidden = unit.statuses.bits & dotaoss_proto::StatusFlags::HIDDEN_BODY != 0;
                 for eff in &unit.effects {
                     self.observed_effects.insert(eff.id);
                     curr_effects.insert((unit.id, eff.id));
-                    if let Some(&key) = self.hidden_body_watched.get(&eff.id) {
-                        let entry = self.hidden_body_ticks.entry(key).or_default();
-                        entry.0 += 1;
-                        entry.1 += u32::from(has_hidden);
-                    }
                 }
             }
             for &(_, eff_id) in self.prev_effects.difference(&curr_effects) {
@@ -2286,15 +2264,6 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         unfired.len(),
         by_reason,
     );
-
-    // Verify no modifier remaining in `hidden_body.tsv` already receives
-    // `StatusFlags::HIDDEN_BODY` on every tick from the simulator (retire it as soon as it does).
-    for (key, (seen, hidden)) in &driver.hidden_body_ticks {
-        assert!(
-            *seen == 0 || *hidden < *seen,
-            "hidden_body.tsv row `{key}` now has StatusFlags::HIDDEN_BODY set on all {seen}/{seen} observed ticks — retire it from data/hidden_body.tsv"
-        );
-    }
 
     check_ratchet(&unfired, BASELINE_TSV).unwrap_or_else(|err| panic!("{err}"));
 }

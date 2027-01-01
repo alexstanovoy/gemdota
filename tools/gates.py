@@ -164,7 +164,6 @@ PERMANENT_DATA_TABLES = frozenset({
 WORKAROUND_TABLES = {
     "crates/gemdota_engine/data/latches.tsv": ("UnitView.latch", None),
     "crates/gemdota_client/data/hero_mimic.tsv": ("UnitView.visual_template", None),
-    "crates/gemdota_client/data/hidden_body.tsv": ("StatusFlags::HIDDEN_BODY", None),
     "crates/gemdota_client/data/airborne_poses.tsv": ("ActivityFlags::LEAPING", None),
     "crates/gemdota_client/data/opaque_invis.tsv": ("StatusFlags::OPAQUE_INVISIBLE", None),
     "crates/gemdota_engine/data/lifetime_effects.tsv": ("UnitView.lifetime", None),
@@ -176,9 +175,6 @@ WORKAROUND_TABLES = {
 # populated for every case by `dotaoss_sim`. Any other symbol appearing in `dotaoss_proto` turns
 # `workarounds_end` RED immediately until the workaround table is deleted.
 PARTIALLY_POPULATED_PROTOCOL_FACTS = {
-    "StatusFlags::HIDDEN_BODY": (
-        "dotaoss_sim omits HIDDEN_BODY on the remaining 4 dash/split modifiers in hidden_body.tsv"
-    ),
     "ForcedView.height": (
         "dotaoss_sim omits ForcedView parabolic arc elevation for modifier_mirana_leap"
     ),
