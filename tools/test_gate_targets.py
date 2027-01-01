@@ -75,6 +75,28 @@ class AfterAnEdit(flow.GateRepository):
         self.assertNotIn("red-ledger", std_due)
         self.assertNotIn("showcase-valid", std_due)
 
+    def test_changed_rows_of_a_table_select_their_heroes_since_the_merge_base_without_a_base_named(self):
+        table = "crates/gemdota_cooker/data/effects.tsv"
+        self.back()
+        heroes = "".join(f"hero {number} live npc_dota_hero_{name}\n" for number, name in enumerate(("axe", "invoker", "lina", "sven")))
+        self.write("../dotaoss/crates/dotaoss_proto/registry/ids.txt", heroes)
+        self.write(table, "npc_dota_hero_axe\tbefore\n")
+        self.commit()
+        self.git("branch", "-f", "main")
+        self.write(table, "npc_dota_hero_axe\tbefore\nnpc_dota_hero_invoker\tcommitted\n")
+        self.commit()
+        # Meanwhile another change of the table has come to main, which is none of this one.
+        self.git("checkout", "-q", "main")
+        self.write(table, "npc_dota_hero_axe\tbefore\nnpc_dota_hero_sven\telsewhere\n")
+        self.commit()
+        self.git("checkout", "-q", "work")
+        self.write(table, "npc_dota_hero_axe\tbefore\nnpc_dota_hero_invoker\tcommitted\nnpc_dota_hero_lina\tedited\n")
+        for base in ((), ("--base", "main")):
+            with self.subTest(base=base):
+                plan = self.gate("pregate", "--plan", *base)
+                self.assertEqual(plan.returncode, 0, plan.stdout + plan.stderr)
+                self.assertIn(f"rule    {table} -> entity-hint (hero:invoker,lina): ", plan.stdout)
+
     def test_a_file_of_the_scenarios_runs_its_own_tests_and_none_in_a_browser(self):
         self.back()
         self.write("crates/gemdota_e2e/tests/scenarios/menu_screens.rs", A_TEST + "mod chromium { #[test] fn title() {} }\n")
@@ -101,7 +123,7 @@ class AfterAnEdit(flow.GateRepository):
         self.back()
         self.write("Cargo.lock", "# another version of something\n")
         self.assertEqual(self.passes("pregate"), self.calls(flow.STATIC))
-        self.assertIn("  later   Cargo.lock: it has no test of its own\n", self.told)
+        self.assertIn("  later   Cargo.lock: every crate is built with it, and tools/gate standard checks them all\n", self.told)
         self.write("crates/gemdota_ui/src/lib.rs", "fn changed() {}\n")
         self.assertEqual(self.passes("pregate"), self.calls(flow.STATIC, self.ui()))
 
@@ -208,7 +230,7 @@ class ThisRepository(unittest.TestCase):
         e2e, ui, scenarios = "crates/gemdota_e2e/tests/scenarios", "crates/gemdota_ui/tests", "gemdota_e2e/test:scenarios"
         for files, wanted in (
             (["crates/gemdota_client/src/cast.rs"], [("gemdota_client/lib:gemdota_client", ""), (scenarios, "")]),
-            (["crates/gemdota_client/Cargo.toml"], [("gemdota_client/lib:gemdota_client", "")]),
+            (["crates/gemdota_client/Cargo.toml"], [("gemdota_client/lib:gemdota_client", ""), (scenarios, "")]),
             ([f"{e2e}/clock.rs"], [(scenarios, "scenarios::clock")]),
             ([f"{e2e}/clock.rs", f"{e2e}/camera.rs", f"{e2e}.rs"], [(scenarios, "scenarios::camera"), (scenarios, "scenarios::clock")]),
             ([f"{ui}/ui/stock.rs"], [("gemdota_ui/test:ui", "stock")]),
@@ -310,7 +332,7 @@ class ThisRepository(unittest.TestCase):
     def test_the_gate_asks_git_once_what_changed(self):
         """What it asked twice could differ."""
         files = {"crates/gemdota_ui/src/draw.rs", "README.md"}
-        with mock.patch.object(gate_scope, "changed_files", return_value=("main (0)", files)) as asked:
+        with mock.patch.object(gate_scope, "changed_files", return_value=("main (0)", "0", files)) as asked:
             for tier in ("pregate", "standard", "extended"):
                 self.assertEqual(gate_scope.scope(tier, None, False).changed, files, tier)
         self.assertEqual(asked.call_count, 3)

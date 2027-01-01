@@ -44,6 +44,7 @@ class Scope:
     workspace: tuple[Crate, ...]
     reason: str
     changed: frozenset[str] = frozenset()  # the files, where the scope follows them
+    start: str = ""  # the commit that they changed since
 
     def __contains__(self, name: str) -> bool:
         return any(crate.name == name for crate in self.crates)
@@ -92,8 +93,8 @@ def crate_of(package: dict, names: set[str], root: Path) -> Crate:
     )
 
 
-def changed_files(base: str | None) -> tuple[str, set[str]]:
-    """What the change is measured from, and its files. One that has moved counts at both its places."""
+def changed_files(base: str | None) -> tuple[str, str, set[str]]:
+    """What the change is measured from, as it is told and as a commit, and its files. One that has moved counts at both its places."""
     itself = base is None and not git("for-each-ref", "refs/remotes/origin/main")
     base = base or ("main" if itself else "origin/main")
     try:
@@ -107,7 +108,7 @@ def changed_files(base: str | None) -> tuple[str, set[str]]:
         # What was committed there would be no change.
         raise Refusal(2, f"GATE-FAIL HEAD is {base} itself, and there is no origin/{base} to tell what changed on it: name a commit with --base, or check "
                       "every crate with --all")
-    return f"{base} ({start[:12]})", files
+    return f"{base} ({start[:12]})", start, files
 
 
 def touched_by(files: set[str], crates: tuple[Crate, ...], root: Path = ROOT) -> set[str]:
@@ -167,19 +168,19 @@ def scope(tier: str, base: str | None, every_crate: bool, new_beside: Iterable[s
     crates = workspace(root)
     if every_crate or tier == "full":
         return Scope(crates, crates, "every crate")
-    since, files = changed_files(base)
+    since, start, files = changed_files(base)
     changed = frozenset(files)
     if tier != "pregate" and (shared := sorted(file for file in files if SHARED.fullmatch(file))):
         name = os.fsencode(shared[0]).decode(errors="backslashreplace")
-        return Scope(crates, crates, f"every crate: {name} changed since {since}", changed)
+        return Scope(crates, crates, f"every crate: {name} changed since {since}", changed, start)
     if new_beside and tier == "extended":
-        return Scope(crates, crates, f"every crate: no gate of them all has passed yet with {', '.join(new_beside)} as they are here", changed)
+        return Scope(crates, crates, f"every crate: no gate of them all has passed yet with {', '.join(new_beside)} as they are here", changed, start)
     names = touched = (changed_themselves if tier == "pregate" else touched_by)(files, crates, root)
     if tier == "extended":
         names = with_consumers(touched, crates)
     chosen = tuple(crate for crate in crates if crate.name in names)
     if not chosen:
-        return Scope((), crates, f"no crate: none changed since {since}", changed)
+        return Scope((), crates, f"no crate: none changed since {since}", changed, start)
     told = f"{', '.join(sorted(touched))} changed since {since}"
     consumers = ", ".join(sorted(names - touched))
-    return Scope(chosen, crates, f"{told}; built on that: {consumers}" if consumers else told, changed)
+    return Scope(chosen, crates, f"{told}; built on that: {consumers}" if consumers else told, changed, start)

@@ -76,7 +76,7 @@ class Choice:
             lines.append(f"tests   {what}{detail}: {'; '.join(shown_reasons)}{more}")
         if detailed and self.rule_plan is not None:
             for match in self.rule_plan.matches:
-                lines.append(f"rule    {match.path} -> {match.rule} ({match.selectors}): {match.reason}")
+                lines.append(f"rule    {match.path} -> {match.rule} ({match.selectors or 'no scenario'}): {match.reason}")
             for scenario in self.rule_plan.scenarios:
                 lines.append(f"scene   {scenario}")
         return lines + [f"later   {file}: {why}" for file, why in self.later.items()]
@@ -106,7 +106,7 @@ class Choice:
 
 
 def choose(files: Iterable[str], crates: tuple[Crate, ...], root: Path, *, base: str | None = None) -> Choice:
-    """What these changed files call for."""
+    """What these changed files call for. `base` is the commit that they changed since."""
     choice = Choice(frozenset(files))
     trees = functools.cache(lambda crate, target: modules_of(crate, target, root))
     for file in sorted(choice.files):
@@ -127,11 +127,10 @@ def choose(files: Iterable[str], crates: tuple[Crate, ...], root: Path, *, base:
     crate_names = {crate.name for crate in crates}
     if plan.scenarios and gate_steps.END_TO_END in crate_names:
         for match in plan.matches:
-            if match.selectors != "scripts":
+            if match.selectors:
                 choice.later.pop(match.path, None)
-        reasons = [f"{m.path} ({m.rule}: {m.selectors})" for m in plan.matches if m.selectors != "scripts"]
-        for reason in reasons or [plan.selector_label()]:
-            choice.take_tests(SCENARIOS, reason, plan.scenarios)
+                choice.take_tests(SCENARIOS, f"{match.path} ({match.rule}: {match.selectors})", plan.scenarios)
+    choice.later |= plan.later
     for binary in plan.extra_binaries:
         crate_name = binary.split("/", 1)[0]
         if crate_name in crate_names:

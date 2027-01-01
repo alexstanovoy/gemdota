@@ -748,7 +748,7 @@ def gate(options: argparse.Namespace) -> int:
     worked_beside = [source.name for source in unproven if source.is_worked_on()]
     scope = gate_scope.scope(options.tier, options.base, options.all, worked_beside)  # after the tree, so no later change goes unseen
     preview = options.dry_run or options.plan
-    choice = gate_targets.choose(scope.changed, scope.workspace, ROOT, base=options.base) if is_quick else None
+    choice = gate_targets.choose(scope.changed, scope.workspace, ROOT, base=scope.start) if is_quick else None
     if choice is not None:
         steps = of_every_crate = gate_targets.steps(ROOT, scope, choice, options.wasm)
     else:
