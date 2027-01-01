@@ -124,6 +124,7 @@ pub(super) struct HeroDemoState {
     active_lane_units: Vec<String>,
     active_neutral_units: [Vec<String>; hud::DEMO_NEUTRAL_CAMP_COUNT],
     demo_ctx: Option<DemoContext>,
+    invulnerable: bool,
     paused: bool,
     can_pause: bool,
     revision: u64,
@@ -228,12 +229,14 @@ impl HeroDemoState {
         } = input;
         let Some(cheats) = frame.cheats() else {
             self.visible = false;
+            self.invulnerable = false;
             return hud::HeroDemoView::default();
         };
         let visible =
             snap.authority.seat.is_some() && snap.authority.seek.is_none() && frame.is_hero_demo();
         self.visible = visible;
         if !visible {
+            self.invulnerable = false;
             self.advanced = hud::HeroDemoAdvanced::None;
             self.close_picker();
             return hud::HeroDemoView::default();
@@ -241,6 +244,7 @@ impl HeroDemoState {
         let stamp = frame.presented();
         if shown.is_some_and(|d| d.stamp.match_id != stamp.match_id) {
             self.minimized = false;
+            self.invulnerable = false;
             self.advanced = hud::HeroDemoAdvanced::None;
             self.close_picker();
             self.creep_tier = 0;
@@ -260,8 +264,9 @@ impl HeroDemoState {
             .or_else(|| dotaoss_core::HEROES.first().map(|h| h.id));
         self.spawn_hero = spawn_hero;
 
-        let invulnerable =
-            unit.is_some_and(|u| u.statuses.bits & dotaoss_proto::StatusFlags::INVULNERABLE != 0);
+        // Demo invulnerability (`take_no_damage`) does not set `StatusFlags::INVULNERABLE` so the
+        // hero remains targetable and stunnable; track the toggle directly across demo actions.
+        let invulnerable = self.invulnerable;
         let upgrades_to_get = unit.zip(player).map_or([false; 2], |(unit, player)| {
             UPGRADES.map(|upgrade| chooses(player, unit) && !is_held(player, unit, upgrade))
         });
@@ -639,7 +644,7 @@ impl HeroDemoState {
     }
 
     fn dispatch_addon_event(
-        &self,
+        &mut self,
         shown: Option<DisplayedHud>,
         event: &str,
         arg_kind: HeroDemoArgKind,
@@ -650,6 +655,11 @@ impl HeroDemoState {
         let resolved = (art.resolve)(&art.addon, demo_ctx, event, arg_kind, literal_arg);
         if !resolved.supported {
             return None;
+        }
+        for cheat in &resolved.cheats {
+            if let dotaoss_proto::Cheat::Invulnerable { on } = *cheat {
+                self.invulnerable = on;
+            }
         }
         match resolved.host_command {
             Some(DemoHostCommand::Pause) => {

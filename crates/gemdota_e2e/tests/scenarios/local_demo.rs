@@ -1657,30 +1657,78 @@ fn hero_demo_cheat_panel_renders_collapses_and_drives_authoritative_match_state(
     );
 
     // 6. Invulnerability, Scepter, and Shard buttons update authoritative hero state.
+    // Demo Invulnerability grants take-no-damage while leaving the hero targetable/stunnable.
+    let deal_pure_damage = |client: &mut Client, clock: &mut Clock<Manual>, amount: u16| {
+        clock.port_mut().nanos += 16_000_000;
+        let t = clock.now().expect("t");
+        let stamp = client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .expect("f")
+            .presented();
+        client
+            .input(
+                t,
+                Input::Play(
+                    stamp,
+                    Action::Setup(Cheat::Damage {
+                        target: dotaoss_proto::Target::None,
+                        amount: dotaoss_proto::CheatDamage::new(amount).expect("damage"),
+                        kind: dotaoss_proto::DamageKind::Pure,
+                    }),
+                ),
+            )
+            .expect("apply damage cheat");
+        step(client, clock, 4);
+    };
+    let hero_hp = |client: &Client, clock: &mut Clock<Manual>| {
+        let t = clock.now().expect("t");
+        client
+            .session()
+            .snapshot(t)
+            .frame
+            .as_ref()
+            .and_then(|f| f.hero(SlotId::of::<0>()))
+            .expect("hero")
+            .observation()
+            .hp
+    };
     click_demo_act(&mut client, &mut clock, "ToggleInvulnerability");
     click_demo_act(&mut client, &mut clock, "ScepterSelectedHeroes");
     click_demo_act(&mut client, &mut clock, "ShardSelectedHeroes");
-    let (invuln_on, has_scepter, has_shard) = {
+    let hp_before_invuln_hit = hero_hp(&client, &mut clock);
+    deal_pure_damage(&mut client, &mut clock, 400);
+    let hp_after_invuln_hit = hero_hp(&client, &mut clock);
+    click_demo_act(&mut client, &mut clock, "ToggleInvulnerability");
+    let hp_before_vuln_hit = hero_hp(&client, &mut clock);
+    deal_pure_damage(&mut client, &mut clock, 400);
+    let hp_after_vuln_hit = hero_hp(&client, &mut clock);
+    let (has_scepter, has_shard) = {
         let t = clock.now().expect("t");
         let snap = client.session().snapshot(t);
         let f = snap.frame.as_ref().expect("frame");
-        let obs = f.hero(SlotId::of::<0>()).expect("hero").observation();
         let p = f
             .players()
             .iter()
             .find(|p| p.slot == SlotId::of::<0>())
             .expect("player");
         (
-            obs.statuses.bits & dotaoss_proto::StatusFlags::INVULNERABLE != 0,
             p.upgrades().is_some_and(|u| u.scepter_blessing),
             p.upgrades().is_some_and(|u| u.shard),
         )
     };
     expect(
-        (invuln_on, has_scepter, has_shard),
+        (
+            hp_after_invuln_hit >= hp_before_invuln_hit,
+            hp_after_vuln_hit < hp_before_vuln_hit,
+            has_scepter,
+            has_shard,
+        ),
         Expected::contract(
-            "Invuln, Scepter, and Shard buttons toggle authoritative unit status and upgrades",
-            (true, true, true),
+            "Invuln blocks damage until toggled off, and Scepter/Shard toggle authoritative upgrades",
+            (true, true, true, true),
         ),
     );
 

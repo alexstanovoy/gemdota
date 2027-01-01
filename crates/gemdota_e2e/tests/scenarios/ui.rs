@@ -565,15 +565,6 @@ fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
     let mut items_checked = 0usize;
     let mut failures = Vec::new();
 
-    // Upstream `dotaoss_core` currently keeps these 2 standalone passive unique talents on the
-    // talent block without imported `AbilityData` rows (see `dotaoss_core::ability_draft`).
-    // Never hardcode per-talent numbers in `gemdota`; pin the exact upstream gap set so any
-    // regression fails immediately and upstream fixes surface as an unexpected pass to remove!
-    const UPSTREAM_DOTAOSS_CORE_TALENT_GAP: &[&str] = &[
-        "special_bonus_unique_beastmaster_5",
-        "special_bonus_unique_beastmaster_6",
-    ];
-    let mut upstream_gap_seen = Vec::new();
     for entry in entries {
         let Ok(tok) = locale.token(&entry.token_key) else {
             continue;
@@ -597,11 +588,6 @@ fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
             !find_unresolved_tokens(rendered).is_empty()
         };
         if is_unresolved {
-            if entry.category == "talent" && UPSTREAM_DOTAOSS_CORE_TALENT_GAP.contains(&entry.owner)
-            {
-                upstream_gap_seen.push(entry.owner);
-                continue;
-            }
             if rendered.is_empty() {
                 failures.push(format!(
                     "{}:{}: unresolved dialog var in raw={raw:?}",
@@ -616,12 +602,10 @@ fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
             }
         }
     }
-    upstream_gap_seen.sort_unstable();
 
     eprintln!(
-        "tooltip audit: abilities={abilities_checked} scepter={scepter_checked} shard={shard_checked} talents={talents_checked} items={items_checked} failures={} upstream_gap={}",
+        "tooltip audit: abilities={abilities_checked} scepter={scepter_checked} shard={shard_checked} talents={talents_checked} items={items_checked} failures={}",
         failures.len(),
-        upstream_gap_seen.len()
     );
     for f in failures.iter().take(40) {
         eprintln!("  UNRESOLVED: {f}");
@@ -633,19 +617,11 @@ fn dotaoss_core_tooltips_zero_unresolved_tokens_across_all_heroes_and_items() {
             scepter_checked + shard_checked >= 179,
             talents_checked >= 900,
             items_checked >= 200,
-            upstream_gap_seen,
             failures,
         ),
         Expected::contract(
             "Zero unresolved %var% or {s:var} tooltip tokens across all 128 heroes (abilities, active Scepter/Shard upgrades, talents) and all items from dotaoss_core",
-            (
-                true,
-                true,
-                true,
-                true,
-                UPSTREAM_DOTAOSS_CORE_TALENT_GAP.to_vec(),
-                Vec::new(),
-            ),
+            (true, true, true, true, Vec::new()),
         ),
     );
 }

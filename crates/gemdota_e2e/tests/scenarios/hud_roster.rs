@@ -201,11 +201,8 @@ fn every_talent_of_every_hero_is_told() {
     expect(
         wordy,
         Expected::contract(
-            "the rules have the numbers of all talents but these, which are told in words alone",
-            vec![
-                "special_bonus_unique_beastmaster_5",
-                "special_bonus_unique_beastmaster_6",
-            ],
+            "the rules have the numbers of every counted talent",
+            Vec::<&str>::new(),
         ),
     );
 }
