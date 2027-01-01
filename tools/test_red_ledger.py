@@ -13,7 +13,7 @@ ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
 
 import red_ledger  # noqa: E402
-from test_rust_source import RED_SPELLINGS  # noqa: E402
+from test_rust_source import NO_CONSTANTS, RED_SPELLINGS  # noqa: E402
 
 
 def _write(root: Path, rel: str, text: str) -> Path:
@@ -150,6 +150,16 @@ class SyntheticRedLedger(unittest.TestCase):
                                                      "scenarios::hud_match::a (add an OPEN row to red_ledger.tsv)")
                 self.assertEqual(self.check(source, ("OPEN", "scenarios::hud_match::a"), line=line), "")
                 self.assertIn("CLOSED row RED-1 still has #[ignore", self.check(source, ("CLOSED", "scenarios::hud_match::a")))
+
+    def test_a_red_test_without_a_row_is_found_after_any_parameter_pointer_or_lifetime(self):
+        path = "crates/gemdota_ui/src/lib.rs"
+        for how, before in NO_CONSTANTS.items():
+            with self.subTest(how):
+                source = f'{before}\n#[cfg(test)]\nmod probes {{\n    #[test]\n    #[ignore = "red: why"]\n    fn probe() {{}}\n}}\n'
+                line = before.count("\n") + 5
+                self.assertEqual(self.check(source, path=path),
+                                 f'{path}:{line}: unlogged #[ignore = "red: ..."] test probes::probe (add an OPEN row to red_ledger.tsv)')
+                self.assertEqual(self.check(source, ("OPEN", "probes::probe"), path=path, line=line), "")
 
     def test_a_native_test_and_its_browser_twin_need_a_row_each(self):
         red = '#[test]\n#[ignore = "red: why"]\nfn title() {}\n'

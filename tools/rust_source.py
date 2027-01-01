@@ -25,7 +25,7 @@ _COMMENT_MARK_RE = re.compile(r"/\*|\*/")
 _NOT_A_LINE_END_RE = re.compile(r"[^\n]")
 _DECLARED_RE = re.compile(
     r"""
-    \#\s*(?P<attribute>\[)
+    \#\s*(?P<inner>!?)\s*(?P<attribute>\[)
   | \bmod\s+(?P<module>\w+)\s*(?P<opens>[;{])
   | \bfn\s+(?P<function>\w+)
   | \b(?:const|static)\s+(?:mut\s+)?(?P<constant>[A-Z][A-Z0-9_]*)\b
@@ -34,7 +34,9 @@ _DECLARED_RE = re.compile(
     re.VERBOSE,
 )
 _CLOSES_RE = {"{": re.compile(r"[{}]"), "[": re.compile(r"[\[\]]"), "(": re.compile(r"[()]")}
-_END_OR_OPEN_RE = re.compile(r"[;{(\[]")
+# What may stand between the last item and a constant. Elsewhere `const` and `static` belong to a parameter, a pointer or a lifetime.
+_BEFORE_CONSTANT_RE = re.compile(r"\s*(?:pub\s*(?:\([^)]*\)\s*)?)?(?:(?:default|safe|unsafe)\s+)?")
+_END_OR_BRACKET_RE = re.compile(r"[;{}()\[\]]")
 _COMMA_OR_OPEN_RE = re.compile(r"[,{(\[]")
 _CFG_ATTR_RE = re.compile(r"\s*cfg_attr\s*(?=\()")
 _TEST_RE = re.compile(r"\s*(?:\w+\s*::\s*)*test\s*(?:\(|$)")
@@ -138,10 +140,13 @@ def _closing(code: str, start: int) -> int:
 
 
 def _item_end(code: str, position: int, *, is_function: bool) -> int:
-    """The end of a function's body, or of the `;` of an item without one. Neither lies in brackets: `[T; N]` ends nothing."""
-    while found := _END_OR_OPEN_RE.search(code, position):
+    """The end of a function's body, or of the `;` of an item without one. Neither lies in brackets: `[T; N]` ends nothing. And no item
+    goes on after the bracket that it lies in."""
+    while found := _END_OR_BRACKET_RE.search(code, position):
         if found[0] == ";":
             return found.end()
+        if found[0] in "})]":
+            return found.start()
         position = _closing(code, found.start()) + 1
         if is_function and found[0] == "{":
             return min(position, len(code))
@@ -199,6 +204,7 @@ def parse(text: str) -> Source:
     inline: list[tuple[str, int]] = []  # the modules that are open, each with the depth it opened at
     pending: list[_Attribute] = []  # the attributes of what comes next
     depth = position = 0
+    begins = 0  # where the next item does, with its attributes
     line, counted = 1, 0
     while found := _DECLARED_RE.search(code, position):
         line, counted = line + code.count("\n", counted, found.start()), found.start()
@@ -206,11 +212,16 @@ def parse(text: str) -> Source:
         within = tuple(name for name, _ in inline)
         if found["attribute"]:
             end = _closing(code, position - 1)
-            pending.append(_Attribute(line, spoken[position:end], code[position:end]))
+            if not found["inner"]:
+                pending.append(_Attribute(line, spoken[position:end], code[position:end]))
+            if not code[begins:found.start()].strip():
+                begins = end + 1
             position = end
             continue
+        if found["constant"] and not _BEFORE_CONSTANT_RE.fullmatch(code, begins, found.start()):
+            continue
         if name := found["function"]:
-            position = _item_end(code, position, is_function=True)
+            begins = position = _item_end(code, position, is_function=True)
             ignores, body = _ignores_of(pending), spoken[found.end():position]
             if any(_TEST_RE.match(each.code) for attribute in pending for each in attribute.added()):
                 # Of several reasons the red one counts: each holds under a condition that is not known here.
@@ -237,6 +248,7 @@ def parse(text: str) -> Source:
             depth = max(0, depth - 1)
             if inline and inline[-1][1] == depth:
                 inline.pop()
+        begins = position
         pending.clear()
     source.stray_ignores += _ignores_of(pending)
     return source

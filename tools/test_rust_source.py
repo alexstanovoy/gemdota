@@ -31,6 +31,37 @@ RED_SPELLINGS = {
     "on the line of the function": ('#[test]\n#[ignore = "red: why"] pub(crate) async fn a() {}\n', 2),
     "before the test attribute": ('#[ignore = "red: why"]\n\n/// Why.\n#[tokio::test(flavor = "current_thread")]\nasync fn a() {}\n', 1),
 }
+# Where `const` and `static` declare no item, although a name follows that could be a constant's.
+NO_CONSTANTS = {
+    "a parameter of an impl": "impl<const N: usize> Seen for [u8; N] {}",
+    "a parameter after another": "impl<T: Wire + Copy, const N: usize> Seen for [T; N] {}",
+    "two parameters": "impl<const N: usize, const M: usize> Seen for [[u8; N]; M] {}",
+    "parameters over several lines": "impl<\n    T,\n    const N: usize,\n> Seen for [T; N]\nwhere\n    T: Copy,\n{\n}",
+    "a parameter after a comment": "impl</* how many */ const N: usize> Seen for [u8; N] {}",
+    "a parameter with an attribute": "impl<#[cfg(all())] const N: usize> Seen for [u8; N] {}",
+    "a parameter of a struct": "pub struct Row<const N: usize> {\n    cells: [u8; N],\n}",
+    "a parameter of a tuple struct": "pub struct Row<const N: usize>([u8; N]);",
+    "a parameter of a trait": "trait Seen<const N: usize> {}",
+    "a parameter of a function": "fn first<const N: usize>(row: [u8; N]) -> u8 { row[0] }",
+    "a parameter of a constant function": "pub const fn first<const N: usize>(row: [u8; N]) -> u8 { row[0] }",
+    "a lifetime before a type": "struct Kept<T: 'static> {\n    it: &'static T,\n}",
+    "a pointer to a type": "struct Raw<T> {\n    it: *const T,\n    other: *mut T,\n}",
+    "a pointer in a variant": "enum Raw<T> { One(*const T), Two(&'static T) }",
+    "a bound on a constant trait": "impl const T for Row {}",
+    "a pattern of a macro": "macro_rules! named {\n    (const X) => {};\n    (static Y, $it:tt) => {};\n}",
+    "the arguments of a macro": "named!(const A);",
+}
+# Where they do, as what the item is called and how it is written.
+CONSTANTS = {
+    "const PLAIN: [u8; 2] = [1, 2];": "PLAIN", "pub const SHOWN: u8 = { 1 };": "SHOWN", "pub(crate) static KEPT: &str = \"a;b\";": "KEPT",
+    "pub(in crate::hud) const\n    BROKEN: u8 = 1;": "BROKEN", "static mut COUNT: u8 = 0;": "COUNT", "const POINTER: *const u8 = &raw const PLAIN[0];": "POINTER",
+    "const PICK: fn(&'static str) -> [u8; 2] = pick::<{ 1 + 1 }>;": "PICK", "#[cfg(unix)]\n#[allow(dead_code)]\nconst GATED: u8 = 1;": "GATED",
+    "trait Sized2 { const SIZE: usize; }": "SIZE", "impl Row { pub const WIDTH: usize = 2; }": "WIDTH", "impl<const N: usize> Row<N> { const LENGTH: usize = N; }": "LENGTH",
+    "impl Tr for Row { default const SPECIAL: u8 = 1; }": "SPECIAL", "unsafe extern \"C\" { pub safe static OUTSIDE: u8; }": "OUTSIDE",
+    "thread_local! { static LOCAL: u8 = const { 1 }; }": "LOCAL", "flags! { const LAST }": "LAST",
+}
+# What every one of them is followed by.
+FOLLOWING = '\n#[cfg(test)]\nmod probes {\n    #[test]\n    #[ignore = "red: why"]\n    fn probe() {}\n}\nconst AFTER: u8 = 1;\n'
 
 
 def tests_in(text: str) -> dict[str, rust_source.Test]:
@@ -94,6 +125,42 @@ class OneSource(unittest.TestCase):
         self.assertIn("npc_dota_hero_lina", bodies["HEROES"])
         self.assertIn("HeroId::SVEN", bodies["look"])
         self.assertEqual([test.name for test in source.tests], ["last"])
+
+    def assert_goes_on(self, text: str, *names: str) -> None:
+        """Everything that follows this text is found, on its line, and of the text itself these items."""
+        source = rust_source.parse(text + FOLLOWING)
+        (test,) = source.tests
+        self.assertEqual((test.path_in(""), test.line, test.ignore.line, test.ignore.is_red), ("probes::probe", text.count("\n") + 6, text.count("\n") + 5, True))
+        self.assertEqual([item.name for item in source.items], [*names, "AFTER"])
+        self.assertEqual(source.stray_ignores, [])
+
+    def test_a_parameter_a_pointer_or_a_lifetime_is_no_constant_and_hides_nothing_after_it(self):
+        for how, text in NO_CONSTANTS.items():
+            with self.subTest(how):
+                self.assert_goes_on(text, *(["first"] if "fn first" in text else []))
+
+    def test_a_constant_is_found_wherever_an_item_can_be_and_ends_where_it_does(self):
+        for text, name in CONSTANTS.items():
+            with self.subTest(name):
+                self.assert_goes_on(text, name)
+                self.assert_goes_on(f"#![allow(dead_code)]\nuse std::fs;\n{text}", name)
+        source = rust_source.parse("".join(f"{text}\n" for text in CONSTANTS))
+        self.assertEqual([item.name for item in source.items], [*CONSTANTS.values()])
+        self.assertIn("&raw const PLAIN[0];", next(item.body for item in source.items if item.name == "POINTER"))
+
+    def test_a_constant_function_is_a_function_and_hides_nothing_after_it(self):
+        for before in ("const", "pub const", "pub(crate) const", "const unsafe", "pub const unsafe", 'const extern "C"', 'pub const unsafe extern "C"', "const async"):
+            with self.subTest(before):
+                self.assert_goes_on(f"{before} fn told(of: *const T) -> [u8; 2] {{ const INNER: u8 = 1; [INNER; 2] }}", "told")
+                self.assert_goes_on(f"impl<const N: usize> Row<N> {{\n    {before} fn told<const M: usize>() -> usize {{ N }}\n}}", "told")
+
+    def test_a_test_at_the_end_of_any_file_here_is_found(self):
+        """Nothing that the sources of this repository hold hides what comes after it."""
+        files = sorted(ROOT.glob("crates/**/*.rs"))
+        self.assertGreater(len(files), 700)
+        hidden = [file.relative_to(ROOT).as_posix() for file in files
+                  if not any(test.path_in("") == "probes::probe" and test.ignore.is_red for test in rust_source.parse(file.read_text(encoding="utf-8") + FOLLOWING).tests)]
+        self.assertEqual(hidden, [])
 
 
 class FilesOfATarget(unittest.TestCase):
