@@ -452,7 +452,12 @@ fn record_invoker_emp() -> Recorded {
             let slot = slot_of(unit_by_key(c, "npc_dota_hero_invoker"), "invoker_emp");
             order(c, Action::Cast(slot, Target::Pos(vec2_stage([150, 0]))));
         },
-        |_, _, _| {},
+        // Once he has cast it, he stands idle on the film. Here he would attack the victim.
+        |tick, c, _| {
+            if tick >= 12 {
+                order(c, Action::Stop);
+            }
+        },
     )
 }
 
@@ -2498,13 +2503,6 @@ fn fx_mechanisms_match_build_7029_changes() {
     let ours = changes(&taken, &after_pics, &before_pics, AREAS);
     let game = table(include_str!("fx_mechanisms_change.tsv"));
     const KNOWN: &Known = &[
-        (
-            "Invoker attack bolt, flared cast/attack cape, and floating mana-burn numbers at 3050ms slightly exceed 5/3 changed area while centroid, spread, and colour match",
-            &[(
-                "invoker_emp/02_3050ms",
-                within(1.72, USUAL.place, USUAL.colour),
-            )],
-        ),
         (
             "falling Firestorm meteors extend slightly higher vertically on build 7029",
             &[("underlord_firestorm/02_1600ms", within(1.75, 80.0, 26.0))],
