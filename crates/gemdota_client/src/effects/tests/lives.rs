@@ -244,6 +244,80 @@ fn what_a_kill_adds_shows_where_the_victim_stood_though_it_is_long_gone() {
     assert_eq!(shown(&mut world, 3), [(0, [300, 100])]);
 }
 
+/// A frame may still be drawn of the tick before the one that a hero is known to have died on.
+#[test]
+fn what_is_gained_before_a_death_is_not_of_who_dies_then() {
+    let mut world = rehearsal(&[["stack", SOULS, "out", "0=still:target"]]);
+    let victim = || creep(UnitKind::Hero);
+    world.tick(vec![wearing(SOULS, 1), victim()], Vec::new(), false);
+    world.show(1, Vec2::ZERO);
+    world.tick(vec![wearing(SOULS, 2), victim()], Vec::new(), false);
+    let death = vec![death_of(OTHER, Some(HERO))];
+    world.tick(vec![wearing(SOULS, 2)], death, false);
+    // It falls back to the bearer at `[0, 0]`, never to `[300, 100]` where the future victim dies.
+    assert_eq!(shown(&mut world, 2), [(0, [0, 0])]);
+}
+
+/// What a blow, a critical strike and an item show for the hit that ends whom it is dealt to, who
+/// is not in the match any more when it is told.
+fn ended_by_a_hit(kind: UnitKind) -> Vec<(u64, [i32; 2])> {
+    let mut world = rehearsal(&[
+        ["blow", SOULS, "out heroes", "0=still:target"],
+        ["blow", SOULS, "out lane_creeps", "0=target@attach_hitloc"],
+        ["crit", DANCE, "out heroes", "0=still:target"],
+        ["crit", DANCE, "out lane_creeps", "0=still:target"],
+        ["blow", "item_lifesteal", "out not_lane_creeps", "0=caster"],
+        ["blow", "item_lifesteal", "out lane_creeps", "0=caster"],
+    ]);
+    let mask = dotaoss_core::item_by_key("item_lifesteal").expect("an item");
+    let striker = || UnitView {
+        items: vec![Some(held(mask, None))],
+        ..unit(HERO.index(), vec![worn(SOULS, 1)], vec![learned(DANCE, 1)])
+    };
+    world.tick(vec![striker(), creep(kind)], Vec::new(), false);
+    world.show(1, Vec2::ZERO);
+    let events = vec![blow(HERO, OTHER, true), death_of(OTHER, Some(HERO))];
+    world.tick(vec![striker()], events, false);
+    let mut rows = shown(&mut world, 2);
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn a_hit_that_ends_somebody_shows_where_they_stood_and_by_what_they_were() {
+    let (there, here) = ([300, 100], [0, 0]);
+    assert_eq!(
+        ended_by_a_hit(UnitKind::Hero),
+        [(0, there), (2, there), (4, here)]
+    );
+    assert_eq!(
+        ended_by_a_hit(UnitKind::CreepMelee),
+        [(1, there), (3, there), (5, here)]
+    );
+    // What is built is not swept.
+    assert_eq!(ended_by_a_hit(UnitKind::Tower), []);
+}
+
+/// Many come through gates in a match whose channels nobody sees the end of.
+#[test]
+fn who_came_through_a_gate_is_forgotten_before_long() {
+    let mut world = rehearsal(&[]);
+    for tick in 0..200 {
+        let through = EventKind::GateWarped {
+            from: OTHER,
+            to: OTHER,
+            unit: Some(EntityId::new(100 + tick, 0)),
+        };
+        let events = if tick % 10 == 0 {
+            vec![through]
+        } else {
+            vec![]
+        };
+        world.tick(vec![hero()], events, false);
+    }
+    assert!(world.stage.passed_gates.len() <= 7);
+}
+
 #[test]
 fn an_item_shows_for_as_long_as_it_is_at_hand_and_not_turned_off() {
     let mut world = rehearsal(&[["carried", "item_radiance", "effect", "0=bearer"]]);
@@ -539,6 +613,7 @@ fn a_channel_that_is_cut_short_leaves_something_else_behind_than_a_whole_one() {
         channel(Inflictor::Ability(warp), 10, vec![arrives]),
         [0, 1, 2]
     );
+    assert!(world.stage.passed_gates.is_empty(), "it is told only once");
 }
 
 #[test]
@@ -561,19 +636,43 @@ fn a_shrine_that_is_taken_shows_that() {
     assert_eq!(shown(&mut world, 2), [(0, [300, 100])]);
 }
 
-/// Some maps have no shrine, and what one shows is not to be held ready on those.
+/// Some maps have no shrine. What one shows, and what shows for a modifier that nobody else wears,
+/// is not to be held ready on those.
 #[test]
 fn what_a_unit_shows_is_held_ready_only_where_there_is_such_a_unit() {
     let shrine = named(SHRINE);
-    let has = |units: &BTreeSet<&str>, subject: &str| {
+    let mut stage = EffectStage::default();
+    for (number, (on, subject, of)) in [
+        ("proc", shrine, "-"),
+        ("effect", named(SOULS), shrine),
+        ("effect", named(SOULS), "-"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let row = [
+            on,
+            subject,
+            of,
+            "particles/a.vpcf",
+            "out",
+            "0=bearer",
+            "code",
+        ];
+        cues::bind(
+            &mut stage,
+            number as u64,
+            &row,
+            synthetic_particle_tree(0, 4),
+        );
+    }
+    let held = |units: &BTreeSet<&str>| {
         let scope = EffectHydrationScope {
             units: Some(units),
             ..EffectHydrationScope::default()
         };
-        scope.has(None, subject)
+        stage.trees_in(scope).count()
     };
-    let nobody = BTreeSet::new();
-    assert!(!has(&nobody, shrine));
-    assert!(has(&BTreeSet::from([shrine]), shrine));
-    assert!(has(&nobody, named(SOULS)), "it is of no unit");
+    assert_eq!(held(&BTreeSet::new()), 1);
+    assert_eq!(held(&BTreeSet::from([shrine])), 3);
 }

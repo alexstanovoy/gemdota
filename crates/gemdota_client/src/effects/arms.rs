@@ -2,7 +2,7 @@
 //! blow, the way lightning leaps, and what blows up. A match tells of each blow, and not of these.
 
 use super::{
-    acts::{Kind, LEAP_MICROS, Parties, level_of},
+    acts::{Kind, Known, LEAP_MICROS, Parties, level_of},
     book::{Book, Subject},
     missile::Stance,
 };
@@ -181,15 +181,17 @@ impl Arms {
         parties.previous_stood = before.and_then(|before| before.stood);
     }
 
-    /// Every blow of a tick that does something of its own, with whom it struck.
+    /// Every blow of a tick that does something of its own, with whom it struck. Those it ended are
+    /// only among those who were `known` before.
     pub fn blows(
         &self,
         ctx: &TickContext<'_>,
         view: &WorldView,
         book: &Book,
+        known: &BTreeMap<EntityId, Known>,
     ) -> Vec<(Subject, Parties)> {
         let mut blows = self.bursts(ctx, view);
-        blows.extend(self.sweeps(ctx, view, book));
+        blows.extend(self.sweeps(ctx, view, book, known));
         blows.extend(self.worn_blows(ctx, view, book));
         blows
     }
@@ -286,7 +288,12 @@ impl Arms {
         ctx: &TickContext<'_>,
         view: &WorldView,
         book: &Book,
+        known: &BTreeMap<EntityId, Known>,
     ) -> Vec<(Subject, Parties)> {
+        let victim = |unit: EntityId| {
+            let there = view.unit(unit).map(|unit| (unit.team, unit.kind));
+            there.or_else(|| known.get(&unit).map(|known| (known.team, known.kind)))
+        };
         let is_shot = |unit: EntityId| {
             ctx.facts().any(|f| {
                 matches!(f.event(), EventKind::ProjectileEnded { .. })
@@ -313,10 +320,10 @@ impl Arms {
             else {
                 continue;
             };
-            let (Some(unit), Some(victim)) = (view.unit(source), view.unit(target)) else {
+            let (Some(unit), Some((team, kind))) = (view.unit(source), victim(target)) else {
                 continue;
             };
-            if unit.team == victim.team || !is_swept(victim.kind) {
+            if unit.team == team || !is_swept(kind) {
                 continue;
             }
             let is_shot = is_shot(target);

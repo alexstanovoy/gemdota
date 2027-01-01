@@ -62,6 +62,11 @@ fn act(name: &str) -> Option<Inflictor> {
     }
 }
 
+/// The unit that a row is about, or whose own it says that it is.
+fn unit_of(owner: &str, cue: &Cue) -> Option<UnitTemplateId> {
+    UnitTemplateId::of_key(owner).or_else(|| UnitTemplateId::of_key(&cue.subject))
+}
+
 /// A system and what starts it.
 #[derive(Debug)]
 pub(super) struct Entry {
@@ -69,6 +74,8 @@ pub(super) struct Entry {
     pub tree: ParticleTree,
     /// The ability or item whose values its control points are made of.
     pub of: Option<Inflictor>,
+    /// The unit that alone sets it off.
+    pub unit: Option<UnitTemplateId>,
     /// Tells it from every other in pack order.
     pub number: u64,
     /// Stable causal identity independent of unrelated rows in the binding table.
@@ -115,8 +122,8 @@ pub(super) struct Book {
     entries: Entries,
     /// What came in since somebody last asked.
     arrived: Entries,
-    /// What each binding of the descriptor is of.
-    acts: Vec<Option<Inflictor>>,
+    /// What each binding of the descriptor is of, and which unit alone sets it off.
+    owners: Vec<(Option<Inflictor>, Option<UnitTemplateId>)>,
     /// Stable causal seed key for each binding of the descriptor.
     seed_keys: Vec<u64>,
     /// Bindings of the descriptor, by their place in it, that are in `entries` or never will be.
@@ -149,10 +156,12 @@ impl Book {
         let of = (!ability.is_empty()).then(|| act(ability)).flatten();
         let subject = Subject::named(cue.on, &cue.subject)?;
         let fact = (cue.on, subject);
+        let unit = unit_of(ability, &cue);
         let entry = Arc::new(Entry {
             cue,
             tree,
             of,
+            unit,
             number,
             seed_key: number.wrapping_mul(0x9E37_79B9_7F4A_7C15),
         });
@@ -180,10 +189,10 @@ impl Book {
     /// The systems of what `wanted` picks.
     pub fn trees(
         &self,
-        wanted: impl Fn(Option<Inflictor>, &str) -> bool,
+        wanted: impl Fn(Option<Inflictor>, Option<UnitTemplateId>) -> bool,
     ) -> impl Iterator<Item = &ParticleTree> {
         let entries = self.entries.values().flatten();
-        let entries = entries.filter(move |entry| wanted(entry.of, &entry.cue.subject));
+        let entries = entries.filter(move |entry| wanted(entry.of, entry.unit));
         entries.map(|entry| &entry.tree)
     }
 
@@ -193,21 +202,22 @@ impl Book {
         pack: &Pack,
         assets: &Assets,
         desc: &MatchDescriptor,
-        wanted: impl Fn(Option<Inflictor>, &str) -> bool,
+        wanted: impl Fn(Option<Inflictor>, Option<UnitTemplateId>) -> bool,
         hydrated: &mut Hydrated,
     ) -> bool {
         let bindings = &desc.ability_particles;
-        if self.acts.len() != bindings.len() {
-            self.acts = bindings
-                .iter()
-                .map(|binding| act(&binding.ability))
-                .collect();
+        if self.owners.len() != bindings.len() {
+            let owners = bindings.iter().map(|binding| {
+                let ParticleBinding { ability, cue, .. } = binding;
+                (act(ability), unit_of(ability, cue))
+            });
+            self.owners = owners.collect();
             self.seed_keys = causal_seed_keys(bindings);
         }
         let mut waits = false;
         for (number, binding) in bindings.iter().enumerate() {
-            let of = self.acts[number];
-            if self.read.contains(&number) || !wanted(of, &binding.cue.subject) {
+            let (of, unit) = self.owners[number];
+            if self.read.contains(&number) || !wanted(of, unit) {
                 continue;
             }
             let (tree, pending) = self.tree(pack, assets, binding, hydrated);
@@ -222,6 +232,7 @@ impl Book {
                     cue: binding.cue.clone(),
                     tree,
                     of,
+                    unit,
                     number: number as u64,
                     seed_key: self.seed_keys[number],
                 });

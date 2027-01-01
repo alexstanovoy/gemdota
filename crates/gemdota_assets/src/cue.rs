@@ -634,7 +634,7 @@ impl Amount {
     #[must_use]
     pub fn is_finite(&self) -> bool {
         match self {
-            Self::Number(v) => v.is_finite(),
+            Self::Number(v) | Self::Remaining(v) => v.is_finite(),
             Self::Scaled(s) => s.factor.is_finite(),
             Self::Sum(parts) => !parts.is_empty() && parts.iter().all(Term::is_finite),
             _ => true,
@@ -645,7 +645,8 @@ impl Amount {
 /// One parsed row of `effects.tsv`: the owning ability/item, particle system path, and [`Cue`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct CueRow {
-    /// The ability or item whose doing it is. Empty for what no single one does.
+    /// The ability or item whose doing it is, or the unit that alone has it. Empty for what no
+    /// single one does.
     pub ability: String,
     pub system: String,
     pub cue: Cue,
@@ -1097,4 +1098,33 @@ fn parse_source(text: &str) -> Option<Source> {
         lift,
     };
     Some(Source::Place(place))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cue_validate_rejects_non_finite_remaining_amount() {
+        let mut cue = parse_cue_row(&[
+            "effect",
+            "sample_buff",
+            "-",
+            "particles/a.vpcf",
+            "effect",
+            "0=bearer 1=$remaining*1,0,0",
+            "code",
+        ])
+        .expect("valid cue row")
+        .cue;
+        assert!(cue.validate().is_ok());
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            cue.points[1].source = Source::Numbers(Numbers {
+                x: Amount::Remaining(bad),
+                y: Amount::Number(0.0),
+                z: Amount::Number(0.0),
+            });
+            assert!(cue.validate().is_err(), "{bad}");
+        }
+    }
 }

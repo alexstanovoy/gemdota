@@ -3,8 +3,8 @@
 
 use super::{
     CueSubject, EffectStage, EntityId, EventKind, Fallen, FxVec3, Growth, Inflictor, Kind, Known,
-    Parties, Subject, TerrainGrid, TickContext, Trigger, UnitView, Vec2, WorldPoint, WorldView,
-    are_foes, facing_quat, is_copy, level_of, stacks_of, world_pos,
+    MOST_MISSED_MICROS, Parties, Subject, TerrainGrid, TickContext, Trigger, UnitKind, UnitView,
+    Vec2, WorldPoint, WorldView, are_foes, facing_quat, is_copy, level_of, stacks_of, world_pos,
 };
 use dotaoss_proto::{GoldWhy, Payment};
 
@@ -31,7 +31,7 @@ impl EffectStage {
             match fact.event() {
                 EventKind::Died { .. } => {
                     let known = sub.on.and_then(|unit| self.known(unit, view));
-                    if known.is_some_and(|known| known.kind == Kind::Hero) {
+                    if known.is_some_and(|known| known.kind == UnitKind::Hero) {
                         self.fallen = sub.on.map(|unit| Fallen {
                             unit,
                             stood: known.and_then(|known| known.stance),
@@ -50,6 +50,10 @@ impl EffectStage {
                     told.extend(self.life(Trigger::Proc, sub, at, view));
                 }
                 EventKind::GateWarped { unit, .. } => {
+                    // Of who is out of sight nobody sees the channel end that asks for it.
+                    let just = 0..=MOST_MISSED_MICROS;
+                    self.passed_gates
+                        .retain(|_, passed| just.contains(&(micros - *passed)));
                     self.passed_gates.extend(unit.map(|unit| (unit, micros)));
                 }
                 _ => {}
@@ -68,7 +72,8 @@ impl EffectStage {
                 stance: known.and_then(|known| known.stance),
                 template: unit.template,
                 level: self.level_told_of(unit),
-                kind: Kind::of(unit),
+                kind: unit.kind,
+                team: unit.team,
                 on_dire_ground: known.is_some_and(|known| known.on_dire_ground),
             })
         })
@@ -89,7 +94,7 @@ impl EffectStage {
         Parties {
             target: unit,
             target_stood: known.and_then(|known| known.stance),
-            kind: known.map(|known| known.kind),
+            kind: known.map(|known| known.kind.into()),
             ..Parties::default()
         }
     }
@@ -236,13 +241,19 @@ fn aside_of(unit: &UnitView, place: Vec2) -> f32 {
 }
 
 /// What is done to a unit, as far as the systems of a fact tell units apart.
-impl Kind {
-    pub(in crate::effects) fn of(unit: &UnitView) -> Self {
-        use dotaoss_proto::UnitKind::{CreepFlagbearer, CreepMelee, CreepRanged, CreepSiege, Hero};
-        match unit.kind {
+impl From<UnitKind> for Kind {
+    fn from(kind: UnitKind) -> Self {
+        use UnitKind::{CreepFlagbearer, CreepMelee, CreepRanged, CreepSiege, Hero};
+        match kind {
             Hero => Self::Hero,
             CreepMelee | CreepFlagbearer | CreepRanged | CreepSiege => Self::LaneCreep,
             _ => Self::Other,
         }
+    }
+}
+
+impl Kind {
+    pub(in crate::effects) fn of(unit: &UnitView) -> Self {
+        unit.kind.into()
     }
 }

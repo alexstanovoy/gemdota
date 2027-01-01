@@ -27,7 +27,7 @@ use crate::{
 };
 use dotaoss_proto::{
     AbilityId, CooldownView, EffectId, EffectView, EntityId, EventKind, GroundZoneView, Inflictor,
-    ItemId, Ticks, UnitKind, UnitTemplateId, UnitView, Vec2, WorldView,
+    ItemId, Team, Ticks, UnitKind, UnitTemplateId, UnitView, Vec2, WorldView,
 };
 use gemdota_assets::{
     Ahead, Amount, Bearers, Cue, CuePoint, Flown, Numbers, Orbit, Place, Product, Quotient, Scaled,
@@ -171,7 +171,8 @@ pub(super) struct Known {
     template: Option<UnitTemplateId>,
     /// The level of the ability that what it leaves behind goes by.
     level: Option<u8>,
-    kind: Kind,
+    pub kind: UnitKind,
+    pub team: Team,
     /// It was on the half of the map that is Dire's.
     on_dire_ground: bool,
 }
@@ -367,9 +368,7 @@ impl EffectStage {
             else {
                 continue;
             };
-            let struck = parties.target.and_then(|unit| self.known_units.get(&unit));
-            parties.target_stood = struck.and_then(|known| known.stance);
-            parties.kind = parties.kind.or(struck.map(|known| known.kind));
+            self.backfill_target(&mut parties);
             if on == Trigger::Hit {
                 hits += 1;
                 if hits > MOST_HITS {
@@ -405,6 +404,15 @@ impl EffectStage {
         self.observe_arms(terrain, ctx, view, at.micros());
     }
 
+    /// Tells what is known of whom something was done to. A tick has nothing of those it ended.
+    fn backfill_target(&self, parties: &mut Parties) {
+        let known = parties.target.and_then(|unit| self.known_units.get(&unit));
+        parties.target_stood = parties
+            .target_stood
+            .or(known.and_then(|known| known.stance));
+        parties.kind = parties.kind.or(known.map(|known| known.kind.into()));
+    }
+
     /// Starts what the blows of a tick set off, and what goes off on it.
     fn observe_arms(
         &mut self,
@@ -414,16 +422,13 @@ impl EffectStage {
         micros: i64,
     ) {
         let crits = self.arms.crits(ctx, view, &self.book);
-        for (subject, parties) in crits.into_iter().take(MOST_HITS) {
-            let stood = parties.target.and_then(|unit| self.known_units.get(&unit));
-            let parties = Parties {
-                target_stood: stood.and_then(|known| known.stance),
-                ..parties
-            };
+        for (subject, mut parties) in crits.into_iter().take(MOST_HITS) {
+            self.backfill_target(&mut parties);
             self.start_cues(Trigger::Crit, subject, parties, None, [micros; 2]);
         }
-        let blows = self.arms.blows(ctx, view, &self.book);
-        for (subject, parties) in blows.into_iter().take(MOST_HITS) {
+        let blows = self.arms.blows(ctx, view, &self.book, &self.known_units);
+        for (subject, mut parties) in blows.into_iter().take(MOST_HITS) {
+            self.backfill_target(&mut parties);
             self.start_cues(Trigger::Blow, subject, parties, None, [micros; 2]);
         }
         for (subject, at_ground, parties) in self.arms.blasts(ctx, view) {
@@ -714,7 +719,8 @@ impl EffectStage {
                 stance: Some(figures.stance(&unit)),
                 level: self.level_told_of(unit.observation()),
                 template: unit.observation().template,
-                kind: Kind::of(unit.observation()),
+                kind: unit.observation().kind,
+                team: unit.observation().team,
                 on_dire_ground: is_dire_ground(figures, unit.observation().pos),
             };
             (unit.observation().id, known)
@@ -740,7 +746,8 @@ impl EffectStage {
             if parties.stacks > had && !joins && self.known_units.contains_key(&bearer) {
                 let subject = Subject::Effect(effect);
                 let fallen = self.fallen;
-                let fallen = fallen.filter(|fallen| micros - fallen.at <= MOST_LATE_MICROS);
+                let just = 0..=MOST_LATE_MICROS;
+                let fallen = fallen.filter(|fallen| just.contains(&(micros - fallen.at)));
                 let parties = Parties {
                     gained: parties.stacks - had,
                     target: fallen.map(|fallen| fallen.unit).or(parties.target),
@@ -1003,9 +1010,9 @@ impl EffectStage {
             }
             Cause::Channelling { by, .. } if unit.hp > 0 => {
                 let parties = acting(figures, unit, by, &self.aims);
-                let passed_gate = self.passed_gates.get(&unit.id);
+                let passed_gate = self.passed_gates.remove(&unit.id);
                 let is_whole = self.channels.get(&cause).is_some_and(|began| {
-                    passed_gate.is_some_and(|passed| passed >= began)
+                    passed_gate.is_some_and(|passed| passed >= *began)
                         || is_whole(by, &parties, micros - began)
                 });
                 let parties = Parties {
@@ -3177,6 +3184,7 @@ mod tests {
             cue: two_point_wall,
             tree: crate::hydrate::synthetic_particle_tree(0, 4),
             of: Some(Inflictor::Ability(ability)),
+            unit: None,
             number: 1,
             seed_key: 1,
         });
@@ -3398,6 +3406,7 @@ mod tests {
                 cue,
                 tree: crate::hydrate::synthetic_particle_tree(0, 4),
                 of: Some(Inflictor::Ability(hammer)),
+                unit: None,
                 number: 1,
                 seed_key: 1,
             });

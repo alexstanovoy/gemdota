@@ -739,6 +739,7 @@ mod tests {
             cue,
             tree: crate::hydrate::synthetic_particle_tree(0, 4),
             of: Some(Inflictor::Ability(ability)),
+            unit: None,
             number,
             seed_key: number,
         });

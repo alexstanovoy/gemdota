@@ -7,7 +7,7 @@ use super::{
     gpu_permit,
     pack_cache::ensure_dual_pack,
 };
-use dotaoss_proto::{Cheat, CheatGameTime, ItemId, Target, Vec2};
+use dotaoss_proto::{Cheat, CheatGameTime, CheatHp, CheatVitals, ItemId, Target, Vec2};
 use gemdota_cooker::{CookOptions, HeroSelection, MapChoice};
 use gemdota_engine::api::Action;
 use gemdota_testkit::{
@@ -21,6 +21,7 @@ use gemdota_testkit::{
 };
 use std::{path::PathBuf, sync::OnceLock};
 
+const JAKIRO: &str = "npc_dota_hero_jakiro";
 const LINA: &str = "npc_dota_hero_lina";
 const OMNIKNIGHT: &str = "npc_dota_hero_omniknight";
 const RIKI: &str = "npc_dota_hero_riki";
@@ -29,16 +30,19 @@ const SILENCER: &str = "npc_dota_hero_silencer";
 fn pack_dir() -> &'static PathBuf {
     static PACK: OnceLock<PathBuf> = OnceLock::new();
     PACK.get_or_init(|| {
-        let heroes = [VICTIM, LINA, OMNIKNIGHT, RIKI, SILENCER];
+        let heroes = [VICTIM, JAKIRO, LINA, OMNIKNIGHT, RIKI, SILENCER];
         let heroes = heroes.map(str::to_owned).to_vec();
         let mut options = CookOptions::for_map(
             resolve_dota_dir(),
             MapChoice::Dota,
             HeroSelection::List(heroes),
         );
-        options
-            .extra_templates
-            .insert("npc_dota_xp_fountain".to_owned());
+        options.extra_templates.extend(
+            ["npc_dota_xp_fountain", "npc_dota_creep_badguys_melee"]
+                .into_iter()
+                .map(str::to_owned),
+        );
+        options.extra_items.insert("item_lifesteal".to_owned());
         options.include_audio = false;
         options.include_all_units = false;
         options.tier = native_harness().asset_tier();
@@ -261,6 +265,60 @@ fn a_shrine_glows_until_somebody_takes_what_it_holds() {
         Expected::contract(
             "until it is taken, and only one light",
             (true, true, Some(1)),
+        ),
+    );
+}
+
+/// A killing blow whose victim leaves the match still shows where it stood and by what it was.
+#[test]
+fn a_killing_blow_shows_where_its_victim_stood_and_by_what_it_was() {
+    const CREEP: &str = "npc_dota_creep_badguys_melee";
+    const BLAST: &str = "jakiro_liquid_fire_explosion";
+    const DRAIN_CREEP: &str = "generic_lifesteal_lanecreeps";
+    const DRAIN_HERO: &str = "generic_lifesteal";
+    let _gpu = gpu_permit();
+    let victim_pos = std::cell::Cell::new([0.0f32; 2]);
+    let rec = record_custom(
+        setup_of("killing_blow", JAKIRO, [[-180, 0], [900, 300]], 60),
+        |c, v| {
+            let item = dotaoss_core::item_by_key("item_lifesteal").expect("lifesteal");
+            setup(c, Cheat::Item { item });
+            let at = vec2_stage([80, 0]);
+            setup(c, Cheat::CreateCreeps { enemy: true, at });
+            settle(c, v);
+            let creep = unit_by_key(c, CREEP).id;
+            let hp = CheatHp::new(1).expect("one point of health");
+            setup(
+                c,
+                Cheat::SetVitals {
+                    target: Target::Unit(creep),
+                    vitals: CheatVitals::Hp(hp),
+                },
+            );
+            settle(c, v);
+        },
+        |c, _| {
+            let (creep, pos) = {
+                let unit = unit_by_key(c, CREEP);
+                (unit.id, unit.pos)
+            };
+            victim_pos.set(on_stage([pos.x.to_f32(), pos.y.to_f32(), 0.0]));
+            cast(c, JAKIRO, "jakiro_liquid_fire", Target::Unit(creep));
+        },
+        |_, _, _| {},
+    );
+    let shots = film("killing_blow", &rec, &[500, 750, 950, 1200]);
+    let stood = victim_pos.get();
+    let hit = shots.iter().any(|shot| {
+        seen_at(shot, BLAST, stood).is_some_and(|off| off < 140.0)
+            && shot.drawn(DRAIN_CREEP) > 0
+            && shot.of(DRAIN_HERO).is_empty()
+    });
+    expect(
+        hit,
+        Expected::contract(
+            "explosion where the dead creep stood and lane-creep lifesteal only",
+            true,
         ),
     );
 }

@@ -2,7 +2,7 @@
 # Read from the particle messages of 500 public recordings of 7.42a and from what the client of it starts by itself.
 # Names only: the systems are cooked from the install, and a row whose system is not there is left out.
 #
-# fact, its subject, the ability or item whose doing it is, system, end, control points, instances seen (code: only in the client)
+# fact, its subject, the ability or item whose doing it is or the unit that alone has it, system, end, control points, instances seen (code: only in the client)
 #   fact    cast and hit happen once. windup, channel and effect go on for as long as the match shows them, and channel_end and
 #           effect_end are when they stop. unit: it stands there. ground: an ability covers it. ground_end: when that ground ends.
 #           summon: when a unit of that name appears. bought: when a unit first acquires that upgrade.
@@ -1189,7 +1189,7 @@ effect	modifier_stunned	windrunner_shackleshot	particles/units/heroes/hero_windr
 effect	modifier_undying_decay_buff_counter	undying_decay	particles/units/heroes/hero_undying/undying_decay_strength_buff.vpcf	effect	0=bearer	code
 effect	modifier_undying_decay_debuff_counter	undying_decay	particles/units/heroes/hero_undying/undying_decay_strength_debuff.vpcf	effect	0=bearer	code
 effect	modifier_visage_summon_familiars_stone_form_buff	visage_summon_familiars_stone_form	particles/units/heroes/hero_visage/visage_stoneform_overhead_timer.vpcf	out every:1*$stone_duration	0=bearer@overhead 1=0,$countdown,0 2=1,0,0	4317
-effect	modifier_xp_fountain_aura	-	particles/base_static/experience_shrine_ambient.vpcf	effect	0=bearer 1=300,1,0 2=bearer@attach_fx	code
+effect	modifier_xp_fountain_aura	npc_dota_xp_fountain	particles/base_static/experience_shrine_ambient.vpcf	effect	0=bearer 1=300,1,0 2=bearer@attach_fx	code
 ground	luna_eclipse	luna_eclipse	particles/units/heroes/hero_luna/luna_eclipse_cast.vpcf	zone	0=point 1=$radius,0,0	code
 effect	modifier_luna_moon_glaive_shield	luna_lunar_orbit	particles/units/heroes/hero_luna/luna_moon_glaive_shield.vpcf	effect	0=orbit:$rotating_glaives_movement_radius~0.56:2.18:$rotating_glaives+96 1=1,$rotating_glaives_hit_radius,$duration 2=bearer 3=1,0,0 7=bearer	408
 effect	modifier_lycan_howl	lycan_howl	particles/units/heroes/hero_lycan/lycan_howl_buff.vpcf	effect	0=bearer	code

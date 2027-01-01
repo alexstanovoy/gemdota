@@ -536,19 +536,19 @@ pub struct EffectHydrationScope<'a> {
 }
 
 impl EffectHydrationScope<'_> {
-    /// Whether it has what is of an ability, item, or unit template. What is of none belongs to
+    /// Whether it has what is of an ability, an item or else a unit. What is of none belongs to
     /// every match.
-    fn has(&self, of: Option<Inflictor>, subject: &str) -> bool {
+    fn has(&self, of: Option<Inflictor>, unit: Option<UnitTemplateId>) -> bool {
         match of {
             Some(Inflictor::Ability(ability)) => {
                 self.abilities.is_none_or(|some| some.contains(&ability))
             }
             Some(Inflictor::Item(item)) => self.items.is_none_or(|some| some.contains(&item)),
             Some(Inflictor::MapRule(_)) => true,
-            None if UnitTemplateId::of_key(subject).is_some() => {
-                self.units.is_none_or(|some| some.contains(subject))
+            None => {
+                let unit = unit.and_then(UnitTemplateId::key).zip(self.units);
+                unit.is_none_or(|(unit, some)| some.contains(unit))
             }
-            None => true,
         }
     }
 }
@@ -715,7 +715,7 @@ impl EffectStage {
         scope: EffectHydrationScope<'_>,
         hydrated: &mut Hydrated,
     ) -> bool {
-        let wanted = |of, subject: &str| scope.has(of, subject);
+        let wanted = |of, unit| scope.has(of, unit);
         let saw_pending = self.book.read(pack, assets, desc, wanted, hydrated);
         let proj_pending = hydrate::compile_unit_projectiles_scoped(
             pack,
@@ -798,7 +798,7 @@ impl EffectStage {
         &'a self,
         scope: EffectHydrationScope<'a>,
     ) -> impl Iterator<Item = &'a ParticleTree> {
-        let acts = self.book.trees(move |of, subject| scope.has(of, subject));
+        let acts = self.book.trees(move |of, unit| scope.has(of, unit));
         let projectiles = self
             .unit_projectiles
             .iter()
