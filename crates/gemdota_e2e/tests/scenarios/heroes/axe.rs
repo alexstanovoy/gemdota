@@ -7,6 +7,7 @@ use gemdota_engine::api::Action;
 use gemdota_particles::CpIndex;
 use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
+use std::collections::BTreeMap;
 
 const KILL_EFFECTS: [&str; 3] = [
     "axe_culling_blade_kill",
@@ -107,13 +108,15 @@ fn a_culling_blade_that_kills_spreads_its_speed_around_axe_and_shows_no_failure(
     duel.cast("axe_culling_blade", Aim::Foe);
 
     let mut failed_drawn = false;
-    let mut ring_spots = Vec::new();
+    let mut boost_rings = BTreeMap::new();
     for _ in 0..30 {
         duel.ticks(1);
         failed_drawn |= duel.screen.drawn("axe_culling_blade.vpcf") > 0;
         for effect in duel.screen.effects("axe_culling_blade_boost.vpcf") {
             if effect_drawn(&effect) > 0 {
-                ring_spots.push(effect.points[1]);
+                boost_rings
+                    .entry(effect.started_micros)
+                    .or_insert(effect.points[1]);
             }
         }
     }
@@ -122,17 +125,23 @@ fn a_culling_blade_that_kills_spreads_its_speed_around_axe_and_shows_no_failure(
         ("Hero_Axe.Culling_Blade_Success", 1),
         ("Hero_Axe.Culling_Blade_Fail", 0),
     ]);
-    let ring_on_axe = ring_spots
-        .iter()
-        .any(|&spot| distance(spot, own_pos) < 60.0);
-    let ring_on_ally = ring_spots
-        .iter()
-        .any(|&spot| distance(spot, ally_pos) < 60.0);
+    let rings_near_axe = boost_rings
+        .values()
+        .filter(|&&spot| distance(spot, own_pos) < 60.0)
+        .count();
+    let rings_near_ally = boost_rings
+        .values()
+        .filter(|&&spot| distance(spot, ally_pos) < 60.0)
+        .count();
     expect(
-        (failed_drawn, ring_on_axe, ring_on_ally),
+        (
+            failed_drawn,
+            boost_rings.len(),
+            [rings_near_axe, rings_near_ally],
+        ),
         Expected::contract(
-            "no failure burst draws, and boost rings draw around both Axe and his nearby ally",
-            (false, true, true),
+            "no failure burst draws, and exactly two boost rings draw: one around Axe, one around his nearby ally, and none around the victim",
+            (false, 2, [1, 1]),
         ),
     );
 }

@@ -108,15 +108,18 @@ fn a_searing_arrow_is_heard_as_it_flies_and_as_it_hits() {
     let flight = first("Hero_Clinkz.SearingArrows");
     let hit = first("Hero_Clinkz.ProjectileImpact");
     let burn = first("Hero_Clinkz.SearingArrows.Impact");
-    let matched = matches!(
-        (string, flight, hit, burn),
-        (Some(s), Some(f), Some(h), Some(b)) if s < h && f.abs_diff(s) <= 1 && b.abs_diff(h) <= 1
+    expect(
+        (string.is_some(), hit.is_some(), string < hit),
+        Expected::contract(
+            "the bow string sounds before the arrow hits Axe",
+            (true, true, true),
+        ),
     );
     expect(
-        ((flight, burn), (string, hit), matched),
+        (flight, burn),
         Expected::contract(
-            "SearingArrows sounds with the bow string and SearingArrows.Impact sounds with projectile impact",
-            ((flight, burn), (string, hit), true),
+            "SearingArrows sounds on the exact tick of the bow string and SearingArrows.Impact on the exact tick of projectile impact",
+            (string, hit),
         ),
     );
 }

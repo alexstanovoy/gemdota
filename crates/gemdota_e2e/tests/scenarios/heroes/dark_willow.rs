@@ -46,8 +46,8 @@ fn cursed_crown_is_heard_to_count_and_to_go_off() {
         && [30_u32, 60, 90, 120]
             .into_iter()
             .zip(&beats)
-            .all(|(want, &tick)| tick.saturating_sub(cast_tick).abs_diff(want) <= 4);
-    let stun_on_time = stuns.len() == 1 && stuns[0].saturating_sub(cast_tick).abs_diff(120) <= 4;
+            .all(|(want, &tick)| tick.saturating_sub(cast_tick).abs_diff(want) <= 3);
+    let stun_on_time = stuns.len() == 1 && stuns[0].saturating_sub(cast_tick).abs_diff(120) <= 3;
     expect(
         (beats.len(), beats_on_time, stuns.len(), stun_on_time),
         Expected::contract(
@@ -181,25 +181,28 @@ fn a_second_terrorize_shows_its_wisp_where_it_is_aimed_now() {
         + Vec2::from_ints(second_offset[0], second_offset[1]);
     duel.cast(TERRORIZE, Aim::Ground(second_offset));
 
+    let expected_spot = [second_aim.x.to_int(), second_aim.y.to_int()];
     let mut marker_spots = Vec::new();
     for _ in 0..24 {
         duel.ticks(1);
         for effect in duel.screen.effects("dark_willow_wisp_spell_marker") {
             if effect_drawn(&effect) > 0 {
-                marker_spots.push(effect.points[0]);
+                marker_spots.push([
+                    effect.points[0][0].round() as i32,
+                    effect.points[0][1].round() as i32,
+                ]);
             }
         }
     }
+    marker_spots.sort_unstable();
+    marker_spots.dedup();
 
     duel.expect_heard(&[("Hero_DarkWillow.Fear.Cast", 1)]);
-    let at_second_aim = marker_spots
-        .iter()
-        .any(|&spot| distance(spot, second_aim) < 80.0);
     expect(
-        (marker_spots.len(), at_second_aim),
+        marker_spots,
         Expected::contract(
-            "dark_willow_wisp_spell_marker draws at the second Terrorize aim",
-            (marker_spots.len().max(1), true),
+            "dark_willow_wisp_spell_marker draws only at the exact second Terrorize aim and never at the old aim",
+            vec![expected_spot],
         ),
     );
 }

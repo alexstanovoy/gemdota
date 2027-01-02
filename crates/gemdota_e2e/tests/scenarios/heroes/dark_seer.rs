@@ -17,7 +17,7 @@ fn status_words(duel: &Duel) -> Vec<String> {
         .filter(|row| row.name.as_deref() == Some("StatusLabel") && row.geometry.visible)
         .filter_map(|row| row.text.as_deref().map(str::trim))
         .filter(|text| !text.is_empty())
-        .map(str::to_lowercase)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -128,20 +128,16 @@ fn vacuum_is_seen_to_burst_and_to_pull_a_foe_in() {
     let before_x = duel.read(foe, |unit| unit.pos.x.to_int());
     duel.cast("dark_seer_vacuum", Aim::Ground([-150, 0]));
     let mut drawn = 0;
-    let mut saw_stunned = false;
     for _ in 0..30 {
         duel.ticks(1);
         drawn = drawn.max(duel.screen.drawn("dark_seer_vacuum"));
-        if status_words(&duel).iter().any(|word| word == "stunned") {
-            saw_stunned = true;
-        }
     }
     let after_x = duel.read(foe, |unit| unit.pos.x.to_int());
     expect(
-        (drawn > 50, after_x < before_x, saw_stunned),
+        (drawn > 50, after_x < before_x, status_words(&duel)),
         Expected::contract(
-            "Vacuum bursts, pulls Axe inward, and shows STUNNED over him",
-            (true, true, true),
+            "Vacuum bursts, pulls Axe inward, and shows exact [\"STUNNED\"] over him",
+            (true, true, vec!["STUNNED".to_owned()]),
         ),
     );
     duel.expect_heard(&[("Hero_Dark_Seer.Vacuum", 1)]);
