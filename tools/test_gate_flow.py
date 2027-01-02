@@ -1060,6 +1060,23 @@ class RunnerAlone(unittest.TestCase):
             with mock.patch.object(os, "killpg", gone):
                 self.assertIsNone(runner.wait(step))
 
+    def test_take_per_unit_refuses_duplicate_unit_keys_and_never_caches_a_pass(self):
+        fake = self.directory / "unit.sh"
+        fake.write_text('#!/bin/sh\necho "test result: ok. 1 passed; 0 failed; 0 ignored"\nexit 0\n')
+        fake.chmod(0o755)
+        dup_key = "gemdota_e2e/test:scenarios scenarios::sounds::1-of-2"
+        units = [
+            gate_flow.run_scenarios.Unit(dup_key, (str(fake), "a"), "1G", None, "gemdota_e2e", None, ("a",)),
+            gate_flow.run_scenarios.Unit(dup_key, (str(fake), "b"), "1G", None, "gemdota_e2e", None, ("b",)),
+        ]
+        step = Step("pregate-tests", "tests", ("x",), per_unit_from="pregate-build", per_unit_mode="wanted", part="p")
+        with contextlib.closing(self.runner(step)) as runner:
+            with mock.patch.object(runner, "discover_units", return_value=units):
+                runner.take_per_unit(step)
+                self.assertIn("duplicate unit key", runner.outcome() or "")
+                self.assertEqual(runner.passed.steps, set())
+                self.assertEqual(runner.tally.ran, [])
+
 
 if __name__ == "__main__":
     unittest.main()

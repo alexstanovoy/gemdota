@@ -850,7 +850,7 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
                     chunks = split_module_tests(names) if is_scenarios else [tuple(names)]
                     base_key = f"{each.binary}{f' {module.path}' if module else ''}"
                     for index, chunk in enumerate(chunks, start=1):
-                        key = base_key if len(chunks) == 1 else f"{base_key}::{index}-of-{len(chunks)}"
+                        key = base_key if len(chunks) == 1 else f"{base_key} {index}-of-{len(chunks)}"
                         units.append(Unit(key, (str(binary.path), "--exact", *chunk, "--include-ignored", *threads),
                                           *resources, binary.crate, binary.manifest_dir, chunk))
 
@@ -870,7 +870,28 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
                     label = chunk[0] if is_exact else _chunk_key(group_key, index, len(chunks))
                     units.append(Unit(f"{each.binary} {label}", (str(binary.path), "--exact", *chunk, "--include-ignored", *unit_threads),
                                       *resources, binary.crate, binary.manifest_dir, chunk))
+    require_unique_units(units)
     return units
+
+
+def require_unique_units(units: Sequence[Unit]) -> None:
+    """Refuses repeated unit keys or colliding log filenames: pass caching and log files both depend on uniqueness."""
+    seen_keys: set[str] = set()
+    dup_keys: list[str] = []
+    seen_logs: dict[str, str] = {}
+    dup_logs: list[str] = []
+    for unit in units:
+        if unit.key in seen_keys:
+            dup_keys.append(unit.key)
+            continue
+        seen_keys.add(unit.key)
+        log_name = unit_log_name(unit.key)
+        if (other := seen_logs.setdefault(log_name, unit.key)) != unit.key:
+            dup_logs.append(f"{log_name} ({other} and {unit.key})")
+    if dup_keys:
+        raise RuntimeError(f"duplicate unit key(s): {named(sorted(set(dup_keys)))}")
+    if dup_logs:
+        raise RuntimeError(f"duplicate unit log name(s): {named(dup_logs)}")
 
 
 def run_build_step(command: Sequence[str], log_path: Path, *, root: Path = ROOT, env: Mapping[str, str],
@@ -918,6 +939,7 @@ def run_units(units: Sequence[Unit], log_dir: Path, *, env: Mapping[str, str], c
     Any unexpected worker exception records a `UnitFailure`, stops siblings when `fail_fast=True`, and prevents
     partial/incomplete execution from ever appearing as a pass.
     """
+    require_unique_units(units)
     log_dir.mkdir(parents=True, exist_ok=True)
     reused: list[str] = []
     pending: list[Unit] = []

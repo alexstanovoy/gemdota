@@ -263,6 +263,71 @@ class DiscoveryAndGrouping(unittest.TestCase):
         red_units = run_scenarios.red_open_units_from_list(binary, hero_tests, red_entries)
         self.assertEqual([(u.key, len(u.tests)) for u in red_units], [("scenarios::heroes::1-of-2", 17), ("scenarios::heroes::2-of-2", 22)])
 
+    def test_wanted_units_keeps_split_module_and_exact_keys_and_logs_distinct(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            own_tests = [f"scenarios::sounds::top_{i:02d}" for i in range(34)]
+            child_tests = (
+                [f"scenarios::sounds::fog::f{i:02d}" for i in range(9)]
+                + [f"scenarios::sounds::pace::p{i:02d}" for i in range(8)]
+                + [f"scenarios::sounds::places::pl{i:02d}" for i in range(10)]
+                + [f"scenarios::sounds::pointer::pt{i:02d}" for i in range(4)]
+            )
+            all_tests = own_tests + child_tests
+            scenarios_bin = root / f"scenarios-{BUILD_HASH}"
+            lines = "\n".join(f"echo '{name}: test'" for name in all_tests)
+            scenarios_bin.write_text(f"#!/bin/sh\n{lines}\necho '{len(all_tests)} tests, 0 benchmarks'\n")
+            scenarios_bin.chmod(0o755)
+            build_out = artifact_json("gemdota_e2e", "test", "scenarios", scenarios_bin)
+            apart = ("scenarios::sounds::fog", "scenarios::sounds::pace", "scenarios::sounds::places", "scenarios::sounds::pointer")
+            wanted = (
+                gate_steps.Wanted(
+                    "gemdota_e2e/test:scenarios",
+                    modules=(gate_steps.Module("scenarios::sounds", apart=apart),),
+                    tests=tuple(child_tests),
+                ),
+            )
+            units = run_scenarios.wanted_units(build_out, wanted, root=root)
+            keys = [u.key for u in units]
+            log_names = [run_scenarios.unit_log_name(k) for k in keys]
+            self.assertEqual(len(keys), len(set(keys)), f"duplicate unit keys: {keys}")
+            self.assertEqual(len(log_names), len(set(log_names)), f"duplicate log names: {log_names}")
+            self.assertEqual(keys, [
+                "gemdota_e2e/test:scenarios scenarios::sounds 1-of-2",
+                "gemdota_e2e/test:scenarios scenarios::sounds 2-of-2",
+                "gemdota_e2e/test:scenarios scenarios::sounds::1-of-2",
+                "gemdota_e2e/test:scenarios scenarios::sounds::2-of-2",
+            ])
+            self.assertEqual([len(u.tests) for u in units], [17, 17, 17, 14])
+            self.assertEqual(sorted(t for u in units for t in u.tests), sorted(all_tests))
+
+            # Unsplit module + split exact, and split module + unsplit exact also keep keys and logs disjoint.
+            for label, mod_count, child_slice in (
+                ("unsplit-mod_split-exact", 10, child_tests),
+                ("split-mod_unsplit-exact", 34, child_tests[:10]),
+                ("unsplit-mod_unsplit-exact", 10, child_tests[:10]),
+            ):
+                with self.subTest(label):
+                    subset = own_tests[:mod_count] + child_slice
+                    sub_bin = root / f"scenarios-{label}-{BUILD_HASH}"
+                    sub_lines = "\n".join(f"echo '{name}: test'" for name in subset)
+                    sub_bin.write_text(f"#!/bin/sh\n{sub_lines}\necho '{len(subset)} tests, 0 benchmarks'\n")
+                    sub_bin.chmod(0o755)
+                    sub_out = artifact_json("gemdota_e2e", "test", "scenarios", sub_bin)
+                    sub_wanted = (
+                        gate_steps.Wanted(
+                            "gemdota_e2e/test:scenarios",
+                            modules=(gate_steps.Module("scenarios::sounds", apart=apart),),
+                            tests=tuple(child_slice),
+                        ),
+                    )
+                    sub_units = run_scenarios.wanted_units(sub_out, sub_wanted, root=root)
+                    sub_keys = [u.key for u in sub_units]
+                    sub_logs = [run_scenarios.unit_log_name(k) for k in sub_keys]
+                    self.assertEqual(len(sub_keys), len(set(sub_keys)), sub_keys)
+                    self.assertEqual(len(sub_logs), len(set(sub_logs)), sub_logs)
+                    self.assertEqual(sorted(t for u in sub_units for t in u.tests), sorted(subset))
+
     def test_crate_test_units_skip_only_present_exclusions_and_cross_check_expected_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -595,6 +660,39 @@ class ExecutionAndTeardown(unittest.TestCase):
         res = run_scenarios.run_units(units, self.root / "nff-logs", env=dict(os.environ), cwd=self.root, jobs=1, fail_fast=False)
         self.assertEqual(res.ran, ("u2",))
         self.assertEqual([f.unit for f in res.failures], ["u1", "u3"])
+
+    def test_run_units_refuses_duplicate_keys_and_colliding_log_names(self):
+        marker = self.root / "ran"
+        script = self.root / "touch.sh"
+        script.write_text(f'#!/bin/sh\ntouch "{marker}"\nexit 0\n')
+        script.chmod(0o755)
+        passed: set[str] = set()
+
+        dup_key_units = [
+            run_scenarios.Unit("gemdota_e2e/test:scenarios scenarios::sounds::1-of-2", (str(script),), "1G"),
+            run_scenarios.Unit("gemdota_e2e/test:scenarios scenarios::sounds::1-of-2", (str(script),), "1G"),
+        ]
+        with self.assertRaisesRegex(RuntimeError, r"duplicate unit key"):
+            run_scenarios.run_units(
+                dup_key_units, self.root / "dup-key-logs", env=dict(os.environ), cwd=self.root,
+                jobs=1, is_passed=lambda u: u.key in passed, on_pass=lambda u, *_: passed.add(u.key),
+            )
+        self.assertFalse(marker.exists())
+        self.assertEqual(passed, set())
+
+        # Distinct keys whose sanitized log filenames collide must also be refused before any process starts.
+        self.assertEqual(run_scenarios.unit_log_name("scenarios::sounds"), run_scenarios.unit_log_name("scenarios::sounds::"))
+        dup_log_units = [
+            run_scenarios.Unit("scenarios::sounds", (str(script),), "1G"),
+            run_scenarios.Unit("scenarios::sounds::", (str(script),), "1G"),
+        ]
+        with self.assertRaisesRegex(RuntimeError, r"duplicate unit log name"):
+            run_scenarios.run_units(
+                dup_log_units, self.root / "dup-log-logs", env=dict(os.environ), cwd=self.root,
+                jobs=1, is_passed=lambda u: u.key in passed, on_pass=lambda u, *_: passed.add(u.key),
+            )
+        self.assertFalse(marker.exists())
+        self.assertEqual(passed, set())
 
     def test_signal_to_standalone_cli_reaps_child_process_groups(self):
         started = self.root / "cli_started"

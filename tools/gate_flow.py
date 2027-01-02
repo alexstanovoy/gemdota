@@ -376,6 +376,7 @@ class Runner:
         unit_logs.mkdir(parents=True, exist_ok=True)
         try:
             units = self.discover_units(step, environment)
+            run_scenarios.require_unique_units(units)
         except (OSError, RuntimeError) as error:
             seconds = time.monotonic() - began
             summary_log.write_text(f"{error}\n")
