@@ -1047,3 +1047,494 @@ mod chromium {
         );
     }
 }
+
+/// Acid, fire, frost and the black one's: a dragon of each level spits something of its own.
+#[test]
+#[ignore = "red: GD-G06-012: the attacks of higher dragon levels do not draw their own missile"]
+fn a_dragon_spits_the_missile_of_its_level() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    const MISSILES: [&str; 4] = [
+        "dragon_knight_elder_dragon_corrosive",
+        "dragon_knight_elder_dragon_fire",
+        "dragon_knight_elder_dragon_frost",
+        "dragon_knight_elder_dragon_attack_black",
+    ];
+    let mut stage = Stage::demo(HeroId::DRAGON_KNIGHT);
+    stage.cheat(Cheat::Wtf { on: true });
+    let foe = stage.summon(HeroId::AXE, true, [450, 0]);
+    stage.cheat(Cheat::LevelBots { count: 29 });
+    stage.order(Action::Hold);
+    let mut seen = [(false, false, false); 4];
+    for (idx, level) in [1_u8, 2, 3, 4].into_iter().enumerate() {
+        match level {
+            1 => stage.cheat(Cheat::Levels { count: 5 }),
+            2 => stage.cheat(Cheat::Levels { count: 6 }),
+            3 => stage.cheat(Cheat::Levels { count: 6 }),
+            _ => stage.cheat(Cheat::ToggleUpgrade { scepter: true }),
+        }
+        stage.ticks(4);
+        stage.cheat(Cheat::MaxAbilities);
+        stage.cheat(Cheat::Refresh);
+        stage.ticks(10);
+        stage.cast("dragon_knight_elder_dragon_form", Target::None);
+        stage.ticks(40);
+        let full_hp = stage.unit(foe).max_hp;
+        stage.forget();
+        stage.order(Action::Attack(Target::Unit(foe)));
+        let film = stage.film_ticks(45);
+        stage.order(Action::Hold);
+        let struck = stage.heard("Hero_DragonKnight.ProjectileImpact") > 0;
+        let hurt = stage.unit(foe).hp < full_hp;
+        seen[idx] = (film.saw(MISSILES[idx]), struck, hurt);
+    }
+    expect(
+        seen,
+        Expected::contract(
+            "the missile of each dragon level is drawn, heard to strike, and hurts",
+            [(true, true, true); 4],
+        ),
+    );
+}
+
+/// An arrow of Marksmanship is long and bright, and not that of any attack.
+#[test]
+#[ignore = "red: GD-G06-032: an arrow of Marksmanship looks as any other does"]
+fn marksmanship_shoots_an_arrow_of_its_own() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::DROW_RANGER, HeroId::AXE, [550, 0]);
+    let foe = stage.foe().id;
+    stage.order(Action::Attack(Target::Unit(foe)));
+    let mut shots = BTreeSet::new();
+    let mut own_frames = 0_usize;
+    for tick in 1..=360 {
+        stage.ticks(1);
+        for effect in stage.effects("drow_base_attack") {
+            shots.insert(effect.started_micros);
+        }
+        if !stage.effects("drow_marksmanship_attack").is_empty() {
+            own_frames += 1;
+        }
+        if tick % 90 == 0 {
+            stage.cheat(Cheat::Refresh);
+            stage.order(Action::Attack(Target::Unit(foe)));
+        }
+    }
+    expect(
+        (
+            shots.len() > 5,
+            own_frames > 0,
+            stage.heard("Hero_DrowRanger.Attack") > 5,
+        ),
+        Expected::contract(
+            "many shots fly, some with drow_marksmanship_attack, all heard",
+            (true, true, true),
+        ),
+    );
+}
+
+/// Her glaive goes on from whom she strikes to who stands beside.
+#[test]
+#[ignore = "red: GD-G12-023: the glaives of Luna go on to others unseen and unheard"]
+fn a_glaive_is_seen_and_heard_to_go_on_to_another() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::LUNA, HeroId::AXE, [300, 0]);
+    let foe = stage.foe().id;
+    let other = stage.summon(HeroId::LION, true, [420, 220]);
+    stage.ticks(10);
+    stage.forget();
+    let whole_hp = stage.unit(other).hp;
+    stage.order(Action::Attack(Target::Unit(foe)));
+    let film = stage.film_ticks(40);
+    let hurt = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.id == other)
+        .is_none_or(|unit| unit.hp < whole_hp);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            hurt,
+            stage.heard("Hero_Luna.Attack") > 0,
+            film.saw("luna_base_attack.vpcf"),
+        ),
+        Expected::contract(
+            "Luna's base glaive is thrown, heard, and bounces damage to the nearby enemy",
+            (true, true, true),
+        ),
+    );
+    expect(
+        (
+            stage.heard("Hero_Luna.MoonGlaive.Impact") > 0,
+            film.saw("luna_moon_glaive_bounce.vpcf"),
+        ),
+        Expected::contract(
+            "the bouncing glaive is seen and heard on impact",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G14-015: Pierce the Veil ultimate flames are refused and do not draw"]
+fn pierce_the_veil_is_heard_and_its_bullets_are_seen() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::MUERTA, HeroId::AXE, [350, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("muerta_pierce_the_veil", Target::None);
+    let cast_film = stage.film_ticks(20);
+    stage.order(Action::Attack(foe));
+    let attack_film = stage.film_ticks(40);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Muerta.PierceTheVeil.Attack") > 0,
+            attack_film.saw("muerta_ultimate_projectile.vpcf"),
+        ),
+        Expected::contract(
+            "Pierce the Veil shots are heard and draw muerta_ultimate_projectile",
+            (true, true),
+        ),
+    );
+    let flames = cast_film.saw("muerta_ultimate_form_flames")
+        || attack_film.saw("muerta_ultimate_form_flames");
+    let linger = cast_film.saw("muerta_ultimate_form_linger")
+        || attack_film.saw("muerta_ultimate_form_linger");
+    expect(
+        (flames, linger),
+        Expected::contract(
+            "Pierce the Veil also draws her ultimate form flames and linger",
+            (true, true),
+        ),
+    );
+}
+
+/// The bolt of the game is a star with a short tail that fades.
+#[test]
+#[ignore = "red: GD-G19-030: the tail of Shadow Shaman's bolt is a long slab with hard edges"]
+fn the_bolt_of_shadow_shaman_has_a_short_tail() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::SHADOW_SHAMAN, HeroId::PUDGE, [400, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    let own_px = stage.pixel_of(stage.own().pos, 60);
+    let foe_px = stage.pixel_of(stage.foe().pos, 60);
+    let x0 = own_px[0].min(foe_px[0]) as usize;
+    let x1 = own_px[0].max(foe_px[0]) as usize;
+    let y0 = own_px[1].min(foe_px[1]).saturating_sub(60) as usize;
+    let y1 = (own_px[1].max(foe_px[1]) + 60).min(stage.screen.size[1]) as usize;
+    let width = x1.saturating_sub(x0);
+    let height = y1.saturating_sub(y0);
+    stage.order(Action::Attack(foe));
+    let mut longest = 0_usize;
+    for _ in 0..45 {
+        stage.ticks(1);
+        let patch = stage.screen.colours([x0, y0, width, height]);
+        let mut run = 0_usize;
+        for col in 0..width {
+            let yellow = (0..height)
+                .filter(|&row| {
+                    let [r, g, b] = patch[row * width + col];
+                    r > 150 && g > 130 && b < 90
+                })
+                .count();
+            if yellow >= 3 {
+                run += 1;
+                longest = longest.max(run);
+            } else {
+                run = 0;
+            }
+        }
+    }
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard_prefix("Hero_ShadowShaman.") > 0,
+        Expected::contract("Shadow Shaman attack sounds are heard", true),
+    );
+    expect(
+        (longest >= 10, longest <= 68, longest),
+        Expected::contract(
+            "Shadow Shaman's bolt flies with a short tapered tail rather than a long slab",
+            (true, true, longest),
+        ),
+    );
+}
+
+/// The shells fly as two bright streaks, with a flash at the gun and a burst where they strike.
+#[test]
+fn lil_shredder_fires_shells_of_its_own() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::SNAPFIRE, HeroId::AXE, [500, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("snapfire_lil_shredder", Target::None);
+    stage.ticks(8);
+    stage.order(Action::Attack(foe));
+    let film = stage.film_ticks(75);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Snapfire.ExplosiveShellsBuff.Attack") > 0,
+            film.saw("hero_snapfire_shells_projectile"),
+        ),
+        Expected::contract(
+            "Lil' Shredder shells are heard and draw hero_snapfire_shells_projectile",
+            (true, true),
+        ),
+    );
+}
+
+/// The blow out of Meld flies as its own missile, which is brighter.
+#[test]
+#[ignore = "red: GD-G22-002: the blow out of Meld flies as a plain attack"]
+fn meld_attack_flies_as_its_own_missile() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::TEMPLAR_ASSASSIN, HeroId::AXE, [400, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("templar_assassin_meld", Target::None);
+    stage.ticks(20);
+    stage.forget();
+    stage.order(Action::Attack(foe));
+    let film = stage.film_ticks(25);
+    stage.expect_heard(&[("Hero_TemplarAssassin.Meld.Attack", 1)]);
+    expect(
+        (
+            film.drawn("templar_assassin_meld_attack") > 0,
+            film.drawn("templar_assassin_base_attack"),
+            film.drawn("templar_assassin_meld_attack"),
+        ),
+        Expected::contract(
+            "attacking from Meld draws templar_assassin_meld_attack",
+            (
+                true,
+                film.drawn("templar_assassin_base_attack"),
+                film.drawn("templar_assassin_meld_attack"),
+            ),
+        ),
+    );
+}
+
+/// The demon throws bolts at his foes, and each throw and hit has its own sound.
+#[test]
+#[ignore = "red: GD-G22-004: Terrorblade's demon form sounds like a sword fight"]
+fn demon_form_throws_bolts_that_are_heard() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, Target};
+    use gemdota_engine::api::Action;
+
+    let tb = dotaoss_core::hero_by_key("npc_dota_hero_terrorblade").expect("Terrorblade");
+    let mut stage = Stage::against(tb, dotaoss_proto::HeroId::AXE, [500, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("terrorblade_metamorphosis", Target::None);
+    stage.ticks(45);
+    stage.cheat(Cheat::Dispel {
+        target: Target::None,
+        strong: true,
+        buffs: false,
+    });
+    stage.forget();
+    stage.order(Action::Attack(foe));
+    let film = stage.film_ticks(36);
+    stage.expect_aloud(0.05);
+    expect(
+        film.saw("terrorblade_metamorphosis_base_attack"),
+        Expected::contract("Metamorphosis attack bolt draws", true),
+    );
+    let swords = stage.heard("Hero_Terrorblade.Attack");
+    let bolts = stage.heard("Hero_Terrorblade_Morphed.Attack");
+    expect(
+        (bolts > 0, swords),
+        Expected::contract(
+            "Metamorphosis plays morphed bolt attack sound rather than melee sword swings",
+            (true, 0),
+        ),
+    );
+}
+
+/// Each turret shoots missiles that are seen to fly.
+#[test]
+#[ignore = "red: GD-G22-026: the missiles of Tinker's turrets are not drawn"]
+fn turrets_shoot_missiles_that_are_seen() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+
+    let tinker = dotaoss_core::hero_by_key("npc_dota_hero_tinker").expect("Tinker");
+    let mut stage = Stage::against(tinker, HeroId::AXE, [550, 0]);
+    stage.upgrade(false);
+    stage.ticks(10);
+    stage.forget();
+    let spot = Target::Pos(stage.foe().pos);
+    stage.cast("tinker_deploy_turrets", spot);
+    let film = stage.film_ticks(105);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Tinker.Turret.Deploy") > 0,
+            stage.heard("Hero_TinkerTurret.Target") > 1,
+        ),
+        Expected::contract("Tinker turrets deploy and hit the foe", (true, true)),
+    );
+    expect(
+        (
+            film.saw("turret_missile_explosion"),
+            film.saw("tinker_linear_missile"),
+        ),
+        Expected::contract(
+            "turret missiles draw in flight and on explosion",
+            (true, true),
+        ),
+    );
+}
+
+/// The blades of a hit go on through the foe into the one behind, and are heard there.
+#[test]
+fn psi_blades_reach_who_stands_behind() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::TEMPLAR_ASSASSIN, HeroId::AXE, [300, 0]);
+    let foe = stage.foe().id;
+    let _behind = stage.summon(HeroId::SVEN, true, [500, 0]);
+    stage.ticks(40);
+    stage.forget();
+    stage.order(Action::Attack(Target::Unit(foe)));
+    let film = stage.film_ticks(44);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_TemplarAssassin.Attack") > 0,
+            stage.heard("Hero_TemplarAssassin.PsiBlade") > 0,
+            film.saw("templar_assassin_psi_blade"),
+        ),
+        Expected::contract(
+            "Psi Blades spill through the primary target, drawing and sounding",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-017: the bow is silent during Focus Fire, and its arrows are the usual ones"]
+fn each_shot_of_a_focus_fire_is_seen_and_heard() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = Stage::against(HeroId::WINDRUNNER, HeroId::AXE, [400, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("windrunner_focusfire", foe);
+    let film = stage.film_ticks(50);
+    stage.expect_aloud(0.05);
+    let cast = stage.heard("Ability.Focusfire") > 0;
+    let hits = stage.heard("Hero_Windrunner.ProjectileImpact");
+    expect(
+        (cast, hits > 2),
+        Expected::contract("Focus Fire casts and lands multiple arrows", (true, true)),
+    );
+    let arrows_heard = stage.heard("Hero_Windrunner.Attack") + 1 >= hits;
+    expect(
+        (film.saw("windrunner_focusfire_attack"), arrows_heard),
+        Expected::contract(
+            "Focus Fire arrows draw windrunner_focusfire_attack and sound on every launch",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-018: the shots of a Death Ward are neither seen nor heard"]
+fn a_death_ward_is_seen_and_heard_to_shoot() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = Stage::against(HeroId::WITCH_DOCTOR, HeroId::AXE, [400, 0]);
+    let unhurt = stage.foe().hp;
+    let ward_spot = Target::Pos(stage.spot([180, 0]));
+    stage.cast("witch_doctor_death_ward", ward_spot);
+    let film = stage.film_ticks(60);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("witchdoctor_ward_skull"),
+            stage.heard("Hero_WitchDoctor.Death_WardBuild") > 0,
+            stage.foe().hp < unhurt,
+        ),
+        Expected::contract(
+            "Death Ward builds and damages the enemy",
+            (true, true, true),
+        ),
+    );
+    expect(
+        (
+            film.saw("witchdoctor_ward_attack"),
+            stage.heard("Hero_WitchDoctor_Ward.Attack") > 0,
+        ),
+        Expected::contract(
+            "Death Ward shots draw witchdoctor_ward_attack and play Hero_WitchDoctor_Ward.Attack",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn each_hero_of_the_group_attacks_in_sight_and_in_earshot() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    for (hero, missile, sound) in [
+        (
+            HeroId::WINDRUNNER,
+            "windrunner_base_attack",
+            "Hero_Windrunner.Attack",
+        ),
+        (
+            HeroId::WINTER_WYVERN,
+            "winter_wyvern_base_attack",
+            "hero_winter_wyvern.attack",
+        ),
+        (HeroId::WISP, "wisp_base_attack", "Hero_Wisp.Attack"),
+        (
+            HeroId::WITCH_DOCTOR,
+            "witchdoctor_base_attack",
+            "Hero_WitchDoctor.Attack",
+        ),
+        (
+            HeroId::WRAITH_KING,
+            "wraith_king_ambient",
+            "Hero_SkeletonKing.Attack",
+        ),
+        (HeroId::ZEUS, "zuus_base_attack", "Hero_Zuus.Attack"),
+    ] {
+        let mut stage = Stage::against(hero, HeroId::AXE, [400, 0]);
+        let foe = Target::Unit(stage.foe().id);
+        stage.order(Action::Attack(foe));
+        let film = stage.film_ticks(60);
+        stage.expect_aloud(0.05);
+        expect(
+            (hero, film.saw(missile), stage.heard(sound) > 0),
+            Expected::contract(
+                "each hero's attack draws its effect and plays its sound",
+                (hero, true, true),
+            ),
+        );
+    }
+}
