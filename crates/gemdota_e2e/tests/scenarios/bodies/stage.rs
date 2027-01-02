@@ -9,20 +9,21 @@ use dotaoss_proto::{
     CheatVitals, DamageKind, DemoUnit, EntityId, HeroId, ItemId, ItemSlot, NeutralId, SlotId,
     Target, Team, UnitView, Vec2, WorldView,
 };
-use gemdota_audio::{DeviceReader, SAMPLE_RATE};
+use gemdota_assets::{Link, Model};
+use gemdota_audio::{Decision, DeviceReader, SAMPLE_RATE, Source};
 use gemdota_client::{
     AudioGains,
     audio::{Sounded, Unheard},
 };
 use gemdota_engine::api::{Action, Input, Perspective, Phase};
 use gemdota_feed::{LocalConfig, Match};
-use gemdota_particles::bridge::SystemDefinition;
+use gemdota_particles::{CpuParticleSim, GameTime, SystemInstance, bridge::SystemDefinition};
 use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect, resolve_dota_dir};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 pub(in super::super) const VIEW: [u32; 2] = [1920, 1080];
@@ -60,7 +61,9 @@ pub(in super::super) struct Film {
     pub max_whole: BTreeMap<String, u32>,
     pub max_part: BTreeMap<String, u32>,
     pub max_copies: BTreeMap<String, usize>,
+    pub live_roots: BTreeSet<String>,
     pub child_drawn: BTreeMap<String, BTreeSet<String>>,
+    pub child_drawn_whole: BTreeMap<String, BTreeSet<String>>,
     pub points: BTreeMap<String, Vec<[[f32; 3]; 5]>>,
     pub sequences: BTreeMap<EntityId, BTreeSet<String>>,
     pub gestures: BTreeMap<EntityId, BTreeSet<String>>,
@@ -108,6 +111,12 @@ impl Film {
         self.drawn(part) > 0
     }
 
+    /// Whether an effect root matching `part` was live at any recorded frame, including zero-particle
+    /// status coats.
+    pub fn was_live(&self, part: &str) -> bool {
+        self.live_roots.iter().any(|root| root.contains(part))
+    }
+
     /// Whether any drawn root or child system has `part` in its path.
     pub fn saw_any_part(&self, part: &str) -> bool {
         self.saw(part)
@@ -117,10 +126,19 @@ impl Film {
                 .any(|children| children.iter().any(|child| child.contains(part)))
     }
 
-    /// Whether a child system matching `child_part` drew particles inside an effect whose root
-    /// matches `root_part`.
-    pub fn saw_child(&self, root_part: &str, child_part: &str) -> bool {
-        self.child_drawn
+    /// Whether any drawn root or child system matching `part` belongs to a tree drawn whole.
+    pub fn saw_any_part_whole(&self, part: &str) -> bool {
+        self.drawn_whole(part) > 0
+            || self
+                .child_drawn_whole
+                .values()
+                .any(|children| children.iter().any(|child| child.contains(part)))
+    }
+
+    /// Whether a child system matching `child_part` drew particles inside a whole root tree
+    /// matching `root_part`.
+    pub fn saw_child_whole(&self, root_part: &str, child_part: &str) -> bool {
+        self.child_drawn_whole
             .iter()
             .filter(|(root, _)| root.contains(root_part))
             .any(|(_, children)| children.iter().any(|child| child.contains(child_part)))
@@ -345,13 +363,22 @@ impl Stage {
         }
     }
 
-    fn record_frame(&self, film: &mut Film) {
+    pub fn record_frame(&self, film: &mut Film) {
+        let mut refused_roots: BTreeSet<String> = BTreeSet::new();
+        for live in self.screen.presenter.client().live_effects() {
+            let path = live.tree.definition.path.as_ref();
+            film.live_roots.insert(path.to_owned());
+            if !system_is_whole(&live.tree.definition) {
+                refused_roots.insert(path.to_owned());
+            }
+        }
         let snapshots = self.screen.presenter.effect_snapshots();
         let mut frame_drawn: BTreeMap<String, u32> = BTreeMap::new();
         let mut frame_copies: BTreeMap<String, usize> = BTreeMap::new();
         for effect in &snapshots {
             let count: u32 = effect.draws.iter().map(|draw| draw.count).sum();
             if count > 0 {
+                let whole = !refused_roots.contains(effect.root.as_str());
                 *frame_drawn.entry(effect.root.clone()).or_insert(0) += count;
                 *frame_copies.entry(effect.root.clone()).or_insert(0) += 1;
                 film.points
@@ -359,19 +386,21 @@ impl Stage {
                     .or_default()
                     .push(effect.points);
                 let children = film.child_drawn.entry(effect.root.clone()).or_default();
+                let mut whole_children = whole.then(|| {
+                    film.child_drawn_whole
+                        .entry(effect.root.clone())
+                        .or_default()
+                });
                 for draw in &effect.draws {
                     if draw.count > 0 {
                         children.insert(draw.system.clone());
+                        if let Some(whole_children) = whole_children.as_deref_mut() {
+                            whole_children.insert(draw.system.clone());
+                        }
                         let most = film.max_part.entry(draw.system.clone()).or_insert(0);
                         *most = (*most).max(draw.count);
                     }
                 }
-            }
-        }
-        let mut refused_roots: BTreeSet<&str> = BTreeSet::new();
-        for live in self.screen.presenter.client().live_effects() {
-            if !system_is_whole(&live.tree.definition) {
-                refused_roots.insert(&*live.tree.definition.path);
             }
         }
         for (root, count) in frame_drawn {
@@ -401,25 +430,6 @@ impl Stage {
                     .entry(unit.id)
                     .or_default()
                     .insert(gesture.to_owned());
-            }
-        }
-        for actor in cast.animated_actors() {
-            let key = actor.instance_key;
-            let Some(unit) = units
-                .iter()
-                .find(|unit| unit.id.index() == key.slot && unit.id.generation() == key.generation)
-            else {
-                continue;
-            };
-            let entry = film.gestures.entry(unit.id).or_default();
-            for slot in gemdota_anim::Slot::all() {
-                if let Some(seq) = actor
-                    .animator
-                    .current(slot)
-                    .and_then(|layer| actor.rig.graph.sequence(layer.sequence))
-                {
-                    entry.insert(seq.name.to_string());
-                }
             }
         }
     }
@@ -639,6 +649,32 @@ impl Stage {
             .count()
     }
 
+    /// Whether `event` was started at a world point or following a unit within `max_dist` of `spot`.
+    pub fn heard_near(&self, event: &str, spot: Vec2, max_dist: f32) -> bool {
+        let [sx, sy] = [spot.x.to_f32(), spot.y.to_f32()];
+        let units = self.units();
+        self.ear
+            .heard
+            .iter()
+            .filter(|(_, sound)| sound.event == event)
+            .any(|(_, sound)| match sound.start.source {
+                Source::WorldPoint(point) => {
+                    let [px, py] = [point.0[0] as f32 / 1000.0, point.0[1] as f32 / 1000.0];
+                    (px - sx).hypot(py - sy) <= max_dist
+                }
+                Source::Follow(follow) => units
+                    .iter()
+                    .find(|unit| {
+                        u64::from(unit.id.index()) == follow.subject.name
+                            && unit.id.generation() == follow.subject.generation
+                    })
+                    .is_some_and(|unit| {
+                        (unit.pos.x.to_f32() - sx).hypot(unit.pos.y.to_f32() - sy) <= max_dist
+                    }),
+                Source::Listener => false,
+            })
+    }
+
     pub fn heard_events(&self) -> Vec<(u32, String)> {
         self.ear
             .heard
@@ -651,12 +687,44 @@ impl Stage {
         self.ear.peak
     }
 
+    /// Sounds dropped for unexpected reasons (ignoring stock repeat/refusal throttling,
+    /// `calc_distant_dsp`, and Axe's absent `Automaton` footstep layer).
+    pub fn dropped_sounds_except(&self, ignore_decode_failed: &[&str]) -> Vec<String> {
+        self.ear
+            .unheard
+            .iter()
+            .filter(|(_, missed)| match &missed.why {
+                Decision::Repeat | Decision::Refused => false,
+                Decision::Unsupported(why) => {
+                    !why.contains("calc_distant_dsp")
+                        && !why.contains("Hero_Axe.Footsteps.Automaton")
+                }
+                Decision::DecodeFailed(_) => !ignore_decode_failed.contains(&missed.event.as_str()),
+                _ => true,
+            })
+            .map(|(tick, missed)| format!("{tick} {} {:?}", missed.event, missed.why))
+            .collect()
+    }
+
+    pub fn dropped_sounds(&self) -> Vec<String> {
+        self.dropped_sounds_except(&[])
+    }
+
     #[track_caller]
     pub fn expect_aloud(&self, floor: f32) {
+        self.expect_aloud_ignoring(floor, &[]);
+    }
+
+    #[track_caller]
+    pub fn expect_aloud_ignoring(&self, floor: f32, ignore_decode_failed: &[&str]) {
         let peak = self.peak();
+        let dropped = self.dropped_sounds_except(ignore_decode_failed);
         expect(
-            (peak, peak > floor),
-            Expected::contract("aloud above the hearing bar", (peak, true)),
+            (peak, peak > floor, dropped),
+            Expected::contract(
+                "aloud above the hearing bar with no dropped sounds",
+                (peak, true, Vec::<String>::new()),
+            ),
         );
     }
 
@@ -671,9 +739,13 @@ impl Stage {
             .iter()
             .map(|(event, _)| (*event, self.heard(event)))
             .collect();
+        let dropped = self.dropped_sounds();
         expect(
-            (self.peak() > floor, counted),
-            Expected::contract("aloud, and each so many times", (true, sounds.to_vec())),
+            (self.peak() > floor, counted, dropped),
+            Expected::contract(
+                "aloud, each so many times, and with no dropped sounds",
+                (true, sounds.to_vec(), Vec::<String>::new()),
+            ),
         );
     }
 
@@ -823,6 +895,123 @@ impl Stage {
         sum as f32 / count.max(1) as f32
     }
 
+    /// Pixels around `(place, above)` whose RGB differs from `before` by more than `delta` in any
+    /// channel.
+    pub fn changed_above(
+        &self,
+        before: &[u8],
+        place: Vec2,
+        above: i64,
+        reach: u32,
+        delta: u8,
+    ) -> usize {
+        let [cx, cy] = self.pixel_of(place, above);
+        let [width, height] = self.screen.size;
+        let now = self.screen.picture();
+        let mut count = 0_usize;
+        for row in cy.saturating_sub(reach)..(cy + reach).min(height) {
+            for col in cx.saturating_sub(reach)..(cx + reach).min(width) {
+                let first = ((row * width + col) * 4) as usize;
+                if (0..3).any(|c| now[first + c].abs_diff(before[first + c]) > delta) {
+                    count += 1;
+                }
+            }
+        }
+        count
+    }
+
+    /// Number of visible `AbilityButton` panels inside the match HUD's `abilities` bar.
+    pub fn hud_ability_buttons(&self) -> usize {
+        let ui = self.screen.ui();
+        let Some(bar) = ui
+            .panels()
+            .iter()
+            .find(|panel| panel.name.as_deref() == Some("abilities") && ui.is_panel_shown(panel.id))
+            .map(|panel| panel.id)
+        else {
+            return 0;
+        };
+        ui.descendants(bar)
+            .expect("abilities bar panels")
+            .iter()
+            .filter(|panel| {
+                panel.name.as_deref() == Some("AbilityButton") && ui.is_panel_shown(panel.id)
+            })
+            .count()
+    }
+
+    /// The resident model link currently staged for `unit`.
+    pub fn actor_model(&self, unit: EntityId) -> Option<Link<Model>> {
+        self.screen
+            .presenter
+            .client()
+            .cast()
+            .animated_actors()
+            .find(|actor| {
+                actor.instance_key.slot == unit.index()
+                    && actor.instance_key.generation == unit.generation()
+            })
+            .map(|actor| actor.rig.model)
+    }
+
+    /// Current rendered Z height (world units) of `unit`'s base body (live or corpse) from the
+    /// client's draw frame.
+    pub fn actor_z(&mut self, unit: EntityId) -> Option<f32> {
+        let now = at(self.screen.now);
+        let prepared = self
+            .screen
+            .presenter
+            .client_mut()
+            .build_draw_frame(now)
+            .expect("build draw frame")?;
+        prepared
+            .draw
+            .actors
+            .iter()
+            .find(|actor| {
+                actor.draw_key.instance_key.slot == unit.index()
+                    && actor.draw_key.instance_key.generation == unit.generation()
+                    && actor.draw_key.part == 0
+            })
+            .map(|actor| actor.instance.from.origin[2] as f32 / 65536.0)
+    }
+
+    /// Evaluates every live effect matching `root_part` on CPU for `frames` 60-fps steps and
+    /// collects `(system_path, positions, radii)` across the whole tree.
+    pub fn evaluate_live_particles(
+        &self,
+        root_part: &str,
+        frames: usize,
+    ) -> Vec<(String, Vec<[f32; 3]>, Vec<f32>)> {
+        fn collect(node: &SystemInstance, out: &mut Vec<(String, Vec<[f32; 3]>, Vec<f32>)>) {
+            let pool = node.particles();
+            if !pool.is_empty() {
+                let positions = pool.pos().iter().map(|p| [p.x, p.y, p.z]).collect();
+                let radii = pool.radius().to_vec();
+                out.push((node.definition().path.to_string(), positions, radii));
+            }
+            for child in node.children() {
+                collect(child, out);
+            }
+        }
+
+        let mut out = Vec::new();
+        for live in self.screen.presenter.client().live_effects() {
+            if !live.tree.definition.path.contains(root_part) {
+                continue;
+            }
+            let mut sim =
+                CpuParticleSim::new(Arc::clone(&live.tree.definition), live.start, &live.points);
+            let mut t = live.start.at.micros();
+            for _ in 0..frames {
+                t += 16_667;
+                let _ = sim.advance(GameTime::from_micros(t), &live.points);
+            }
+            collect(sim.root(), &mut out);
+        }
+        out
+    }
+
     /// Mean RGB colour of the world viewport excluding HUD margins.
     pub fn mean_world_light(&self) -> [f64; 3] {
         let now = self.screen.picture();
@@ -838,5 +1027,193 @@ impl Stage {
             }
         }
         sums.map(|sum| sum as f64 / count.max(1) as f64)
+    }
+}
+
+/// An in-process `dotaoss_world::LocalMatch` feeding a real [`Stage`] (seat 0, Radiant) while
+/// exposing every authoritative server event and allowing direct commands on both seats.
+pub(in super::super) struct DirectStage {
+    pub stage: Stage,
+    local: dotaoss_world::local::LocalMatch,
+    seat_count: usize,
+    seqs: [u32; 2],
+    pending: [Vec<dotaoss_proto::OutgoingOrder>; 2],
+    pub events: Vec<dotaoss_proto::EventKind>,
+    pub seat1_units: Vec<UnitView>,
+}
+
+impl DirectStage {
+    pub fn new(
+        map: dotaoss_proto::MapId,
+        preset: dotaoss_proto::RulePreset,
+        neutral_items: bool,
+        heroes: &[HeroId],
+    ) -> Self {
+        use dotaoss_proto::{Pick, PlayerId, Role, SeatKey, ServerMsg, TickMode, TickRate};
+        use dotaoss_world::{LocalMatchKits as _, MatchConfig, local::LocalMatch};
+
+        let picks: Vec<Pick> = heroes
+            .iter()
+            .enumerate()
+            .map(|(i, &hero)| Pick {
+                slot: SlotId::new(i as u8).expect("valid slot"),
+                team: if i == 0 { Team::Radiant } else { Team::Dire },
+                hero,
+            })
+            .collect();
+        let seat_count = picks.len();
+        let tick_rate = TickRate::DOTA;
+        let match_cfg = MatchConfig {
+            match_id: 7,
+            master_key: [7u8; 32],
+            stream: 1,
+            picks,
+            map,
+            mode: TickMode::Realtime,
+            ack_timeout_ticks: 0,
+            cheats: true,
+            spawn_modifiers: Vec::new(),
+            immortal_structures: false,
+            immortal_heroes: false,
+            starting_gold_lost: Vec::new(),
+            rules: dotaoss_core::rules_for_rate(map, preset, tick_rate),
+            catalogue: dotaoss_core::Catalogue::FULL,
+            economy_events: Vec::new(),
+            neutral_items,
+            death_limit_override: None,
+            fixed_respawn_override: None,
+            skip_fountain_linger: false,
+        };
+        let (local, mut opening) = LocalMatch::new(&match_cfg, &[]).expect("local direct match");
+        let seat1_units = if opening.len() > 1 {
+            opening[1]
+                .iter()
+                .rev()
+                .find_map(|msg| match msg {
+                    ServerMsg::Tick(rec) => Some(rec.view.units.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let seat_opening = opening.swap_remove(0);
+
+        let mut stage = Stage::of_session(Match::network(), VIEW);
+        for _ in 0..30 {
+            stage.step_frame();
+        }
+        stage
+            .screen
+            .presenter
+            .input(
+                at(stage.screen.now),
+                Input::Connect {
+                    name: "player".into(),
+                    role: Role::Player,
+                },
+            )
+            .expect("connect direct player");
+        stage.step_frame();
+        stage
+            .screen
+            .presenter
+            .on_server_msg(
+                at(stage.screen.now),
+                ServerMsg::Welcome {
+                    player_id: PlayerId(1),
+                    slot: Some(SlotId::of::<0>()),
+                    tick_rate: tick_rate.per_second(),
+                    mode: TickMode::Realtime,
+                    rejoin: SeatKey([0; 32]),
+                },
+            )
+            .expect("welcome");
+        for msg in seat_opening {
+            stage
+                .screen
+                .presenter
+                .on_server_msg(at(stage.screen.now), msg)
+                .expect("opening message");
+        }
+        for _ in 0..40 {
+            stage.step_frame();
+            if stage.screen.presenter.phase() == Phase::Playing {
+                break;
+            }
+        }
+        expect(
+            stage.screen.presenter.phase(),
+            Expected::contract("the direct match starts", Phase::Playing),
+        );
+        Self {
+            stage,
+            local,
+            seat_count,
+            seqs: [0; 2],
+            pending: [Vec::new(), Vec::new()],
+            events: Vec::new(),
+            seat1_units,
+        }
+    }
+
+    pub fn cheat(&mut self, seat: usize, unit: Option<EntityId>, cheat: Cheat) {
+        self.seqs[seat] += 1;
+        let seen = dotaoss_proto::Tick::new(self.stage.tick());
+        self.pending[seat].push(dotaoss_proto::OutgoingOrder::cheat(
+            self.seqs[seat],
+            unit,
+            cheat,
+            seen,
+        ));
+    }
+
+    pub fn order(&mut self, seat: usize, unit: Option<EntityId>, order: dotaoss_proto::Order) {
+        self.seqs[seat] += 1;
+        let seen = dotaoss_proto::Tick::new(self.stage.tick());
+        self.pending[seat].push(dotaoss_proto::OutgoingOrder::unit(
+            self.seqs[seat],
+            unit,
+            order,
+            seen,
+            dotaoss_proto::QueueMode::Now,
+        ));
+    }
+
+    pub fn step_ticks(&mut self, count: usize, mut film: Option<&mut Film>) {
+        use dotaoss_proto::ServerMsg;
+
+        for _ in 0..count {
+            let s0 = std::mem::take(&mut self.pending[0]);
+            let s1 = std::mem::take(&mut self.pending[1]);
+            let slices: [&[dotaoss_proto::OutgoingOrder]; 2] = [&s0, &s1];
+            let mut step = self
+                .local
+                .step_with_lines(&slices[..self.seat_count], &[])
+                .expect("step direct match");
+            if step.streams.len() > 1 {
+                for msg in &step.streams[1] {
+                    if let ServerMsg::Tick(rec) = msg {
+                        self.seat1_units = rec.view.units.clone();
+                    }
+                }
+            }
+            for msg in step.streams.swap_remove(0) {
+                if let ServerMsg::Tick(ref rec) = msg {
+                    self.events.extend(rec.events.iter().cloned());
+                }
+                self.stage
+                    .screen
+                    .presenter
+                    .on_server_msg(at(self.stage.screen.now), msg)
+                    .expect("deliver direct tick");
+            }
+            for _ in 0..2 {
+                self.stage.step_frame();
+                if let Some(ref mut f) = film {
+                    self.stage.record_frame(f);
+                }
+            }
+        }
     }
 }
