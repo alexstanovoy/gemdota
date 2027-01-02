@@ -162,3 +162,30 @@ fn each_side_has_its_own_courier_that_walks_and_then_flies_on_wings() {
         hold("wings", moved > 2_500, (team, moved));
     }
 }
+
+/// She whistles, and the courier is seen and heard arriving beside her.
+#[test]
+fn a_special_delivery_is_seen_and_heard_to_arrive() {
+    let mut stage = super::stage::Stage::against(HeroId::MARCI, HeroId::AXE, [450, 0]);
+    stage.upgrade(true);
+    stage.upgrade(false);
+    stage.ticks(10);
+    stage.forget();
+    stage.cast("marci_special_delivery", Target::None);
+    let film = stage.film_ticks(90);
+    stage.expect_aloud(0.05);
+    let cast = stage.heard("Hero_Marci.SpecialDelivery.Cast") > 0;
+    let courier = stage.heard("Hero_Marci.SpecialDelivery.Courier") > 0;
+    expect(
+        (cast, courier),
+        Expected::contract("the whistle and courier arrival are heard", (true, true)),
+    );
+    let seen = film.saw("marci_courier_recall.vpcf");
+    expect(
+        (seen, &film.max_drawn),
+        Expected::contract(
+            "the Special Delivery courier recall effect is drawn",
+            (true, &film.max_drawn),
+        ),
+    );
+}
