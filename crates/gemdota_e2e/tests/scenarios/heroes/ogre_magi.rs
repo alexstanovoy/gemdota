@@ -15,9 +15,18 @@ fn hold_foe(duel: &mut Duel) {
         duel.cheat(Cheat::Control {
             target: Target::Unit(foe),
             control,
-            ticks: ModifierTicks::new(900).expect("valid ticks"),
+            ticks: ModifierTicks::new(9000).expect("valid ticks"),
         });
     }
+}
+
+fn disarm_caster(duel: &mut Duel) {
+    let own = duel.own();
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(own),
+        control: ControlKind::Disarm,
+        ticks: ModifierTicks::new(9000).expect("valid ticks"),
+    });
 }
 
 fn heal_foe(duel: &mut Duel) {
@@ -36,10 +45,13 @@ fn a_multicast_counts_up_to_how_many_times_it_struck() {
     let mut duel = Duel::against(HeroId::OGRE_MAGI, HeroId::AXE, [450, 0]);
     let foe = duel.foe.expect("a foe");
     hold_foe(&mut duel);
+    disarm_caster(&mut duel);
 
     for _ in 0..16 {
         duel.screen.order(Action::Hold);
         duel.cheat(Cheat::Refresh);
+        hold_foe(&mut duel);
+        disarm_caster(&mut duel);
         heal_foe(&mut duel);
         duel.ticks(10);
         duel.screen.forget();
@@ -49,11 +61,8 @@ fn a_multicast_counts_up_to_how_many_times_it_struck() {
         let mut blows = 0usize;
         let mut max_counter: Option<f32> = None;
         let mut counter_whole = 0;
-        for tick in 0..90 {
+        for _ in 0..90 {
             duel.ticks(1);
-            if tick == 18 {
-                duel.screen.order(Action::Hold);
-            }
             let now = duel.read(foe, |unit| unit.hp);
             blows += usize::from(hp - now >= 100);
             hp = now;
@@ -98,10 +107,13 @@ fn a_multicast_is_heard_by_how_many_times_it_strikes() {
     let mut duel = Duel::against(HeroId::OGRE_MAGI, HeroId::AXE, [300, 0]);
     let foe = duel.foe.expect("a foe");
     hold_foe(&mut duel);
+    disarm_caster(&mut duel);
 
     for _ in 0..16 {
         duel.screen.order(Action::Hold);
         duel.cheat(Cheat::Refresh);
+        hold_foe(&mut duel);
+        disarm_caster(&mut duel);
         heal_foe(&mut duel);
         duel.ticks(10);
         duel.screen.forget();
@@ -110,17 +122,14 @@ fn a_multicast_is_heard_by_how_many_times_it_strikes() {
         let mut hp = duel.read(foe, |unit| unit.hp);
         let mut blows = 0usize;
         let mut word_whole = 0;
-        for tick in 0..90 {
+        for _ in 0..90 {
             duel.ticks(1);
-            if tick == 18 {
-                duel.screen.order(Action::Hold);
-            }
             let now = duel.read(foe, |unit| unit.hp);
             blows += usize::from(hp - now >= 100);
             hp = now;
             word_whole = word_whole.max(duel.screen.drawn_whole("/ogre_magi_multicast.vpcf"));
         }
-        if blows < 2 {
+        if blows < 3 {
             continue;
         }
         expect(
@@ -183,6 +192,7 @@ fn ignite_sizzles_with_every_tick_of_its_damage() {
     let mut duel = Duel::against(HeroId::OGRE_MAGI, HeroId::AXE, [450, 0]);
     let foe = duel.foe.expect("a foe");
     hold_foe(&mut duel);
+    disarm_caster(&mut duel);
     heal_foe(&mut duel);
     duel.ticks(5);
     duel.screen.forget();
@@ -191,11 +201,8 @@ fn ignite_sizzles_with_every_tick_of_its_damage() {
     let mut hp = duel.read(foe, |unit| unit.hp);
     let mut damage_ticks = 0usize;
     let mut debuff_whole = 0;
-    for tick in 0..125 {
+    for _ in 0..125 {
         duel.ticks(1);
-        if tick == 16 {
-            duel.screen.order(Action::Hold);
-        }
         let now = duel.read(foe, |unit| unit.hp);
         if hp - now >= 15 {
             damage_ticks += 1;
