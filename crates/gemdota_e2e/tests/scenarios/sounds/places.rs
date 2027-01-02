@@ -7,13 +7,17 @@ use super::{
     names,
 };
 use dotaoss_proto::{
-    ActionPhase, Audience, Beat, Body, DeathPose, EffectId, EffectView, EntityId, EventKind, Heard,
-    HeroId, Inflictor, ItemId, Line, LootView, LotusTier, ObjectiveKind, Ping, PingAt, PingKind,
-    RadarView, RuneKind, ServerMsg, SideRecord, SlotId, Speaker, Team, TeleportView, Ticks,
-    UnitActionView, UnitKind, UnitTemplateId, UnitView, WorldView,
+    ActionPhase, Audience, Beat, Body, Cheat, CheatGameTime, DeathPose, EffectId, EffectView,
+    EntityId, EventKind, Heard, HeroId, Inflictor, ItemId, Line, LootView, LotusTier,
+    ObjectiveKind, Ping, PingAt, PingKind, RadarView, RuneKind, ServerMsg, SideRecord, SlotId,
+    Speaker, Target, Team, TeleportView, Ticks, UnitActionView, UnitKind, UnitTemplateId, UnitView,
+    Vec2, WorldView,
 };
+use gemdota_assets::{Cache, Pack};
 use gemdota_audio::AudioGains;
-use gemdota_testkit::{Expected, expect};
+use gemdota_engine::api::{Action, Phase};
+use gemdota_testkit::{Expected, expect, resolve_dota_dir};
+use std::sync::{Arc, OnceLock};
 
 const AMBIENCE: u16 = 16;
 /// Between two birds the map around a quiet hero stays below this share of full scale. The
@@ -716,6 +720,403 @@ fn a_burst_of_blows_with_many_takes_holds_no_other_sound_back() {
         Expected::contract(
             "six items heard from their first sample, and six blows and trees a frame later at most",
             (12, Some(0), Some(1)),
+        ),
+    );
+}
+
+const IN_SIGHT: [i32; 2] = [-420, -420];
+/// Minimum stereo peak for non-music map sounds with music muted.
+const LOUD_FLOOR: f32 = 0.05;
+
+fn roster_pack() -> &'static (Cache, Arc<Pack>) {
+    static ROSTER: OnceLock<(Cache, Arc<Pack>)> = OnceLock::new();
+    ROSTER.get_or_init(|| {
+        let roster =
+            gemdota_cooker::pack_cache::roster(resolve_dota_dir()).expect("the pack of all heroes");
+        let cache = Cache::new(&roster.directory);
+        let pack = Arc::new(cache.open_current().expect("open the roster pack"));
+        (cache, pack)
+    })
+}
+
+/// A headless client on the full Dota map with music muted so world cues alone are measured.
+struct MapSeat {
+    ear: Ear,
+    cache: &'static Cache,
+    pack: &'static Arc<Pack>,
+}
+
+impl MapSeat {
+    fn launch(hero: HeroId) -> Self {
+        let (cache, pack) = roster_pack();
+        let mut ear = Ear::before(Arc::clone(pack));
+        ear.client.set_audio_gains(AudioGains {
+            music: 0,
+            ..AudioGains::UNITY
+        });
+        let at = ear.now();
+        ear.client
+            .launch_demo_on(at, hero, dotaoss_core::DOTA_ID)
+            .expect("launch the full map");
+        let mut seat = Self { ear, cache, pack };
+        for _ in 0..300 {
+            seat.step(1);
+            if seat.ear.client.phase() == Phase::Playing {
+                break;
+            }
+        }
+        expect(
+            seat.ear.client.phase(),
+            Expected::contract("the full map starts", Phase::Playing),
+        );
+        seat.step(10);
+        seat
+    }
+
+    fn on_the_lanes() -> Self {
+        let mut seat = Self::launch(HeroId::LINA);
+        seat.cheat(Cheat::CreepSpawning { on: false });
+        seat.cheat(Cheat::StartGame);
+        seat.cheat(Cheat::AllVision { on: true });
+        seat.cheat(Cheat::Invulnerable { on: true });
+        seat.ear.order(Action::Hold);
+        seat.step(5);
+        seat
+    }
+
+    fn at_time(hero: HeroId, seconds: u32) -> Self {
+        let mut seat = Self::launch(hero);
+        seat.cheat(Cheat::AllVision { on: true });
+        seat.cheat(Cheat::StartGame);
+        let seconds = CheatGameTime::new(seconds).expect("valid game time");
+        seat.cheat(Cheat::SetGameTime { seconds });
+        seat.cheat(Cheat::TimeOfDay { night: false });
+        seat.step(30);
+        seat
+    }
+
+    fn step(&mut self, frames: usize) {
+        for _ in 0..frames {
+            let at = self.ear.now();
+            let (blocking, prefetch) = self.ear.client.desired_shard_requests_prioritized();
+            if !blocking.is_empty() || !prefetch.is_empty() {
+                for request in blocking.into_iter().chain(prefetch) {
+                    let bundle = self.cache.load(self.pack, request).expect("load bundle");
+                    self.ear
+                        .client
+                        .on_pack_ready(at, bundle)
+                        .expect("publish bundle");
+                }
+                self.ear.client.hydrate_pack(at);
+            }
+            self.ear.frame();
+        }
+    }
+
+    fn cheat(&mut self, cheat: Cheat) {
+        self.ear.order(Action::Setup(cheat));
+        self.step(3);
+    }
+
+    fn forget(&mut self) {
+        self.ear.forget();
+    }
+
+    fn hero(&mut self) -> UnitView {
+        self.ear.hero()
+    }
+
+    fn view(&mut self) -> WorldView {
+        let at = self.ear.now();
+        self.ear
+            .client
+            .world_view(at)
+            .expect("a world view on the full map")
+            .clone()
+    }
+
+    fn named(&mut self, key: &str) -> UnitView {
+        let units = self.view().units;
+        units
+            .into_iter()
+            .find(|unit| unit.template.and_then(|template| template.key()) == Some(key))
+            .unwrap_or_else(|| panic!("expected unit {key} on the map"))
+    }
+
+    fn unit_of(&mut self, kind: UnitKind, matches: impl Fn(&UnitView) -> bool) -> UnitView {
+        self.view()
+            .units
+            .into_iter()
+            .find(|unit| unit.kind == kind && matches(unit))
+            .unwrap_or_else(|| panic!("expected {kind:?} on the map"))
+    }
+
+    fn go_beside(&mut self, key: &str, offset: [i32; 2]) {
+        let unit = self.named(key);
+        let at = unit.pos + Vec2::from_ints(offset[0], offset[1]);
+        self.visit(at);
+    }
+
+    fn visit(&mut self, at: Vec2) {
+        self.cheat(Cheat::Teleport { at });
+        self.ear.watch(None);
+        self.step(6);
+    }
+
+    fn destroy(&mut self, key: &str) {
+        let id = self.named(key).id;
+        self.cheat(Cheat::Destroy {
+            target: Target::Unit(id),
+        });
+    }
+
+    fn heard_at(&self, event: &str) -> Vec<u32> {
+        self.ear
+            .heard
+            .iter()
+            .filter_map(|(tick, sound)| (sound.event == event).then_some(*tick))
+            .collect()
+    }
+
+    fn heard_count(&self, event: &str) -> usize {
+        self.heard_at(event).len()
+    }
+
+    fn until(&mut self, max_frames: usize, mut check: impl FnMut(&mut Self) -> bool) -> bool {
+        for _ in 0..max_frames {
+            if check(self) {
+                return true;
+            }
+            self.step(1);
+        }
+        check(self)
+    }
+}
+
+fn missing_events(seat: &MapSeat, wanted: &[(&str, usize)]) -> Vec<String> {
+    wanted
+        .iter()
+        .filter_map(|&(event, least)| {
+            let count = seat.heard_count(event);
+            (count < least).then(|| format!("{event}: {count} of {least}"))
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "red: GD-G11-021: attacking a tower plays no Damage.Building sound on its stones"]
+fn a_blow_at_a_tower_is_heard_on_its_stones() {
+    let mut seat = MapSeat::launch(HeroId::LIFE_STEALER);
+    seat.cheat(Cheat::CreepSpawning { on: false });
+    seat.cheat(Cheat::StartGame);
+    seat.cheat(Cheat::Invulnerable { on: true });
+    seat.step(5);
+    let tower = "npc_dota_badguys_tower1_mid";
+    seat.go_beside(tower, [-200, -200]);
+    let before = seat.named(tower);
+    seat.forget();
+    seat.ear.order(Action::Attack(Target::Unit(before.id)));
+    seat.step(120);
+    let damaged = seat.named(tower).hp < before.hp;
+    expect(
+        (
+            damaged,
+            seat.heard_count("Hero_LifeStealer.Attack") > 0,
+            seat.ear.peak > LOUD_FLOOR,
+            seat.heard_count("Damage.Building") > 0,
+        ),
+        Expected::contract(
+            "tower blows deal damage, play attack audio aloud, and sound on the stones",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn a_scan_is_heard_to_begin_and_to_go_round() {
+    let mut seat = MapSeat::on_the_lanes();
+    seat.cheat(Cheat::Levels { count: 29 });
+    seat.cheat(Cheat::MaxAbilities);
+    seat.cheat(Cheat::Wtf { on: true });
+    seat.go_beside("npc_dota_goodguys_tower1_mid", IN_SIGHT);
+    seat.forget();
+    let at = seat.hero().pos + Vec2::from_ints(300, 300);
+    seat.ear.order(Action::Scan(at));
+    seat.step(75);
+    expect(
+        (
+            seat.heard_count("scan_minimap.activate"),
+            seat.heard_count("minimap_radar.cycle") >= 2,
+            seat.ear.peak > LOUD_FLOOR,
+        ),
+        Expected::contract(
+            "a radar scan activates once, cycles aloud, and is audible",
+            (1, true, true),
+        ),
+    );
+}
+
+/// Stock match recordings show the tower-fall announcer line after the destruction rubble settles
+/// (more than a second after `Building_DireTower.Destruction`), not on the destruction tick.
+#[test]
+#[ignore = "red: GD-G11-017: the announcer calls a tower fall on the destruction tick instead of after the rubble settles"]
+fn the_announcer_waits_until_a_tower_has_fallen() {
+    let mut seat = MapSeat::on_the_lanes();
+    let tower = "npc_dota_badguys_tower1_mid";
+    seat.go_beside(tower, IN_SIGHT);
+    seat.forget();
+    seat.destroy(tower);
+    seat.step(75);
+    let fell = seat.heard_at("Building_DireTower.Destruction");
+    let told = seat.heard_at("announcer_announcer_twr_fall_enm_mid");
+    let waits = told
+        .first()
+        .zip(fell.first())
+        .map_or(0, |(t, f)| t.saturating_sub(*f));
+    expect(
+        (
+            seat.ear.peak > LOUD_FLOOR,
+            fell.len(),
+            told.len(),
+            waits >= 30,
+        ),
+        Expected::contract(
+            "the tower falls aloud once and the announcer waits at least a second after destruction",
+            (true, 1, 1, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G11-020: a tower bolt hitting a hero omits Tower.HeroImpact"]
+fn the_bolt_of_a_tower_is_heard_on_the_hero_that_it_strikes() {
+    let mut seat = MapSeat::on_the_lanes();
+    seat.cheat(Cheat::Levels { count: 29 });
+    seat.go_beside("npc_dota_badguys_tower1_mid", IN_SIGHT);
+    seat.cheat(Cheat::Invulnerable { on: false });
+    seat.forget();
+    seat.step(90);
+    let hero = seat.hero();
+    expect(
+        (
+            seat.heard_count("Tower.Fire.Attack") > 0,
+            hero.hp < hero.max_hp,
+            seat.ear.peak > LOUD_FLOOR,
+            seat.heard_count("Tower.HeroImpact") > 0,
+        ),
+        Expected::contract(
+            "tower bolts fire aloud, hurt the hero, and play Tower.HeroImpact on impact",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G11-022: destroying the last barracks of either side plays no MegaCreeps horn"]
+fn the_last_barracks_falls_to_the_horn_of_the_mega_creeps() {
+    let mut seat = MapSeat::on_the_lanes();
+    let results = [
+        ("badguys", "MegaCreeps.Radiant"),
+        ("goodguys", "MegaCreeps.Dire"),
+    ]
+    .map(|(side, horn)| {
+        seat.go_beside(&format!("npc_dota_{side}_melee_rax_mid"), IN_SIGHT);
+        for lane in ["mid", "top", "bot"] {
+            for kind in ["melee", "range"] {
+                seat.forget();
+                seat.destroy(&format!("npc_dota_{side}_{kind}_rax_{lane}"));
+                seat.step(20);
+            }
+        }
+        (
+            horn,
+            seat.heard_count("Building_Generic.Destruction") > 0,
+            seat.ear.peak > LOUD_FLOOR,
+            seat.heard_count(horn),
+        )
+    });
+    expect(
+        results,
+        Expected::contract(
+            "destroying the last barracks of either side plays destruction and that side's MegaCreeps horn once",
+            [
+                ("MegaCreeps.Radiant", true, true, 1),
+                ("MegaCreeps.Dire", true, true, 1),
+            ],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-020a: Lotus Pool omits LotusPool.Channel and Twin Gate omits TwinGate.Channel.End"]
+fn a_lotus_pool_and_a_twin_gate_are_heard_from_the_first_to_the_last() {
+    let mut seat = MapSeat::at_time(HeroId::MARS, 176);
+    let pool = seat.unit_of(UnitKind::LotusPool, |_| true);
+    seat.visit(pool.pos + Vec2::from_ints(260, 0));
+    seat.forget();
+    let taken = seat.until(600, |s| s.heard_count("LotusPool.Target") > 0);
+    let pool_missing = missing_events(&seat, &[("LotusPool.Channel", 1), ("LotusPool.Target", 1)]);
+
+    let gate = seat.unit_of(UnitKind::TwinGate, |_| true);
+    seat.visit(gate.pos + Vec2::from_ints(260, 0));
+    seat.forget();
+    seat.ear.order(Action::Follow(gate.id));
+    let came = seat.until(300, |s| s.heard_count("TwinGate.Teleport.Appear") > 0);
+    seat.step(5);
+    let gate_missing = missing_events(
+        &seat,
+        &[
+            ("TwinGate.Channel", 1),
+            ("TwinGate.Teleport.Appear", 1),
+            ("TwinGate.Channel.End", 1),
+        ],
+    );
+    expect(
+        (
+            taken,
+            came,
+            seat.ear.peak > LOUD_FLOOR,
+            [pool_missing, gate_missing].concat(),
+        ),
+        Expected::contract(
+            "both Lotus Pool and Twin Gate play every start, arrival, and end cue aloud",
+            (true, true, true, Vec::<String>::new()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-018: Wisdom Shrine plays legacy Shrine.Cast instead of xp_fountain.channel and Rune.XP"]
+fn a_wisdom_shrine_sounds_as_it_does_in_matches_while_a_hero_is_seen_in_it() {
+    let mut seat = MapSeat::at_time(HeroId::MARS, 417);
+    let shrine = seat.unit_of(UnitKind::Shrine, |_| true);
+    let is_ready = |seat: &mut MapSeat| {
+        seat.view()
+            .units
+            .into_iter()
+            .find(|u| u.id == shrine.id)
+            .and_then(|u| u.objective_ready)
+            .is_some_and(|ready| ready.radiant)
+    };
+    seat.visit(shrine.pos + Vec2::from_ints(900, 0));
+    let became_ready = seat.until(300, is_ready);
+    seat.step(60);
+    seat.visit(shrine.pos + Vec2::from_ints(100, 0));
+    seat.forget();
+    let is_taken = seat.until(400, |s| !is_ready(s));
+    seat.step(15);
+    let missing = missing_events(&seat, &[("xp_fountain.channel", 1), ("Rune.XP", 1)]);
+    expect(
+        (
+            became_ready,
+            is_taken,
+            seat.ear.peak > LOUD_FLOOR,
+            missing,
+            seat.heard_count("Shrine.Cast"),
+        ),
+        Expected::contract(
+            "taking a Wisdom Shrine plays xp_fountain.channel and Rune.XP aloud and never legacy Shrine.Cast",
+            (true, true, true, Vec::<String>::new(), 0),
         ),
     );
 }
