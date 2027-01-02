@@ -745,3 +745,438 @@ fn watching_a_player_without_a_match_says_that_there_is_none() {
         ),
     );
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+mod parity {
+    use super::super::bodies::stage::Stage;
+    use super::super::screen::at;
+    use dotaoss_proto::{AbilityId, AbilitySlot, Cheat, HeroId, Role, SlotId, Target, Team, Vec2};
+    use gemdota_engine::api::{Action, Control, Duration, Input, Perspective, Phase, Tick};
+    use gemdota_feed::Match;
+    use gemdota_scratch::Scratch;
+    use gemdota_testkit::{Client, Expected, ScriptedNetwork, Server, expect};
+    use std::{
+        collections::{BTreeMap, BTreeSet, VecDeque},
+        path::Path,
+    };
+
+    const SIZE: [u32; 2] = [1280, 720];
+    const STAGE: [i32; 2] = [5316, 5716];
+    const AWAY: [i32; 2] = [3016, 3616];
+    const RADIANT: Perspective = Perspective::Team(Team::Radiant);
+    const DIRE: Perspective = Perspective::Team(Team::Dire);
+
+    #[derive(Clone, Copy)]
+    enum Aim {
+        Nobody,
+        Foe,
+        Place(i32, i32),
+    }
+
+    struct Script {
+        hero: HeroId,
+        is_met: bool,
+        casts: &'static [(&'static str, Aim, u32)],
+    }
+
+    struct Recorded {
+        replay: Vec<u8>,
+        seat: ScriptedNetwork,
+        cast: Vec<u32>,
+        end: u32,
+    }
+
+    fn order_client(client: &mut Client, action: Action) {
+        let stamp = client.frame().presented();
+        client.act(Input::Play(stamp, action));
+    }
+
+    fn settle_clients(players: &mut [Client; 2], ticks: u32) {
+        let [left, right] = players;
+        for _ in 0..ticks {
+            Client::step(left, right);
+        }
+    }
+
+    fn place([x, y]: [i32; 2]) -> Vec2 {
+        Vec2::from_ints(STAGE[0] + x, STAGE[1] + y)
+    }
+
+    impl Script {
+        fn record(&self) -> Recorded {
+            let scratch = Scratch::new("replay_parity");
+            let path = scratch.join("match.drp");
+            let (seat, cast, end) = self.play(&path);
+            let replay = std::fs::read(&path).expect("the server wrote a recording");
+            Recorded {
+                replay,
+                seat,
+                cast,
+                end,
+            }
+        }
+
+        fn play(&self, path: &Path) -> (ScriptedNetwork, Vec<u32>, u32) {
+            let server = Server::solo_cheats_recording(path.to_path_buf());
+            let mut is_first = true;
+            let mut players = server.playing_with([self.hero, HeroId::AXE], |client| {
+                if std::mem::take(&mut is_first) {
+                    client.record_network();
+                }
+            });
+            self.set_up(&mut players);
+            let mut cast = Vec::new();
+            for &(key, aim, wait) in self.casts {
+                cast.push(players[0].frame().header().tick + 1);
+                let action = Self::action(&mut players[0], key, aim);
+                order_client(&mut players[0], action);
+                settle_clients(&mut players, wait);
+                order_client(&mut players[0], Action::Setup(Cheat::Refresh));
+                settle_clients(&mut players, 5);
+            }
+            let end = players[0].frame().header().tick;
+            let seat = players[0].take_network();
+            let [left, right] = &mut players;
+            left.act(Input::Leave);
+            right.act(Input::EndTurn);
+            left.until("the end", |app| matches!(app.phase(), Phase::Ended(_)));
+            (seat, cast, end)
+        }
+
+        fn set_up(&self, players: &mut [Client; 2]) {
+            for cheat in [
+                Cheat::StartGame,
+                Cheat::CreepSpawning { on: false },
+                Cheat::TimeOfDay { night: false },
+            ] {
+                order_client(&mut players[0], Action::Setup(cheat));
+            }
+            settle_clients(players, 8);
+            let away = Vec2::from_ints(AWAY[0], AWAY[1]);
+            let foe = if self.is_met { place([250, 0]) } else { away };
+            for (player, stands) in players.iter_mut().zip([place([-250, 0]), foe]) {
+                order_client(player, Action::Setup(Cheat::Levels { count: 29 }));
+                order_client(player, Action::Setup(Cheat::MaxAbilities));
+                order_client(player, Action::Setup(Cheat::Teleport { at: stands }));
+            }
+            settle_clients(players, 8);
+            for player in players.iter_mut() {
+                order_client(player, Action::Hold);
+                order_client(player, Action::Setup(Cheat::Refresh));
+            }
+            settle_clients(players, 20);
+        }
+
+        fn action(player: &mut Client, key: &str, aim: Aim) -> Action {
+            let frame = player.frame();
+            let hero = |slot| frame.hero(slot).map(|hero| hero.observation().clone());
+            let own = hero(SlotId::of::<0>()).expect("the caster");
+            let target = match aim {
+                Aim::Nobody => Target::None,
+                Aim::Foe => Target::Unit(hero(SlotId::of::<1>()).expect("the foe in view").id),
+                Aim::Place(x, y) => Target::Pos(place([x, y])),
+            };
+            let ability = AbilityId::from_key(key).expect("a stock ability");
+            let slot = own
+                .abilities
+                .iter()
+                .position(|held| held.id == ability)
+                .unwrap_or_else(|| panic!("no {key}")) as u8;
+            Action::Cast(AbilitySlot::new(slot).expect("a slot"), target)
+        }
+    }
+
+    #[derive(Default)]
+    struct Watched {
+        heard: BTreeSet<(u32, String)>,
+        effects: BTreeMap<u32, BTreeSet<String>>,
+        pictures: BTreeMap<u32, Vec<u8>>,
+        peak: f32,
+    }
+
+    struct Watcher {
+        stage: Stage,
+        wire: VecDeque<(u64, Vec<u8>)>,
+    }
+
+    impl Watcher {
+        fn live(recorded: &Recorded) -> Self {
+            let mut stage = Stage::of_session(Match::network(), SIZE);
+            stage.ticks(5);
+            let hello = Input::Connect {
+                name: "left".into(),
+                role: Role::Player,
+            };
+            let now = at(stage.screen.now);
+            stage.screen.presenter.input(now, hello).expect("say hello");
+            let mut wire = VecDeque::new();
+            let mut packets = recorded.seat.deliveries(|_| Duration::from_nanos(0));
+            let (first, greeting) = packets.next().expect("a match");
+            let begun = stage.screen.now + 1;
+            wire.push_back((begun, greeting.to_vec()));
+            for (stamp, packet) in packets {
+                wire.push_back((begun + stamp.nanos() - first.nanos(), packet.to_vec()));
+            }
+            Self { stage, wire }
+        }
+
+        fn of_recording(recorded: &Recorded, side: Perspective) -> Self {
+            let stage = Stage::from_recording(recorded.replay.clone(), side, SIZE);
+            Self {
+                stage,
+                wire: VecDeque::new(),
+            }
+        }
+
+        fn frame(&mut self) {
+            let now = at(self.stage.screen.now);
+            while self
+                .wire
+                .front()
+                .is_some_and(|(due, _)| *due <= self.stage.screen.now)
+            {
+                let (_, packet) = self.wire.pop_front().expect("a packet");
+                self.stage
+                    .screen
+                    .presenter
+                    .on_server_frame(now, &packet)
+                    .expect("receive what the server sent");
+            }
+            let middle = Vec2::from_ints(STAGE[0], STAGE[1]);
+            self.stage.focus(middle);
+            self.stage.step_frame();
+        }
+
+        fn control(&mut self, input: Input) {
+            let now = at(self.stage.screen.now);
+            self.stage
+                .screen
+                .presenter
+                .input(now, input)
+                .expect("a control");
+        }
+
+        fn seek(&mut self, tick: u32) {
+            self.control(Input::Transport(Control::Seek(Tick::new(tick))));
+            self.stage.forget();
+        }
+
+        fn until(&mut self, tick: u32) {
+            for _ in 0..8000 {
+                if self.stage.tick() >= tick {
+                    return;
+                }
+                self.frame();
+            }
+            panic!("tick {tick} never came, it is {}", self.stage.tick());
+        }
+
+        fn effects(&self) -> BTreeSet<String> {
+            let near = |effect: &gemdota_present::capture::EffectSnapshot| {
+                let [x, y, _] = effect.points[0];
+                (x - STAGE[0] as f32).hypot(y - STAGE[1] as f32) < 1200.0
+            };
+            self.stage
+                .screen
+                .presenter
+                .effect_snapshots()
+                .into_iter()
+                .filter(|effect| effect.draws.iter().any(|draw| draw.count > 0) && near(effect))
+                .map(|effect| effect.root)
+                .filter(|root| !root.contains("ui_mouseactions"))
+                .collect()
+        }
+
+        fn watch(&mut self, looks: &[u32], end: u32) -> Watched {
+            let mut watched = Watched::default();
+            self.stage.forget();
+            for &tick in looks {
+                self.until(tick);
+                watched.effects.insert(tick, self.effects());
+                watched.pictures.insert(tick, self.stage.screen.picture());
+            }
+            self.until(end);
+            watched.heard = self.stage.heard_events().into_iter().collect();
+            watched.peak = self.stage.peak();
+            watched
+        }
+    }
+
+    fn of_the_world(heard: &BTreeSet<(u32, String)>, ticks: std::ops::Range<u32>) -> Vec<String> {
+        let world = |event: &str| event.contains("Hero_") || event.starts_with("Ability.");
+        let mut names: Vec<_> = heard
+            .iter()
+            .filter(|(tick, event)| ticks.contains(tick) && world(event))
+            .map(|(_, event)| event.clone())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn apart(one: &[u8], other: &[u8]) -> f64 {
+        let (mut sum, mut count) = (0_u64, 0_u64);
+        for y in 120..560 {
+            for x in 340..1000 {
+                let pixel = (y * SIZE[0] as usize + x) * 4;
+                for channel in pixel..pixel + 3 {
+                    sum += u64::from(one[channel].abs_diff(other[channel]));
+                    count += 1;
+                }
+            }
+        }
+        sum as f64 / count as f64
+    }
+
+    const STORM: Script = Script {
+        hero: HeroId::ZEUS,
+        is_met: true,
+        casts: &[
+            ("zuus_arc_lightning", Aim::Foe, 40),
+            ("zuus_lightning_bolt", Aim::Place(250, 0), 40),
+            ("zuus_thundergods_wrath", Aim::Nobody, 50),
+        ],
+    };
+
+    const ORBIT: Script = Script {
+        hero: HeroId::WISP,
+        is_met: true,
+        casts: &[
+            ("wisp_spirits", Aim::Nobody, 30),
+            ("wisp_overcharge", Aim::Nobody, 90),
+        ],
+    };
+
+    const ALONE: Script = Script {
+        hero: HeroId::WITCH_DOCTOR,
+        is_met: false,
+        casts: &[
+            ("witch_doctor_voodoo_restoration", Aim::Nobody, 40),
+            ("witch_doctor_death_ward", Aim::Place(0, 150), 60),
+        ],
+    };
+
+    #[test]
+    fn a_recording_shows_and_plays_what_the_seat_saw_and_heard_live() {
+        let recorded = STORM.record();
+        let looks: Vec<u32> = recorded.cast.iter().map(|tick| tick + 18).collect();
+        let span = recorded.cast[0]..recorded.end - 5;
+        let mut sides = [
+            Watcher::live(&recorded),
+            Watcher::of_recording(&recorded, RADIANT),
+        ];
+        let [live, replayed] = [0, 1].map(|side| {
+            sides[side].until(recorded.cast[0] - 5);
+            sides[side].watch(&looks, recorded.end)
+        });
+        expect(
+            (live.peak > 0.05, replayed.peak > 0.05),
+            Expected::contract("both live and replayed playback are audible", (true, true)),
+        );
+        let heard = [&live, &replayed].map(|own| of_the_world(&own.heard, span.clone()));
+        expect(
+            heard[0].iter().any(|own| own == "Hero_Zuus.GodsWrath"),
+            Expected::contract("God's Wrath is heard live", true),
+        );
+        expect(
+            (heard[1].clone(), replayed.effects),
+            Expected::self_check("one path serves both", (heard[0].clone(), live.effects)),
+        );
+    }
+
+    #[test]
+    fn a_recording_taken_back_shows_and_plays_the_same_again() {
+        let recorded = STORM.record();
+        let looks: Vec<u32> = recorded.cast.iter().map(|tick| tick + 18).collect();
+        let (from, span) = (recorded.cast[0] - 20, recorded.cast[0]..recorded.end - 5);
+        let mut watcher = Watcher::of_recording(&recorded, Perspective::Spectator);
+        watcher.until(from);
+        let first = watcher.watch(&looks, recorded.end - 2);
+        watcher.seek(from);
+        let again = watcher.watch(&looks, recorded.end - 2);
+        let diff: Vec<f64> = looks
+            .iter()
+            .map(|tick| apart(&first.pictures[tick], &again.pictures[tick]))
+            .collect();
+        let heard = [&first, &again].map(|own| of_the_world(&own.heard, span.clone()));
+        expect(
+            (
+                first.peak > 0.05,
+                again.peak > 0.05,
+                heard[1].clone(),
+                again.effects,
+                diff.iter().all(|own| *own < 2.0),
+            ),
+            Expected::self_check(
+                "a seek changes nothing",
+                (true, true, heard[0].clone(), first.effects, true),
+            ),
+        );
+    }
+
+    #[test]
+    fn a_recording_joined_amid_what_lasts_shows_and_plays_it() {
+        let recorded = ORBIT.record();
+        let amid = recorded.cast[1] + 45;
+        let mut straight = Watcher::of_recording(&recorded, Perspective::Spectator);
+        straight.until(recorded.cast[0] - 5);
+        let whole = straight.watch(&[amid + 15], amid + 16);
+        let mut joined = Watcher::of_recording(&recorded, Perspective::Spectator);
+        joined.seek(amid);
+        let joined = joined.watch(&[amid + 15], amid + 16);
+        let hums = |own: &Watched, event: &str| own.heard.iter().any(|(_, name)| name == event);
+        let loops = ["Hero_Wisp.Spirits.Loop", "Hero_Wisp.Overcharge"];
+        let lasting = |own: &Watched| {
+            own.effects[&(amid + 15)]
+                .iter()
+                .filter(|effect| effect.contains("guardian.") || effect.contains("overcharge"))
+                .cloned()
+                .collect::<BTreeSet<_>>()
+        };
+        expect(
+            lasting(&whole).len(),
+            Expected::contract("both lasting effects draw when watched straight through", 2),
+        );
+        expect(
+            (
+                joined.peak > 0.05,
+                lasting(&joined),
+                loops.map(|event| hums(&joined, event)),
+            ),
+            Expected::self_check(
+                "what lasts is there wherever one joins",
+                (true, lasting(&whole), [true; 2]),
+            ),
+        );
+    }
+
+    #[test]
+    fn a_side_that_sees_nobody_neither_sees_nor_hears_what_he_casts() {
+        let recorded = ALONE.record();
+        let look = recorded.cast[1] + 30;
+        let mut watcher = Watcher::of_recording(&recorded, DIRE);
+        watcher.until(recorded.cast[0] - 5);
+        let blind = watcher.watch(&[look], recorded.end - 2);
+        watcher.seek(recorded.cast[0] - 5);
+        watcher.control(Input::Perspective(Perspective::Spectator));
+        let seeing = watcher.watch(&[look], recorded.end - 2);
+        let his = |own: &Watched| {
+            let drawn = own.effects[&look]
+                .iter()
+                .filter(|effect| effect.contains("witchdoctor"))
+                .count();
+            let heard = own
+                .heard
+                .iter()
+                .filter(|(_, event)| event.contains("WitchDoctor"))
+                .count();
+            (drawn > 0, heard > 0)
+        };
+        expect(
+            (seeing.peak > 0.05, his(&blind), his(&seeing)),
+            Expected::contract(
+                "the fog hides a hero from the other side, and nothing from a spectator",
+                (true, (false, false), (true, true)),
+            ),
+        );
+    }
+}
