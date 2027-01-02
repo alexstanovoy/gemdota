@@ -197,6 +197,78 @@ fn a_lobby_on_the_whole_map_opens_however_many_demos_were_played_before() {
     hold("the whole map is there", map.is_some(), map);
 }
 
+/// A host may start another match while one is still running, without returning to the menu first:
+/// the scene rebases for the new session and sequence instead of refusing the first frame.
+#[test]
+fn a_match_started_over_a_running_demo_rebases_instead_of_refusing_the_frame() {
+    let native = native_harness();
+    let pack = rematch_pack_dir(native);
+    let _gpu = gpu_permit();
+    let mut screen = Screen::with_menu(pack, SCREEN);
+    screen.play_demo(hero(HEROES[0]));
+
+    let mut switch_over = |label: &'static str, launch: &dyn Fn(&mut Screen)| {
+        let before_session = screen.presenter.client().shown_session();
+        let before_rebases = screen.presenter.scene_rebase_count();
+        launch(&mut screen);
+        for _ in 0..600 {
+            screen.settle();
+            if screen.presenter.client().shown_session() != before_session {
+                break;
+            }
+        }
+        for _ in 0..10 {
+            screen.settle();
+        }
+        let after_session = screen.presenter.client().shown_session();
+        let after_rebases = screen.presenter.scene_rebase_count();
+        let seen = heroes(&screen);
+        hold(
+            label,
+            (
+                screen.presenter.phase(),
+                after_session.is_some() && after_session != before_session,
+                after_rebases > before_rebases,
+                screen.presenter.scene_rebuild_count(),
+                screen.presenter.residency_failures(),
+                seen,
+            ) == (Phase::Playing, true, true, 1, 0, [1; 3]),
+            (
+                screen.presenter.phase(),
+                before_session,
+                after_session,
+                before_rebases,
+                after_rebases,
+                screen.presenter.scene_rebuild_count(),
+                screen.presenter.residency_failures(),
+                seen,
+            ),
+        );
+    };
+
+    switch_over("practice over running demo", &|screen| {
+        let now = at(screen.now);
+        screen
+            .presenter
+            .launch_practice(now, hero(HEROES[1]))
+            .expect("launch practice over running demo");
+    });
+    switch_over("demo over running practice", &|screen| {
+        let now = at(screen.now);
+        screen
+            .presenter
+            .launch_demo(now, hero(HEROES[0]))
+            .expect("launch demo over running practice");
+    });
+    switch_over("demo over running demo", &|screen| {
+        let now = at(screen.now);
+        screen
+            .presenter
+            .launch_demo(now, hero(HEROES[1]))
+            .expect("launch demo over running demo");
+    });
+}
+
 /// These start a browser. Gates find them by the name of this module.
 mod chromium {
     use super::*;

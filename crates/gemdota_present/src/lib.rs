@@ -1685,6 +1685,7 @@ impl Presenter {
                     .rebase(Epoch::new(cut.epoch), cut.sequence);
                 cached.epoch = cut.epoch;
                 cached.last_sequence = None;
+                cached.last_session = None;
                 cached.size = gpu.size;
                 cached.live_particles.reset();
                 cached.untold.clear();
@@ -1752,6 +1753,34 @@ impl Presenter {
         let stats = self.finish_prepared_render(&ready, output)?;
         self.finalize_after_render(ready, stats);
         Ok(Some(stats))
+    }
+
+    /// Rebase the GPU scene when the epoch, active match session, or frame sequence starts anew.
+    fn rebase_scene_if_needed(&mut self, cut: FrameHeader) {
+        let Some(scene) = &mut self.scene else {
+            return;
+        };
+        // Another session may have a match with the same epoch, and begin where the last one ended.
+        let has_left =
+            scene.last_session.is_some() && scene.last_session != self.client.shown_session();
+        let needs_rebase = scene.epoch != cut.epoch
+            || has_left
+            || scene.last_sequence.is_some_and(|last| cut.sequence < last);
+        if needs_rebase {
+            scene.renderer.rebase(Epoch::new(cut.epoch), cut.sequence);
+            scene.projection.rebase(Epoch::new(cut.epoch), cut.sequence);
+            scene.epoch = cut.epoch;
+            scene.last_sequence = None;
+            scene.last_session = None;
+            scene.live_particles.reset();
+            scene.drawn_blobs.clear();
+            scene.untold.clear();
+            scene.had_live_particles = false;
+            scene.last_anim_program_key = None;
+            scene.last_failed_anim_key = None;
+            self.scene_rebases = self.scene_rebases.saturating_add(1);
+            self.client.invalidate_fog();
+        }
     }
 
     fn prepare_cut_for_render(
@@ -1830,27 +1859,9 @@ impl Presenter {
             self.scene = Some(built);
             self.scene_rebuilds = self.scene_rebuilds.saturating_add(1);
             reset_client_gpu_state = true;
-        } else if let Some(scene) = &mut self.scene {
-            // Another session may have a match with the same epoch, and begin where the last one ended.
-            let left = scene.last_session.take();
-            let has_left = left.is_some() && left != self.client.shown_session();
-            let needs_rebase = scene.epoch != cut.epoch
-                || has_left
-                || scene.last_sequence.is_some_and(|last| cut.sequence < last);
-            if needs_rebase {
-                scene.renderer.rebase(Epoch::new(cut.epoch), cut.sequence);
-                scene.projection.rebase(Epoch::new(cut.epoch), cut.sequence);
-                scene.epoch = cut.epoch;
-                scene.last_sequence = None;
-                scene.live_particles.reset();
-                scene.drawn_blobs.clear();
-                scene.untold.clear();
-                scene.had_live_particles = false;
-                scene.last_anim_program_key = None;
-                scene.last_failed_anim_key = None;
-                self.scene_rebases = self.scene_rebases.saturating_add(1);
-                self.client.invalidate_fog();
-            }
+        } else {
+            self.rebase_scene_if_needed(cut);
+            let scene = self.scene.as_mut().expect("scene present above");
             if scene.size != gpu_size {
                 scene.renderer.resize(gpu_size)?;
                 scene.size = gpu_size;
@@ -1942,7 +1953,9 @@ impl Presenter {
                 && gpu_done
                 && self.client.try_commit_pending_transition(at, true)?
             {
-                let _ = self.client.sync_scene_state(at)?;
+                if let Some(committed_cut) = self.client.sync_scene_state(at)? {
+                    self.rebase_scene_if_needed(committed_cut);
+                }
                 let mut counters = ResidencyCounters {
                     overlay_upload_fallbacks: &mut self.overlay_upload_fallbacks,
                     particle_upload_failures: &mut self.particle_upload_failures,
@@ -2276,6 +2289,8 @@ impl Presenter {
                 .publish_with(prepared.cut, &bodies, extra, &mut deltas, |batch| {
                     renderer.apply(batch)
                 })?;
+        scene.last_sequence = Some(prepared.cut.sequence);
+        scene.last_session = self.client.shown_session();
         scene.reap_ended_blobs(&self.client)?;
         if scene.has_underlay {
             let desired_underlay_side = self.client.world_overlay_glyph_atlas_side();
@@ -2489,10 +2504,6 @@ impl Presenter {
                     self.post_boot_compile_keys.push(key);
                 }
             }
-        }
-        if let Some(scene) = &mut self.scene {
-            scene.last_sequence = Some(ready.prepared.cut.sequence);
-            scene.last_session = self.client.shown_session();
         }
         if !ready.dispatch_outcome.finished.is_empty() {
             self.client
