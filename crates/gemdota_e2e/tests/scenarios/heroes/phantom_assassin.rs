@@ -3,9 +3,10 @@ use super::super::{
     duel::{Aim, Duel},
     screen::at,
 };
-use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, SlotId, Target};
+use dotaoss_proto::{ActionPhase, Cheat, ControlKind, HeroId, ModifierTicks, SlotId, Target};
 use gemdota_engine::api::Action;
 use gemdota_testkit::{Expected, expect};
+use std::collections::BTreeMap;
 
 #[test]
 fn blur_makes_her_body_clear_as_glass() {
@@ -58,17 +59,22 @@ fn coup_de_grace_is_struck_with_a_swing_of_its_own() {
     let mut plain_trail = 0;
     let mut crit_trail = 0;
     let mut crit_impact = 0;
-    let mut crit_sequence = false;
+    let mut windup_sequences: BTreeMap<u32, String> = BTreeMap::new();
     let mut after_crit = None::<usize>;
     for _ in 0..400 {
         duel.ticks(1);
         plain_trail = plain_trail.max(duel.screen.drawn("/phantom_assassin_attack_blur_b.vpcf"));
         crit_trail = crit_trail.max(duel.screen.drawn("/phantom_assassin_attack_blur_crit.vpcf"));
         crit_impact = crit_impact.max(duel.screen.drawn("/phantom_assassin_crit_impact.vpcf"));
-        if let Some(seq) = duel.screen.presenter.client().cast().sequence(own)
-            && seq.contains("crit")
+        if let Some(action) = duel.read(own, |unit| unit.action)
+            && action.phase == ActionPhase::AttackWindup
         {
-            crit_sequence = true;
+            let began = action.began.index();
+            if let Some(seq) = duel.screen.presenter.client().cast().sequence(own) {
+                windup_sequences
+                    .entry(began)
+                    .or_insert_with(|| seq.to_owned());
+            }
         }
         if duel.screen.heard("Hero_PhantomAssassin.CoupDeGrace") > 0 {
             let left = after_crit.get_or_insert(12);
@@ -79,16 +85,26 @@ fn coup_de_grace_is_struck_with_a_swing_of_its_own() {
         }
     }
 
+    let crit_ticks = duel.screen.heard_at("Hero_PhantomAssassin.CoupDeGrace");
+    let crit_windup_seq = crit_ticks.first().and_then(|&crit_tick| {
+        windup_sequences
+            .range(..=crit_tick)
+            .next_back()
+            .map(|(_, seq)| seq.as_str())
+    });
+    let crit_sequence = crit_windup_seq.is_some_and(|seq| seq.contains("crit"));
+
     expect(
         (
             duel.screen.peak() > 0.05,
-            duel.screen.heard("Hero_PhantomAssassin.CoupDeGrace") > 0,
+            !crit_ticks.is_empty(),
             crit_impact > 0,
             plain_trail > 0,
+            crit_windup_seq.is_some(),
         ),
         Expected::contract(
             "Coup de Grace lands and is heard while plain blows leave their trail",
-            (true, true, true, true),
+            (true, true, true, true, true),
         ),
     );
     expect(
