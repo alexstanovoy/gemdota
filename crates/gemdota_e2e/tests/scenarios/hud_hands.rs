@@ -1,15 +1,17 @@
 //! What the HUD of a match shows a player who points at things and holds keys down.
 use super::{
     deterministic_capture::native_harness,
-    hud_heroes::{expect_that, panel},
+    duel::{Aim, Duel},
+    hud_heroes::{expect_that, hero, panel, roster_pack, step_ticks, texts},
     hud_states::mean,
     menu_screens::menu_pack_dir,
-    screen::{LOADING, Screen},
+    screen::{LOADING, Screen, at},
 };
-use dotaoss_proto::{Cheat, HeroId, ItemId};
-use gemdota_engine::api::Action;
+use dotaoss_proto::{Cheat, HeroId, ItemId, MapId, SlotId, Vec2};
+use gemdota_engine::api::{Action, Input, Phase};
+use gemdota_particles::CpIndex;
 use gemdota_present::Modifiers;
-use gemdota_testkit::{Expected, expect};
+use gemdota_testkit::{Expected, capture::world_actors::on_map, expect};
 
 fn demo_of_axe() -> Screen {
     let mut screen = Screen::with_menu(menu_pack_dir(native_harness()), [1920, 1080]);
@@ -368,5 +370,196 @@ fn an_item_whose_picture_is_late_leaves_its_slot_empty_until_it_comes() {
     expect(
         apart.max().is_none_or(|most| most <= 12),
         Expected::contract("and is about as dark as an empty one until then", true),
+    );
+}
+
+fn hold_alt(screen: &mut Screen, down: bool) {
+    let modifiers = Modifiers {
+        alt: down,
+        ..Modifiers::default()
+    };
+    screen.key("AltLeft", modifiers, down);
+    step_ticks(screen, 5);
+}
+
+#[test]
+#[ignore = "red: GD-G17-035: nothing tells how long it is until night while Alt is held"]
+fn alt_tells_how_long_it_is_until_night() {
+    let mut duel = Duel::alone(HeroId::PUCK);
+    duel.screen.forget();
+    duel.cast("puck_phase_shift", Aim::Nobody);
+    duel.ticks(5);
+    hold_alt(&mut duel.screen, true);
+    duel.expect_heard(&[("Hero_Puck.Phase_Shift", 1)]);
+    let told = texts(duel.screen.ui(), &["topbar"]);
+    let is_told = told
+        .iter()
+        .any(|text| text.to_ascii_lowercase().contains("until night"));
+    expect_that(
+        &told,
+        is_told,
+        "Alt reveals the time until night in the top bar",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-036: the top bar has no sign of the town portal of a hero while Alt is held"]
+fn alt_shows_the_town_portal_of_a_hero_in_the_top_bar() {
+    let mut duel = Duel::alone(HeroId::PUCK);
+    duel.screen.forget();
+    duel.cast("puck_phase_shift", Aim::Nobody);
+    hold_alt(&mut duel.screen, true);
+    duel.expect_heard(&[("Hero_Puck.Phase_Shift", 1)]);
+    let ui = duel.screen.ui();
+    let topbar = panel(ui, &["topbar"]);
+    let tp_icons: Vec<_> = ui
+        .descendants(topbar)
+        .expect("topbar descendants")
+        .iter()
+        .filter(|row| row.name.as_deref() == Some("TopBarTPIcon") && row.geometry.visible)
+        .collect();
+    expect_that(
+        tp_icons.len(),
+        !tp_icons.is_empty(),
+        "holding Alt shows TopBarTPIcon under the hero in the top bar",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G20-014: the ring of a tower never tells that it aims at the hero"]
+fn alt_shows_that_a_tower_aims_at_the_hero() {
+    let _gpu = super::gpu_permit();
+    let mut screen = Screen::new(roster_pack(), [1920, 1080]);
+    for _ in 0..20 {
+        screen.settle();
+    }
+    screen
+        .presenter
+        .client_mut()
+        .launch_demo_on(at(screen.now), HeroId::SNIPER, MapId::DOTA)
+        .expect("demo on the match map");
+    for _ in 0..900 {
+        screen.settle();
+        if screen.presenter.phase() == Phase::Playing {
+            break;
+        }
+    }
+    expect(
+        screen.presenter.phase(),
+        Expected::contract("match-map demo starts", Phase::Playing),
+    );
+    screen.listen();
+    screen.order(Action::Setup(Cheat::StartGame));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    let [x, y] = on_map([520, 540]);
+    let spot = Vec2::from_ints(x, y);
+    screen.order(Action::Setup(Cheat::Teleport { at: spot }));
+    step_ticks(&mut screen, 10);
+    screen.presenter.focus_point(at(screen.now), spot);
+    hold_alt(&mut screen, true);
+    screen.forget();
+    let own_hp = |screen: &Screen| {
+        screen
+            .presenter
+            .match_snapshot(at(screen.now))
+            .frame
+            .expect("frame")
+            .hero(SlotId::of::<0>())
+            .expect("own hero")
+            .observation()
+            .hp
+    };
+    let whole = own_hp(&screen);
+    let mut struck = false;
+    for _ in 0..240 {
+        step_ticks(&mut screen, 1);
+        if own_hp(&screen) < whole {
+            struck = true;
+            break;
+        }
+    }
+    step_ticks(&mut screen, 4);
+    expect(
+        struck,
+        Expected::contract("the Dire tower shoots Sniper", true),
+    );
+    expect_that(
+        screen.peak(),
+        screen.peak() > 0.05,
+        "tower shots are audible",
+    );
+    let cp16 = CpIndex::new(16).expect("CP16");
+    let cp6 = CpIndex::new(6).expect("CP6");
+    let enemy_aims: Vec<bool> = screen
+        .presenter
+        .client()
+        .live_effects()
+        .filter(|e| e.tree.definition.path.contains("tower_range_indicator_alt"))
+        .filter(|e| e.points[cp16].pos.x == 1.0)
+        .map(|e| e.points[cp6].pos.x == 1.0)
+        .collect();
+    expect_that(
+        &enemy_aims,
+        !enemy_aims.is_empty() && enemy_aims.contains(&true),
+        "holding Alt marks the attacking Dire tower ring with CP6 = 1.0",
+    );
+}
+
+/// Selecting another hero closes any open talent tree, and opening the tree while inspecting that
+/// hero displays their talents rather than the player's own.
+#[test]
+fn selecting_another_hero_closes_the_talent_tree_and_shows_their_talents() {
+    let mut duel = Duel::against(HeroId::AXE, hero("crystal_maiden"), [350, 0]);
+    let own = duel.own();
+    let cm = duel.foe.expect("Crystal Maiden");
+    duel.screen.click(&["StatBranch"], 20);
+    expect(
+        is_tree_open(&duel.screen),
+        Expected::contract("Axe's talent tree opens", true),
+    );
+    let axe_talents = texts(duel.screen.ui(), &["StatBranchDrawer"]);
+    expect_that(
+        &axe_talents,
+        axe_talents.iter().any(|t| {
+            t.to_ascii_lowercase().contains("battle hunger")
+                || t.to_ascii_lowercase().contains("berserker")
+        }),
+        "open tree lists Axe's talents",
+    );
+
+    let now = at(duel.screen.now);
+    let stamp = duel
+        .screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, cm))
+        .expect("select Crystal Maiden");
+    duel.ticks(6);
+    expect(
+        is_tree_open(&duel.screen),
+        Expected::contract("selecting another hero closes the open talent tree", false),
+    );
+
+    duel.screen.click(&["StatBranch"], 20);
+    let cm_talents = texts(duel.screen.ui(), &["StatBranchDrawer"]);
+    expect(
+        is_tree_open(&duel.screen),
+        Expected::contract(
+            "clicking StatBranch opens the inspected hero's talent tree",
+            true,
+        ),
+    );
+    expect_that(
+        (&cm_talents, own, cm),
+        cm_talents.iter().any(|t| {
+            t.to_ascii_lowercase().contains("frostbite")
+                || t.to_ascii_lowercase().contains("crystal nova")
+        }),
+        "inspected hero's talent drawer shows Crystal Maiden's talents",
     );
 }
