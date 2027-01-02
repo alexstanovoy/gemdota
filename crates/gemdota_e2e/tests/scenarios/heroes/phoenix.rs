@@ -73,8 +73,13 @@ fn sun_ray_goes_on_past_where_it_was_aimed() {
         ),
         Expected::contract("Sun Ray beam is drawn and heard aloud", (true, true, true)),
     );
+    let full_length = dotaoss_core::heroes::phoenix::data::PHOENIX_SUN_RAY
+        .cast_range
+        .first()
+        .copied()
+        .unwrap_or(1200) as f32;
     expect(
-        (max_length, max_length > 1000.0),
+        (max_length, max_length >= full_length - 50.0),
         Expected::contract(
             "Sun Ray control point 1 extends to the full beam length past the aim spot",
             (max_length, true),
