@@ -9,11 +9,13 @@ use std::collections::BTreeSet;
 fn the_beams_of_an_eclipse_are_seen_and_heard_to_strike() {
     let mut duel = Duel::against(HeroId::LUNA, HeroId::AXE, [300, 0]);
     duel.cast("luna_eclipse", Aim::Nobody);
-    let mut cast_drawn = 0;
+    let mut cast_whole = 0;
+    let mut beam_whole = 0;
     let mut beams: BTreeSet<i64> = BTreeSet::new();
     for _ in 0..110 {
         duel.ticks(1);
-        cast_drawn = cast_drawn.max(duel.screen.drawn("/luna_eclipse_cast.vpcf"));
+        cast_whole = cast_whole.max(duel.screen.drawn_whole("/luna_eclipse_cast.vpcf"));
+        beam_whole = beam_whole.max(duel.screen.drawn_whole("/luna_lucent_beam.vpcf"));
         for effect in duel.screen.effects("/luna_lucent_beam.vpcf") {
             let drawn: u32 = effect.draws.iter().map(|draw| draw.count).sum();
             if drawn > 0 {
@@ -22,8 +24,8 @@ fn the_beams_of_an_eclipse_are_seen_and_heard_to_strike() {
         }
     }
     expect(
-        (cast_drawn > 0, !beams.is_empty()),
-        Expected::contract("Eclipse field and beams are drawn", (true, true)),
+        (cast_whole > 0, beam_whole > 0, !beams.is_empty()),
+        Expected::contract("Eclipse field and beams render whole", (true, true, true)),
     );
     expect(
         (
@@ -34,10 +36,10 @@ fn the_beams_of_an_eclipse_are_seen_and_heard_to_strike() {
     );
     let heard = duel.screen.heard("Hero_Luna.Eclipse.Target");
     expect(
-        (heard, beams.len(), heard >= beams.len()),
+        heard,
         Expected::contract(
-            "every Eclipse beam strike is heard as Hero_Luna.Eclipse.Target",
-            (heard, beams.len(), true),
+            "one Hero_Luna.Eclipse.Target sound is heard for each Eclipse beam",
+            beams.len(),
         ),
     );
 }
@@ -48,15 +50,18 @@ fn the_beams_of_an_eclipse_over_nobody_strike_the_ground() {
     let mut duel = Duel::alone(HeroId::LUNA);
     duel.screen.forget();
     duel.cast("luna_eclipse", Aim::Nobody);
-    let (mut cast_drawn, mut ground_beams) = (0, 0);
+    let (mut cast_whole, mut ground_whole) = (0, 0);
     for _ in 0..110 {
         duel.ticks(1);
-        cast_drawn = cast_drawn.max(duel.screen.drawn("/luna_eclipse_cast.vpcf"));
-        ground_beams = ground_beams.max(duel.screen.drawn("/luna_eclipse_impact_notarget.vpcf"));
+        cast_whole = cast_whole.max(duel.screen.drawn_whole("/luna_eclipse_cast.vpcf"));
+        ground_whole = ground_whole.max(
+            duel.screen
+                .drawn_whole("/luna_eclipse_impact_notarget.vpcf"),
+        );
     }
     expect(
-        cast_drawn > 0,
-        Expected::contract("Eclipse cast field is drawn", true),
+        cast_whole > 0,
+        Expected::contract("Eclipse cast field renders whole", true),
     );
     expect(
         (
@@ -67,11 +72,11 @@ fn the_beams_of_an_eclipse_over_nobody_strike_the_ground() {
     );
     expect(
         (
-            ground_beams > 0,
+            ground_whole > 0,
             duel.screen.heard("Hero_Luna.Eclipse.NoTarget") > 0,
         ),
         Expected::contract(
-            "Eclipse beams strike empty ground in sight and hearing",
+            "Eclipse beams strike empty ground whole in sight and hearing",
             (true, true),
         ),
     );
