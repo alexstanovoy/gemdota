@@ -487,6 +487,7 @@ pub struct ClientApp<S> {
     kills: VecDeque<KillRecord>,
     news: news::NewsDesk,
     known_heroes: BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+    death_watch: HeroDeathWatch,
     last_seen: last_seen::LastSeen,
     multikills: BTreeMap<SlotId, (GameTime, u8)>,
     reposition_target: Option<Tick>,
@@ -520,6 +521,7 @@ impl<S: SessionPort> ClientApp<S> {
             kills: VecDeque::with_capacity(KILL_FEED_HISTORY),
             news: news::NewsDesk::default(),
             known_heroes: BTreeMap::new(),
+            death_watch: HeroDeathWatch::default(),
             last_seen: last_seen::LastSeen::default(),
             multikills: BTreeMap::new(),
             reposition_target: None,
@@ -551,6 +553,7 @@ impl<S: SessionPort> ClientApp<S> {
         self.kills.clear();
         self.news.clear();
         self.known_heroes.clear();
+        self.death_watch.clear();
         self.last_seen.clear();
         self.multikills.clear();
         self.reposition_target = None;
@@ -1036,6 +1039,7 @@ impl<S: SessionPort> ClientApp<S> {
                     }
                 } else {
                     self.squad.enter(start.match_id);
+                    self.death_watch.clear();
                     self.last_seen.clear();
                     self.world = Some(World::start(&start, at));
                     self.viewpoint.perspective = start.perspective;
@@ -1049,6 +1053,7 @@ impl<S: SessionPort> ClientApp<S> {
                 let placed = self.resources.placed_units(world.map_id());
                 let prev_perspective = world.perspective();
                 let known_heroes = &mut self.known_heroes;
+                let death_watch = &mut self.death_watch;
                 let last_seen = &mut self.last_seen;
                 let multikills = &mut self.multikills;
                 let news = &mut self.news;
@@ -1058,6 +1063,7 @@ impl<S: SessionPort> ClientApp<S> {
                     .ingest(at, view, &events, scan, allowed, |ctx| {
                         update_known_heroes(ctx.view(), known_heroes);
                         last_seen.watch(ctx.view());
+                        death_watch.resolve_fallen(&ctx, known_heroes, last_seen);
                         let suppress = reposition_target.is_some_and(|target| ctx.tick() < target);
                         if !suppress {
                             *reposition_target = None;
@@ -1065,13 +1071,14 @@ impl<S: SessionPort> ClientApp<S> {
                                 at,
                                 &ctx,
                                 lobby,
-                                known_heroes,
-                                last_seen,
+                                (known_heroes, last_seen),
+                                death_watch,
                                 multikills,
                                 &mut new_kills,
                             );
                             news.read(at, &ctx, lobby, known_heroes);
                         }
+                        death_watch.remember(ctx.view());
                         on_tick(ctx.placed_by_map(placed));
                     })
                     .map_err(AppError::World)?;
@@ -1599,6 +1606,122 @@ fn seat_name(lobby: LobbyView<'_>, slot: SlotId) -> String {
         .unwrap_or_else(|| format!("Player {}", usize::from(slot.index()) + 1))
 }
 
+/// Tracks prior tick's scoreboard counts and visible units so enemy hero deaths (and unseen
+/// enemy killers) resolve accurately when `PlayerView.unit` is withheld for enemies, without
+/// misidentifying dying enemy illusions or lane creeps as hero deaths.
+#[derive(Debug, Default)]
+struct HeroDeathWatch {
+    board: BTreeMap<SlotId, (u16, u16)>,
+    seen: BTreeMap<EntityId, (Option<HeroId>, Option<SlotId>, bool)>,
+}
+
+impl HeroDeathWatch {
+    fn clear(&mut self) {
+        self.board.clear();
+        self.seen.clear();
+    }
+
+    fn resolve_fallen(
+        &self,
+        ctx: &TickContext<'_>,
+        known: &mut BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+        last_seen: &last_seen::LastSeen,
+    ) {
+        let Some(v) = ctx.view() else { return };
+        let mut lost: Vec<&dotaoss_proto::PlayerView> = v
+            .players
+            .iter()
+            .filter(|p| {
+                p.unit.is_none()
+                    && self
+                        .board
+                        .get(&p.slot)
+                        .is_some_and(|&(_, deaths)| deaths < p.deaths)
+            })
+            .collect();
+        if lost.is_empty() {
+            return;
+        }
+        let mut falls: Vec<_> = ctx
+            .facts()
+            .filter_map(|fact| match fact.event() {
+                EventKind::Died {
+                    unit,
+                    credited_hero,
+                    ..
+                } => {
+                    let already_known = v.unit(*unit).is_some()
+                        || last_seen.party(*unit).is_some()
+                        || v.players.iter().any(|p| p.unit == Some(*unit));
+                    if already_known {
+                        return None;
+                    }
+                    let seen = self.seen.get(unit).copied();
+                    if seen.is_some_and(|(hero, _, illusion)| hero.is_none() || illusion) {
+                        return None;
+                    }
+                    Some((*unit, seen, credited_hero.is_some()))
+                }
+                _ => None,
+            })
+            .collect();
+        falls.sort_by_key(|(_, seen, credited)| (seen.is_none(), !credited));
+        for (body, seen, _) in falls {
+            let fits = |p: &&&dotaoss_proto::PlayerView| {
+                seen.is_none_or(|(hero, owner, illusion)| {
+                    !illusion && hero == Some(p.hero) && owner.is_none_or(|slot| slot == p.slot)
+                })
+            };
+            if let Some(&player) = lost.iter().find(fits) {
+                known.insert(player.slot, (body, player.hero, player.team));
+                lost.retain(|p| p.slot != player.slot);
+            }
+        }
+    }
+
+    fn scorer<'a>(
+        &self,
+        view: &'a WorldView,
+        fallen_team: Team,
+    ) -> Option<&'a dotaoss_proto::PlayerView> {
+        let mut risen = view.players.iter().filter(|p| {
+            p.team != fallen_team
+                && p.unit.is_none()
+                && self
+                    .board
+                    .get(&p.slot)
+                    .is_some_and(|&(kills, _)| kills < p.kills)
+        });
+        let scorer = risen.next()?;
+        risen.next().is_none().then_some(scorer)
+    }
+
+    fn remember(&mut self, view: Option<&WorldView>) {
+        let Some(v) = view else { return };
+        self.board = v
+            .players
+            .iter()
+            .map(|p| (p.slot, (p.kills, p.deaths)))
+            .collect();
+        self.seen = v
+            .units
+            .iter()
+            .map(|u| (u.id, (u.hero, u.owner, u.is_illusion)))
+            .collect();
+    }
+}
+
+fn hero_party(lobby: LobbyView<'_>, slot: SlotId, hero: HeroId, team: Team) -> KillParty {
+    KillParty {
+        seat: Some(slot),
+        hero: Some(hero),
+        kind: KillPartyKind::Hero {
+            name: seat_name(lobby, slot),
+        },
+        team: Some(team),
+    }
+}
+
 fn update_known_heroes(
     view: Option<&WorldView>,
     known: &mut BTreeMap<SlotId, (EntityId, HeroId, Team)>,
@@ -1618,41 +1741,26 @@ fn resolve_hero_party(
     known: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
 ) -> Option<KillParty> {
     if let Some(v) = view {
-        if v.units
-            .iter()
-            .find(|u| u.id == entity)
-            .is_some_and(|u| u.is_illusion)
-        {
-            return None;
+        if let Some(u) = v.unit(entity) {
+            return crate::world::seat_of(v, u).map(|p| hero_party(lobby, p.slot, p.hero, p.team));
         }
         if let Some(p) = v.players.iter().find(|p| p.unit == Some(entity)) {
-            return Some(KillParty {
-                seat: Some(p.slot),
-                hero: Some(p.hero),
-                kind: KillPartyKind::Hero {
-                    name: seat_name(lobby, p.slot),
-                },
-                team: Some(p.team),
-            });
+            return Some(hero_party(lobby, p.slot, p.hero, p.team));
         }
     }
     let (&slot, &(_, hero, team)) = known.iter().find(|(_, (id, _, _))| *id == entity)?;
-    Some(KillParty {
-        seat: Some(slot),
-        hero: Some(hero),
-        kind: KillPartyKind::Hero {
-            name: seat_name(lobby, slot),
-        },
-        team: Some(team),
-    })
+    Some(hero_party(lobby, slot, hero, team))
 }
 
 fn collect_kill_records(
     at: Instant,
     ctx: &TickContext<'_>,
     lobby: LobbyView<'_>,
-    known_heroes: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
-    last_seen: &last_seen::LastSeen,
+    (known_heroes, last_seen): (
+        &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+        &last_seen::LastSeen,
+    ),
+    death_watch: &HeroDeathWatch,
     multikills: &mut BTreeMap<SlotId, (GameTime, u8)>,
     out: &mut Vec<KillRecord>,
 ) {
@@ -1704,29 +1812,35 @@ fn collect_kill_records(
                         continue;
                     };
                 let killer_entity = credited_hero.as_deref().copied().or(*killer);
-                let killer_party = killer_entity.and_then(|k| {
-                    resolve_hero_party(k, view, lobby, known_heroes).or_else(|| {
-                        let u = view?.units.iter().find(|u| u.id == k)?;
-                        let kind = match u.kind {
-                            UnitKind::Roshan => KillPartyKind::Roshan,
-                            UnitKind::Courier => KillPartyKind::Courier(u.team),
-                            UnitKind::Tower => KillPartyKind::Tower {
-                                team: u.team,
-                                tier: None,
-                            },
-                            UnitKind::Barracks => KillPartyKind::Barracks(u.team),
-                            UnitKind::Ancient => KillPartyKind::Ancient(u.team),
-                            UnitKind::Outpost => KillPartyKind::Outpost(u.team),
-                            _ => KillPartyKind::Team(u.team),
-                        };
-                        Some(KillParty {
-                            seat: u.owner,
-                            hero: (!u.is_illusion).then_some(u.hero).flatten(),
-                            kind,
-                            team: Some(u.team),
+                let killer_party = killer_entity
+                    .and_then(|k| {
+                        resolve_hero_party(k, view, lobby, known_heroes).or_else(|| {
+                            let u = view?.units.iter().find(|u| u.id == k)?;
+                            let kind = match u.kind {
+                                UnitKind::Roshan => KillPartyKind::Roshan,
+                                UnitKind::Courier => KillPartyKind::Courier(u.team),
+                                UnitKind::Tower => KillPartyKind::Tower {
+                                    team: u.team,
+                                    tier: None,
+                                },
+                                UnitKind::Barracks => KillPartyKind::Barracks(u.team),
+                                UnitKind::Ancient => KillPartyKind::Ancient(u.team),
+                                UnitKind::Outpost => KillPartyKind::Outpost(u.team),
+                                _ => KillPartyKind::Team(u.team),
+                            };
+                            Some(KillParty {
+                                seat: u.owner,
+                                hero: (!u.is_illusion).then_some(u.hero).flatten(),
+                                kind,
+                                team: Some(u.team),
+                            })
                         })
                     })
-                });
+                    .or_else(|| {
+                        let fallen_team = victim.hero.and(victim.team)?;
+                        let p = death_watch.scorer(view?, fallen_team)?;
+                        Some(hero_party(lobby, p.slot, p.hero, p.team))
+                    });
                 let streak = if victim.hero.is_some()
                     && let (Some(seat), Some(gt)) =
                         (killer_party.as_ref().and_then(|k| k.seat), game_time)

@@ -747,14 +747,8 @@ impl Client {
                     && let Some(view) = ctx.view()
                     && let Some(unit) = view.unit(id)
                 {
-                    return unit.hero.and_then(|_| {
-                        unit.owner.or_else(|| {
-                            view.players
-                                .iter()
-                                .find(|player| player.unit == Some(id))
-                                .map(|player| player.slot)
-                        })
-                    });
+                    return gemdota_engine::api::World::seat_of(view, unit)
+                        .map(|player| player.slot);
                 }
                 focus
             });

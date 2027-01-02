@@ -991,3 +991,729 @@ fn route_enforces_authority_matrix_across_seated_observer_and_recorded_sessions(
         );
     }
 }
+
+#[test]
+fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_presentation() {
+    use dotaoss_core::projection::SideProjector;
+    use dotaoss_proto::{
+        AbilityListIndex, AbilitySlot, Cheat, EntityId, EventKind, Fixed, HeroId, ItemId, ItemSlot,
+        LobbySlot, PickPhase, Target, Team, Tick, UnitKind, Vec2, WorldView,
+    };
+    use dotaoss_replay::reader::{ReplayPlayer, ReplayStatus};
+    use gemdota_audio::{
+        Action as AudioAction, Audience as AudioAudience, Bindings, Catalog, Clip, Cooker, Epoch,
+        Listener, Media, Perspective as AudioPerspective, Point, Routing, Sample, Seed, SoundBank,
+        Trigger,
+    };
+    use gemdota_client::world_overlay::{WorldOverlayArt, WorldOverlayContext, build_world_plates};
+    use gemdota_cooker::cook_shop_catalog;
+    use gemdota_engine::api::{
+        Action, CameraRig, Duration, KillPartyKind, LatchedRun, MatchHud, MinimapIcons, Soundtrack,
+        TerrainGrid,
+    };
+    use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
+    use gemdota_scratch::Scratch;
+    use gemdota_testkit::{Client, Install, Server, panorama};
+    use gemdota_ui::{DocumentId, Image, TextureId, UiText, UiTime, Viewport, hud::PlateKind};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        io::Cursor,
+        sync::Arc,
+    };
+
+    // 1. Record a real match with Radiant Axe and Dire Grimstroke covering:
+    //    - sight window 1: Grimstroke visible with Boots + casts latched Phantom's Embrace on Axe
+    //    - fog exit 1 & sight window 2: Grimstroke channels & completes TP to Dire mid T1 in sight
+    //    - fog exit 2 & sight window 3: Axe kills Grimstroke cleanly in sight
+    let boots = ItemId::from_key("item_boots").expect("boots item");
+    let scratch = Scratch::new("enemy_owner_privacy");
+    let replay_path = scratch.join("match.drp");
+    let rate_hz;
+    {
+        let server = Server::solo_cheats_recording(replay_path.clone());
+        let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::GRIMSTROKE]);
+        rate_hz = radiant.app().rate().unwrap();
+
+        let rad_fountain = radiant
+            .frame()
+            .hero(SlotId::of::<0>())
+            .expect("Radiant hero at start")
+            .observation()
+            .pos;
+        let dire_fountain = dire
+            .frame()
+            .hero(SlotId::of::<1>())
+            .expect("Dire hero at start")
+            .observation()
+            .pos;
+        let map_center = Vec2 {
+            x: Fixed {
+                raw: (i64::from(rad_fountain.x.raw) + i64::from(dire_fountain.x.raw)) as i32 / 2,
+            },
+            y: Fixed {
+                raw: (i64::from(rad_fountain.y.raw) + i64::from(dire_fountain.y.raw)) as i32 / 2,
+            },
+        };
+        let dire_t1 = {
+            let f = dire.frame();
+            f.units()
+                .filter(|u| {
+                    u.observation().team == Team::Dire && u.observation().kind == UnitKind::Tower
+                })
+                .min_by_key(|u| u.observation().pos.distance_squared(map_center))
+                .expect("Dire mid T1 tower")
+                .observation()
+                .pos
+        };
+        let watch_spot = Vec2 {
+            x: dire_t1.x + Fixed::from_int(160),
+            y: dire_t1.y + Fixed::from_int(160),
+        };
+        let near_axe = Vec2 {
+            x: watch_spot.x + Fixed::from_int(260),
+            y: watch_spot.y + Fixed::from_int(140),
+        };
+        let fog_spot = dire_fountain;
+
+        let r_stamp = radiant.frame().presented();
+        radiant.act(Input::Play(r_stamp, Action::Cheat(Cheat::StartGame)));
+        radiant.act(Input::Play(
+            r_stamp,
+            Action::Cheat(Cheat::Invulnerable { on: true }),
+        ));
+        radiant.act(Input::Play(
+            r_stamp,
+            Action::Cheat(Cheat::Levels { count: 10 }),
+        ));
+        radiant.act(Input::Play(
+            r_stamp,
+            Action::Cheat(Cheat::Teleport { at: watch_spot }),
+        ));
+        radiant.act(Input::Play(r_stamp, Action::Hold));
+
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Invulnerable { on: true }),
+        ));
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Levels { count: 5 }),
+        ));
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Item { item: boots }),
+        ));
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::LearnAbility {
+                slot: AbilityListIndex::of::<1>(),
+            }),
+        ));
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Teleport { at: near_axe }),
+        ));
+        for _ in 0..8 {
+            Client::step(&mut radiant, &mut dire);
+        }
+
+        // Sight window 1: Grimstroke casts Phantom's Embrace on Axe -> latched summon.
+        let axe_id_for_dire = dire
+            .frame()
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::AXE))
+            .expect("Axe visible to Dire")
+            .observation()
+            .id;
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cast(AbilitySlot::of::<1>(), Target::Unit(axe_id_for_dire)),
+        ));
+        for _ in 0..32 {
+            Client::step(&mut radiant, &mut dire);
+        }
+
+        // Fog exit 1 -> leave Radiant sight completely.
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Teleport { at: fog_spot }),
+        ));
+        for _ in 0..20 {
+            Client::step(&mut radiant, &mut dire);
+        }
+
+        // Sight window 2: re-enter sight, then channel and complete a Town Portal Scroll in sight.
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Teleport { at: near_axe }),
+        ));
+        dire.act(Input::Play(d_stamp, Action::Cheat(Cheat::Refresh)));
+        for _ in 0..6 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Use(ItemSlot::TOWN_PORTAL, Target::Pos(dire_t1)),
+        ));
+        for _ in 0..160 {
+            Client::step(&mut radiant, &mut dire);
+        }
+
+        // Fog exit 2 -> leave sight again, then re-enter for Sight window 3 and die to Axe.
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Teleport { at: fog_spot }),
+        ));
+        for _ in 0..20 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Teleport { at: near_axe }),
+        ));
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Invulnerable { on: false }),
+        ));
+        for _ in 0..6 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let grim_id_for_rad = radiant
+            .frame()
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::GRIMSTROKE))
+            .expect("Grimstroke visible to Radiant")
+            .observation()
+            .id;
+        let r_stamp = radiant.frame().presented();
+        radiant.act(Input::Play(
+            r_stamp,
+            Action::Cheat(Cheat::Destroy {
+                target: Target::Unit(grim_id_for_rad),
+            }),
+        ));
+        for _ in 0..12 {
+            Client::step(&mut radiant, &mut dire);
+        }
+
+        radiant.act(Input::Leave);
+        dire.act(Input::EndTurn);
+        radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    }
+
+    // 2. Decode the recorded `.drp` through Radiant's team projector.
+    let bytes = std::fs::read(&replay_path).expect("recorded .drp bytes");
+    let mut player = ReplayPlayer::from_reader(Cursor::new(bytes));
+    let mut projector = SideProjector::for_replay(Team::Radiant);
+    let mut ticks: Vec<(Tick, WorldView, Vec<EventKind>)> = Vec::new();
+    let mut lobby_slots: Vec<LobbySlot> = Vec::new();
+    let mut messages = Vec::new();
+    let mut horizon = 0u32;
+    loop {
+        horizon = horizon.saturating_add(64);
+        let records = player.read_through(horizon);
+        expect(
+            player.error().is_none(),
+            Expected::self_check("replay reader cleanly decoded recording", true),
+        );
+        for record in records {
+            messages.clear();
+            projector.project_record_into(&record, &mut messages);
+            for msg in messages.drain(..) {
+                match msg {
+                    ServerMsg::LobbyState { slots, .. } => lobby_slots = slots,
+                    ServerMsg::Tick(rec) => {
+                        let rec = *rec;
+                        ticks.push((rec.tick, rec.view, rec.events));
+                    }
+                    ServerMsg::Spectate(rec) => {
+                        let rec = *rec;
+                        ticks.push((rec.tick, rec.view, rec.events));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if player.finished() || (player.status() != ReplayStatus::CatchingUp && horizon > 10_000) {
+            break;
+        }
+    }
+    expect(
+        !ticks.is_empty(),
+        Expected::self_check("recorded replay yielded Radiant ticks", true),
+    );
+    if lobby_slots.is_empty() {
+        lobby_slots = vec![
+            LobbySlot {
+                slot: SlotId::of::<0>(),
+                team: Team::Radiant,
+                name: "radiant".into(),
+                role: Some(Role::Player),
+                hero: Some(HeroId::AXE),
+                ready: true,
+            },
+            LobbySlot {
+                slot: SlotId::of::<1>(),
+                team: Team::Dire,
+                name: "dire".into(),
+                role: Some(Role::Player),
+                hero: Some(HeroId::GRIMSTROKE),
+                ready: true,
+            },
+        ];
+    }
+
+    // 3. Build the scrubbed stream: clear `PlayerView.unit` for every enemy seat and rotate each
+    //    enemy hero's EntityId to a fresh handle every time it re-enters sight.
+    let mut active_enemy_handles: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+    let mut next_handle_idx: u32 = 9_000;
+    let mut rotations_per_enemy: BTreeMap<SlotId, usize> = BTreeMap::new();
+    let mut scrubbed_ticks: Vec<(Tick, WorldView, Vec<EventKind>)> =
+        Vec::with_capacity(ticks.len());
+    for (tick, view, events) in &ticks {
+        let mut s_view = view.clone();
+        let mut s_events = events.clone();
+        let mut enemy_real_ids: BTreeMap<EntityId, SlotId> = BTreeMap::new();
+        for p in &view.players {
+            if p.team != Team::Radiant
+                && let Some(id) = p.unit
+            {
+                enemy_real_ids.insert(id, p.slot);
+            }
+        }
+        let visible_now: BTreeSet<EntityId> = view.units.iter().map(|u| u.id).collect();
+        let mut tick_map: BTreeMap<EntityId, EntityId> = BTreeMap::new();
+        let vanished: Vec<EntityId> = active_enemy_handles
+            .keys()
+            .copied()
+            .filter(|id| !visible_now.contains(id))
+            .collect();
+        for real_id in vanished {
+            if let Some(prev) = active_enemy_handles.remove(&real_id) {
+                // Keep the handle that just left sight for events on this same tick (e.g. Died).
+                tick_map.insert(real_id, prev);
+            }
+        }
+        for (&real_id, &slot) in &enemy_real_ids {
+            if visible_now.contains(&real_id) {
+                let handle = *active_enemy_handles.entry(real_id).or_insert_with(|| {
+                    next_handle_idx += 1;
+                    *rotations_per_enemy.entry(slot).or_default() += 1;
+                    EntityId::new(next_handle_idx, 1)
+                });
+                tick_map.insert(real_id, handle);
+            }
+        }
+        let mut remap = |id: &mut EntityId| {
+            if let Some(&mapped) = tick_map.get(id) {
+                *id = mapped;
+            }
+        };
+        s_view.visit_ids(&mut remap);
+        for ev in &mut s_events {
+            ev.visit_ids(&mut remap);
+        }
+        for p in &mut s_view.players {
+            if p.team != Team::Radiant {
+                p.unit = None;
+            }
+        }
+        s_view.canonicalize_after_rename();
+        scrubbed_ticks.push((*tick, s_view, s_events));
+    }
+    let dire_rotations = rotations_per_enemy.values().copied().max().unwrap_or(0);
+    expect(
+        dire_rotations >= 3,
+        Expected::self_check(
+            "enemy hero entered sight at least 3 times with fresh handles",
+            true,
+        ),
+    );
+
+    // 4. Prepare real stock Panorama HUD + real stock audio bank (TP + world events).
+    let install = Install::open();
+    let mut read_install = |path: &str| install.read(path);
+    let mut cooker = Cooker::default();
+    cooker
+        .load(&mut read_install, "soundevents/soundevents_manifest.vrman")
+        .expect("soundevents manifest");
+    let mut bindings = Bindings::read(&mut read_install).expect("audio bindings");
+    bindings.load_units(&mut cooker, &mut read_install);
+    bindings.resolve(&cooker);
+    let tp_roots: Vec<&str> = Trigger::ITEM
+        .into_iter()
+        .flat_map(|role| bindings.events(role, "item_tpscroll"))
+        .chain(bindings.events(Trigger::World, "TeleportFrom"))
+        .chain(bindings.events(Trigger::World, "TeleportTo"))
+        .collect();
+    let mixers = install.read("scripts/soundmixers.txt").expect("mixers");
+    let routing = Routing::read(&mixers, None).expect("routing");
+    let catalog = Arc::new(Catalog::compile(&cooker.graph, routing, tp_roots).expect("catalog"));
+    let bank = SoundBank {
+        catalog: catalog.clone(),
+        bindings,
+        ambience: Default::default(),
+        phonemes: Default::default(),
+    };
+    let bank = SoundBank::decode(&bank.encode().expect("encode bank")).expect("decode bank");
+    let mut media = Media::new(32 << 20);
+    for clip in bank.catalog.clips() {
+        let raw = install.read(bank.catalog.path(clip)).expect("clip");
+        media
+            .insert(clip, Clip::decode(&raw).expect("decode clip"))
+            .expect("media room");
+    }
+
+    let fixture = panorama::install();
+    let shop_catalog = cook_shop_catalog(
+        &fixture.read("scripts/shops.txt").unwrap(),
+        &fixture.read("scripts/npc/items.txt").unwrap(),
+        &fixture.read("scripts/npc/neutral_items.txt").unwrap(),
+        &fixture.read("scripts/npc/npc_ability_ids.txt").unwrap(),
+    )
+    .unwrap();
+    let boots_icon = Image::loaded(TextureId::new(42).unwrap(), [64, 64]).unwrap();
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct KillSummary {
+        killer_seat: Option<SlotId>,
+        killer_hero: Option<HeroId>,
+        killer_kind: Option<KillPartyKind>,
+        killer_team: Option<Team>,
+        victim_seat: Option<SlotId>,
+        victim_hero: Option<HeroId>,
+        victim_kind: KillPartyKind,
+        victim_team: Option<Team>,
+        bounty: Option<u32>,
+        streak: u8,
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct PresentationDigest {
+        overhead_names: Vec<(u32, Vec<String>)>,
+        kill_feed: Vec<KillSummary>,
+        scores: Vec<(u32, Vec<Option<String>>, Option<usize>)>,
+        enemy_hero_seen_ticks: Vec<u32>,
+        teleport_sounds: Vec<(u32, String)>,
+        summons: Vec<(u32, [i32; 2], u16, Option<LatchedRun>)>,
+    }
+
+    let play_stream = |stream: &[(Tick, WorldView, Vec<EventKind>)]| -> PresentationDigest {
+        let mut clock = Clock::new(Manual::default());
+        let t0 = clock.now().unwrap();
+        let mut session = SyntheticSession::live_seat(rate_hz, Team::Radiant, 1);
+        session.set_lobby(
+            lobby_slots.clone(),
+            vec![HeroId::AXE, HeroId::GRIMSTROKE],
+            PickPhase::Waiting,
+        );
+        let mut app = start_app(session, t0);
+        let stock = fixture.mount(
+            DocumentId::new(99).unwrap(),
+            Viewport::new(1920, 1080).unwrap(),
+            UiTime::ZERO,
+        );
+        let mut hud = MatchHud::with_shop(stock, 8, 16, &shop_catalog, |_| None).unwrap();
+        let dummy_map = Image::loaded(TextureId::new(1).unwrap(), [512, 512]).unwrap();
+        hud.set_minimap_marks(MinimapIcons {
+            camera: Some(dummy_map.clone()),
+            ..Default::default()
+        });
+        hud.set_art(BTreeMap::new(), BTreeMap::new(), Some(dummy_map));
+        hud.set_extra_art(
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([(boots, boots_icon.clone())]),
+            Some([-256, -256, 18944, 18944]),
+        );
+        hud.show_scores(true);
+
+        let who = AudioPerspective::Player { seat: 0, team: 0 };
+        let seed = Seed {
+            match_id: 1,
+            perspective: 0,
+        };
+        let opening_game_tick = stream
+            .first()
+            .map_or(0, |(_, v, _)| i64::from(v.clock.game.max(0)));
+        let mut track = Soundtrack::new(
+            bank.catalog.clone(),
+            Epoch::default(),
+            who,
+            seed,
+            rate_hz,
+            opening_game_tick,
+        );
+        track.bind(&bank.bindings).expect("bind audio");
+        let terrain = TerrainGrid::flat(Fixed::ZERO);
+
+        let mut overhead_names = Vec::new();
+        let mut scores = Vec::new();
+        let mut enemy_hero_seen_ticks = Vec::new();
+        let mut teleport_sounds = Vec::new();
+        let mut summons = Vec::new();
+        let mut recorded_audio_cmds = 0usize;
+        let step_ns = 1_000_000_000u64 / u64::from(rate_hz.per_second());
+
+        for (step_idx, (tick, view, events)) in stream.iter().enumerate() {
+            let at = t0
+                .after(Duration::from_nanos((step_idx as u64 + 1) * step_ns))
+                .unwrap();
+            let axe_pos = view
+                .units
+                .iter()
+                .find(|u| u.hero == Some(HeroId::AXE))
+                .map_or(Vec2::ZERO, |u| u.pos);
+            let listener = Listener::new(
+                Point([axe_pos.x.to_int() * 1000, axe_pos.y.to_int() * 1000, 0]),
+                [1, 0, 0],
+            )
+            .expect("listener");
+
+            ingest_tick(&mut app, at, view.clone(), events.clone(), |ctx| {
+                track
+                    .project_tick(&ctx, listener, &terrain)
+                    .expect("project audio");
+                track
+                    .commits(&ctx, AudioAudience::Player(0), 0, |_| Some(Fixed::ZERO))
+                    .expect("commit audio");
+            })
+            .unwrap();
+            let elapsed_ticks =
+                (i64::from(view.clock.game.max(0)) - opening_game_tick).max(0) as u64;
+            let end_sample = Sample((elapsed_ticks + 1) * 48_000 / u64::from(rate_hz.per_second()));
+            track.commit_until(end_sample, &media).expect("mix");
+
+            let cmds = track.commands();
+            for cmd in &cmds[recorded_audio_cmds..] {
+                if let AudioAction::Start(start) = cmd.action {
+                    let name = bank.catalog.name(start.event);
+                    if name.starts_with("Portal.") {
+                        teleport_sounds.push((tick.index(), name.to_owned()));
+                    }
+                }
+            }
+            recorded_audio_cmds = cmds.len();
+
+            // Sample after ingest: check overhead names, scoreboard, hero resolution, and summons.
+            let sample_at = at.after(Duration::from_nanos(250_000_000)).unwrap();
+            let snap = app.snapshot(sample_at);
+            let Some(frame) = snap.frame.as_ref() else {
+                continue;
+            };
+            hud.bind(&snap, MatchHud::NO_QUOTES).unwrap();
+
+            let dire_slot = frame
+                .players()
+                .iter()
+                .find(|p| p.team == Team::Dire)
+                .map(|p| p.slot)
+                .expect("Dire seat");
+            let enemy_hero_items = frame.hero(dire_slot).map(|h| {
+                enemy_hero_seen_ticks.push(tick.index());
+                h.observation()
+                    .items
+                    .iter()
+                    .flatten()
+                    .filter(|it| it.id == boots)
+                    .count()
+            });
+
+            if let Some(enemy_unit) = frame
+                .units()
+                .find(|u| u.observation().team == Team::Dire && u.observation().hero.is_some())
+            {
+                let rig = CameraRig::new(sample_at, enemy_unit.position());
+                let cam = rig
+                    .camera(
+                        sample_at,
+                        [1920, 1080],
+                        &terrain,
+                        Some(enemy_unit.position()),
+                    )
+                    .expect("cam");
+                let plates = build_world_plates(
+                    &WorldOverlayContext {
+                        frame,
+                        camera: &cam,
+                        terrain: &terrain,
+                        viewport: [1920, 1080],
+                        viewer_team: Some(Team::Radiant),
+                        seat: Some(SlotId::of::<0>()),
+                        hovered_unit: None,
+                        active_unit: None,
+                        marquee: None,
+                        combat_meta: &BTreeMap::new(),
+                    },
+                    hud.ui().locale(),
+                    &WorldOverlayArt::default(),
+                );
+                let mut names: Vec<String> = plates
+                    .iter()
+                    .filter(|p| p.kind == PlateKind::EnemyHero && p.show_name)
+                    .filter_map(|p| match &p.name {
+                        Some(UiText::Token(tok)) => hud.ui().locale().get(tok).map(str::to_owned),
+                        Some(UiText::Player(txt)) => Some(txt.as_str().to_owned()),
+                        _ => None,
+                    })
+                    .collect();
+                names.sort();
+                overhead_names.push((tick.index(), names));
+            }
+
+            let board = hud.ui().resolve(hud.ui().root(), "scoreboard").unwrap();
+            let dire_row = hud.ui().resolve(board, "DireScore0").unwrap();
+            let row_fields: Vec<Option<String>> = [
+                "player_id",
+                "hero_id",
+                "level",
+                "kills",
+                "deaths",
+                "assists",
+            ]
+            .into_iter()
+            .map(|field| {
+                let id = hud.ui().resolve(dire_row, field).ok()?;
+                hud.ui().panel(id).ok()?.text.clone()
+            })
+            .collect();
+            scores.push((tick.index(), row_fields, enemy_hero_items));
+
+            for unit in frame.units() {
+                if unit.observation().summoned_by.is_some() && unit.latched_run().is_some() {
+                    let tr = unit.transform();
+                    summons.push((tick.index(), tr.xy, tr.facing, unit.latched_run()));
+                }
+            }
+        }
+        // Flush 1s of trailing audio so delayed teleport arrival cues commit cleanly.
+        let tail_ticks = stream.last().map_or(0, |(_, v, _)| {
+            (i64::from(v.clock.game.max(0)) - opening_game_tick).max(0) as u64
+        }) + u64::from(rate_hz.per_second());
+        let tail_sample = Sample(tail_ticks * 48_000 / u64::from(rate_hz.per_second()));
+        track.commit_until(tail_sample, &media).expect("mix tail");
+        let cmds = track.commands();
+        let last_tick = stream.last().map_or(0, |(t, _, _)| t.index());
+        for cmd in &cmds[recorded_audio_cmds..] {
+            if let AudioAction::Start(start) = cmd.action {
+                let name = bank.catalog.name(start.event);
+                if name.starts_with("Portal.") {
+                    teleport_sounds.push((last_tick, name.to_owned()));
+                }
+            }
+        }
+
+        let final_at = t0
+            .after(Duration::from_nanos(
+                (stream.len() as u64 + 2) * step_ns + 500_000_000,
+            ))
+            .unwrap();
+        let kill_feed = app
+            .snapshot(final_at)
+            .kills
+            .iter()
+            .map(|k| KillSummary {
+                killer_seat: k.killer.as_ref().and_then(|p| p.seat),
+                killer_hero: k.killer.as_ref().and_then(|p| p.hero),
+                killer_kind: k.killer.as_ref().map(|p| p.kind.clone()),
+                killer_team: k.killer.as_ref().and_then(|p| p.team),
+                victim_seat: k.victim.seat,
+                victim_hero: k.victim.hero,
+                victim_kind: k.victim.kind.clone(),
+                victim_team: k.victim.team,
+                bounty: k.bounty,
+                streak: k.streak,
+            })
+            .collect();
+
+        PresentationDigest {
+            overhead_names,
+            kill_feed,
+            scores,
+            enemy_hero_seen_ticks,
+            teleport_sounds,
+            summons,
+        }
+    };
+
+    let baseline = play_stream(&ticks);
+    let tp_event_count = ticks
+        .iter()
+        .flat_map(|(_, _, evs)| evs)
+        .filter(|e| matches!(e, EventKind::Teleported { landed: true, .. }))
+        .count();
+    let baseline_tp_names: BTreeSet<&str> = baseline
+        .teleport_sounds
+        .iter()
+        .map(|(_, s)| s.as_str())
+        .collect();
+    expect(
+        (
+            !baseline.overhead_names.is_empty(),
+            !baseline.kill_feed.is_empty(),
+            baseline
+                .scores
+                .iter()
+                .any(|(_, _, items)| items.is_some_and(|n| n > 0)),
+            tp_event_count > 0,
+            baseline_tp_names.contains("Portal.Loop_Disappear"),
+            baseline_tp_names.contains("Portal.Hero_Appear"),
+            !baseline.summons.is_empty(),
+        ),
+        Expected::self_check(
+            "baseline recorded match exercised overhead names, kill feed, scores, teleport sounds, and latched summons",
+            (true, true, true, true, true, true, true),
+        ),
+    );
+
+    let scrubbed = play_stream(&scrubbed_ticks);
+    expect(
+        scrubbed.overhead_names,
+        Expected::contract(
+            "overhead enemy hero names match when enemy PlayerView.unit is hidden and handles rotate",
+            baseline.overhead_names,
+        ),
+    );
+    expect(
+        scrubbed.kill_feed,
+        Expected::contract(
+            "kill feed records match when enemy PlayerView.unit is hidden and handles rotate",
+            baseline.kill_feed,
+        ),
+    );
+    expect(
+        scrubbed.scores,
+        Expected::contract(
+            "scoreboard rows and enemy item visibility match when enemy PlayerView.unit is hidden and handles rotate",
+            baseline.scores,
+        ),
+    );
+    expect(
+        scrubbed.enemy_hero_seen_ticks,
+        Expected::contract(
+            "visible enemy hero resolution matches across handle rotations",
+            baseline.enemy_hero_seen_ticks,
+        ),
+    );
+    expect(
+        scrubbed.teleport_sounds,
+        Expected::contract(
+            "enemy teleport departure and arrival sounds match when enemy PlayerView.unit is hidden",
+            baseline.teleport_sounds,
+        ),
+    );
+    expect(
+        scrubbed.summons,
+        Expected::contract(
+            "enemy latched summons match when enemy PlayerView.unit is hidden",
+            baseline.summons,
+        ),
+    );
+}

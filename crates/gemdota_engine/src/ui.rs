@@ -145,8 +145,7 @@ impl TalentsOf {
             return owner.map(of_player);
         };
         let hero = unit.hero?;
-        let mut players = frame.players().iter();
-        let player = players.find(|player| player.unit == Some(unit.id));
+        let player = frame.seat_of(unit);
         // An illusion has what its hero has learned.
         let player = player.or(owner.filter(|owner| owner.hero == hero));
         Some(player.map_or(Self { hero, seat: None }, of_player))
@@ -970,10 +969,7 @@ impl MatchHud {
         let own_hero = shop_seat.and_then(|seat| frame.own_hero_entity(seat));
         // The demo gives to the heroes of its players. With an illusion or a courier selected, what is
         // taken goes to the player's own hero.
-        let served = unit.and_then(|unit| {
-            let mut players = frame.players().iter();
-            Some((unit, players.find(|player| player.unit == Some(unit.id))?))
-        });
+        let served = unit.and_then(|unit| Some((unit, frame.seat_of(unit)?)));
         let own = own_hero.and_then(|id| Some((frame.unit(id)?.observation(), player?)));
         let served = served
             .or(own)
@@ -1105,12 +1101,16 @@ impl MatchHud {
             }
         });
         let hero_stats = match (unit_player, unit) {
-            (Some(p), Some(actor)) if p.unit == Some(actor.id) => Some(stats(
-                actor,
-                p,
-                sheet(actor, (self.stat_parts)(actor)),
-                unit_lifetime(actor, hz, &self.lifetime_effects),
-            )),
+            (Some(p), Some(actor))
+                if frame.seat_of(actor).is_some_and(|seat| seat.slot == p.slot) =>
+            {
+                Some(stats(
+                    actor,
+                    p,
+                    sheet(actor, (self.stat_parts)(actor)),
+                    unit_lifetime(actor, hz, &self.lifetime_effects),
+                ))
+            }
             (_, Some(actor)) => {
                 let script = self.minimap_marks.script(actor);
                 let level = script.and_then(|script| script.level);
@@ -1729,19 +1729,20 @@ impl MatchHud {
             let mut players: Vec<_> = frame.players().iter().collect();
             players.sort_by_key(|player| is_own(player));
             for player in players {
-                let place = minimap::place_of(frame.players(), player.slot);
-                let (Some(hero), Some(place)) = (frame.hero(player.slot), place) else {
+                let Some(place) = minimap::place_of(frame.players(), player.slot) else {
                     continue;
                 };
-                let unit = hero.observation();
-                let hero = minimap::ShownHero {
-                    unit,
-                    place,
-                    is_own: is_own(player),
-                    face: self.minimap_icons.get(&player.hero).cloned(),
-                };
-                if let Some(center) = project(unit.pos) {
-                    markers.extend(marks.hero(hero, viewer, (mark, size), center));
+                for hero in frame.bodies_of(player.slot) {
+                    let unit = hero.observation();
+                    let hero = minimap::ShownHero {
+                        unit,
+                        place,
+                        is_own: is_own(player),
+                        face: self.minimap_icons.get(&player.hero).cloned(),
+                    };
+                    if let Some(center) = project(unit.pos) {
+                        markers.extend(marks.hero(hero, viewer, (mark, size), center));
+                    }
                 }
             }
 

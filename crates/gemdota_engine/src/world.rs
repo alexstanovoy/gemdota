@@ -1752,7 +1752,18 @@ impl WorldFrame<'_> {
     }
 
     pub fn hero(&self, slot: SlotId) -> Option<UnitSample<'_>> {
-        self.unit(self.earlier.player(slot)?.unit?)
+        self.sample(only_body(self.earlier, slot)?)
+    }
+
+    /// The player seat whose hero body `unit` matches in this frame.
+    #[must_use]
+    pub fn seat_of(&self, unit: &UnitView) -> Option<&dotaoss_proto::PlayerView> {
+        seat_of(self.earlier, unit)
+    }
+
+    /// Every visible hero body belonging to `seat` in this frame.
+    pub fn bodies_of(&self, seat: SlotId) -> impl Iterator<Item = UnitSample<'_>> {
+        bodies_of(self.earlier, seat).filter_map(|unit| self.sample(unit))
     }
 
     /// Living entity ID of `seat`'s own hero in this frame, sharing the same rule as
@@ -1764,6 +1775,20 @@ impl WorldFrame<'_> {
 }
 
 impl World {
+    /// The player seat whose hero body `unit` matches in `view`.
+    #[must_use]
+    pub fn seat_of<'a>(
+        view: &'a WorldView,
+        unit: &UnitView,
+    ) -> Option<&'a dotaoss_proto::PlayerView> {
+        seat_of(view, unit)
+    }
+
+    /// Every visible hero body belonging to `seat` in `view`.
+    pub fn bodies_of(view: &WorldView, seat: SlotId) -> impl Iterator<Item = &UnitView> {
+        bodies_of(view, seat)
+    }
+
     pub(crate) fn settlement(
         &self,
         slot: SlotId,
@@ -2016,6 +2041,67 @@ impl World {
             order: action.recorded(wire_unit, dotaoss_proto::QueueMode::Now)?,
         })
     }
+}
+
+/// The player seat whose hero body `unit` matches in `view`.
+///
+/// Reads `unit.owner` and compares `unit.hero` against the seat's hero. When `PlayerView.unit`
+/// is disclosed (own team or spectator), requires that handle so illusions or extra hero bodies
+/// are never confused with the seat's main hero; when `PlayerView.unit` is withheld (enemies),
+/// matches any visible non-illusion hero body owned by that seat.
+#[must_use]
+pub(crate) fn seat_of<'a>(
+    view: &'a WorldView,
+    unit: &UnitView,
+) -> Option<&'a dotaoss_proto::PlayerView> {
+    if unit.is_illusion {
+        return None;
+    }
+    if let Some(slot) = unit.owner {
+        let player = view.player(slot)?;
+        if player.unit == Some(unit.id) {
+            return Some(player);
+        }
+        return (player.unit.is_none()
+            && player.respawn_left.is_zero()
+            && unit.hero == Some(player.hero)
+            && unit.team == player.team)
+            .then_some(player);
+    }
+    view.players
+        .iter()
+        .find(|player| player.unit == Some(unit.id))
+}
+
+/// Every visible hero body belonging to `seat` in `view`.
+///
+/// When `PlayerView.unit` is disclosed, yields at most that single hero body. When
+/// `PlayerView.unit` is withheld (enemies), yields every visible non-illusion hero body owned by
+/// `seat` matching its hero — which may be zero, one, or several when illusions are present.
+pub(crate) fn bodies_of(view: &WorldView, seat: SlotId) -> impl Iterator<Item = &UnitView> {
+    let player = view.player(seat);
+    view.units.iter().filter(move |unit| {
+        let Some(player) = player else {
+            return false;
+        };
+        if let Some(id) = player.unit {
+            return unit.id == id;
+        }
+        player.respawn_left.is_zero()
+            && !unit.is_illusion
+            && unit.owner == Some(seat)
+            && unit.hero == Some(player.hero)
+            && unit.team == player.team
+    })
+}
+
+/// The unique visible hero body of `seat` in `view`, or `None` when none or more than one body
+/// matches (such as an enemy hero alongside indistinguishable illusions).
+#[must_use]
+pub(crate) fn only_body(view: &WorldView, seat: SlotId) -> Option<&UnitView> {
+    let mut bodies = bodies_of(view, seat);
+    let body = bodies.next()?;
+    bodies.next().is_none().then_some(body)
 }
 
 pub(crate) fn own_hero_entity(view: &WorldView, seat: SlotId) -> Option<EntityId> {
@@ -3578,5 +3664,167 @@ mod tests {
         let bad_profile = parse_visual_lifts_from(&bad_profile_input)
             .expect_err("unknown lift profile must error");
         assert_eq!(bad_profile.line, 1);
+    }
+
+    #[test]
+    fn seat_of_and_bodies_of_match_enemy_by_owner_and_reject_ambiguous_or_non_hero_bodies() {
+        let rad_slot = SlotId::of::<0>();
+        let dire_slot = SlotId::of::<1>();
+        let rad_hero = dotaoss_core::HEROES[0].id;
+        let dire_hero = dotaoss_core::HEROES[1].id;
+        let other_hero = dotaoss_core::HEROES[2].id;
+
+        let own_real_id = EntityId::new(10, 1);
+        let own_ill_id = EntityId::new(11, 1);
+        let enemy_a_id = EntityId::new(20, 1);
+        let enemy_b_id = EntityId::new(21, 1);
+        let enemy_summon_id = EntityId::new(22, 1);
+        let enemy_wrong_hero_id = EntityId::new(23, 1);
+
+        let own_real = test_unit(
+            own_real_id,
+            dotaoss_proto::UnitKind::Hero,
+            Team::Radiant,
+            Some(rad_hero),
+            rad_slot,
+            vec![],
+            vec![],
+        );
+        let mut own_ill = test_unit(
+            own_ill_id,
+            dotaoss_proto::UnitKind::Hero,
+            Team::Radiant,
+            Some(rad_hero),
+            rad_slot,
+            vec![],
+            vec![],
+        );
+        own_ill.is_illusion = true;
+
+        let enemy_a = test_unit(
+            enemy_a_id,
+            dotaoss_proto::UnitKind::Hero,
+            Team::Dire,
+            Some(dire_hero),
+            dire_slot,
+            vec![],
+            vec![],
+        );
+        let enemy_b = test_unit(
+            enemy_b_id,
+            dotaoss_proto::UnitKind::Hero,
+            Team::Dire,
+            Some(dire_hero),
+            dire_slot,
+            vec![],
+            vec![],
+        );
+        let enemy_summon = test_unit(
+            enemy_summon_id,
+            dotaoss_proto::UnitKind::Summon,
+            Team::Dire,
+            None,
+            dire_slot,
+            vec![],
+            vec![],
+        );
+        let enemy_wrong_hero = test_unit(
+            enemy_wrong_hero_id,
+            dotaoss_proto::UnitKind::Hero,
+            Team::Dire,
+            Some(other_hero),
+            dire_slot,
+            vec![],
+            vec![],
+        );
+
+        let players = vec![
+            test_player(rad_slot, Team::Radiant, rad_hero, Some(own_real_id)),
+            test_player(dire_slot, Team::Dire, dire_hero, None),
+        ];
+
+        // Single visible enemy hero alongside its summon and a mismatched hero under the same owner.
+        let single_view = WorldView {
+            viewer: Some(Team::Radiant),
+            players: players.clone(),
+            units: vec![
+                own_real.clone(),
+                own_ill.clone(),
+                enemy_a.clone(),
+                enemy_summon.clone(),
+                enemy_wrong_hero.clone(),
+            ],
+            ..WorldView::default()
+        };
+        assert_eq!(
+            seat_of(&single_view, &own_real).map(|p| p.slot),
+            Some(rad_slot)
+        );
+        assert_eq!(seat_of(&single_view, &own_ill), None);
+        assert_eq!(
+            seat_of(&single_view, &enemy_a).map(|p| p.slot),
+            Some(dire_slot)
+        );
+        assert_eq!(seat_of(&single_view, &enemy_summon), None);
+        assert_eq!(seat_of(&single_view, &enemy_wrong_hero), None);
+        assert_eq!(
+            bodies_of(&single_view, rad_slot)
+                .map(|u| u.id)
+                .collect::<Vec<_>>(),
+            vec![own_real_id]
+        );
+        assert_eq!(
+            bodies_of(&single_view, dire_slot)
+                .map(|u| u.id)
+                .collect::<Vec<_>>(),
+            vec![enemy_a_id]
+        );
+        assert_eq!(
+            only_body(&single_view, dire_slot).map(|u| u.id),
+            Some(enemy_a_id)
+        );
+
+        // Enemy with two indistinguishable hero bodies: bodies_of yields both, only_body takes none.
+        let multi_view = WorldView {
+            viewer: Some(Team::Radiant),
+            players,
+            units: vec![own_real, own_ill, enemy_a, enemy_b],
+            ..WorldView::default()
+        };
+        assert_eq!(
+            bodies_of(&multi_view, dire_slot)
+                .map(|u| u.id)
+                .collect::<Vec<_>>(),
+            vec![enemy_a_id, enemy_b_id]
+        );
+        assert_eq!(only_body(&multi_view, dire_slot), None);
+        assert_eq!(
+            only_body(&multi_view, rad_slot).map(|u| u.id),
+            Some(own_real_id)
+        );
+
+        // Dead enemy hero with a lingering illusion body: respawn_left > 0 proves no living hero body exists.
+        let mut dead_dire = test_player(dire_slot, Team::Dire, dire_hero, None);
+        dead_dire.respawn_left = dotaoss_proto::Ticks::new(300);
+        let dead_view = WorldView {
+            viewer: Some(Team::Radiant),
+            players: vec![
+                test_player(rad_slot, Team::Radiant, rad_hero, Some(own_real_id)),
+                dead_dire,
+            ],
+            units: vec![test_unit(
+                enemy_a_id,
+                dotaoss_proto::UnitKind::Hero,
+                Team::Dire,
+                Some(dire_hero),
+                dire_slot,
+                vec![],
+                vec![],
+            )],
+            ..WorldView::default()
+        };
+        assert_eq!(seat_of(&dead_view, &dead_view.units[0]), None);
+        assert_eq!(bodies_of(&dead_view, dire_slot).count(), 0);
+        assert_eq!(only_body(&dead_view, dire_slot), None);
     }
 }

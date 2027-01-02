@@ -452,7 +452,10 @@ impl Scene {
 
     /// The seat a hero's body belongs to, even once it has fallen.
     pub fn seat_of(&self, view: &WorldView, id: EntityId) -> Option<(SlotId, Team)> {
-        let shown = view.players.iter().find(|p| p.unit == Some(id));
+        let shown = view
+            .unit(id)
+            .and_then(|unit| crate::world::seat_of(view, unit))
+            .or_else(|| view.players.iter().find(|p| p.unit == Some(id)));
         shown
             .map(|p| (p.slot, p.team))
             .or_else(|| self.seats.get(&id).copied())

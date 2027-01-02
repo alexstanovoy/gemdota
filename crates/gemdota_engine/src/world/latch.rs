@@ -130,10 +130,7 @@ pub(super) fn held(table: &LatchTable, view: &WorldView, unit: &UnitView) -> Opt
     let distance = match distance {
         Distance::Units(units) => units,
         Distance::Value(name) => {
-            let caster = unit
-                .owner
-                .and_then(|slot| view.player(slot)?.unit)
-                .and_then(|id| view.unit(id));
+            let caster = unit.owner.and_then(|slot| super::only_body(view, slot));
             let growth = caster.map_or_else(Growth::default, |u| Growth::of(view, u.id));
             let level = caster.and_then(|u| match with {
                 Inflictor::Ability(id) => u.abilities.iter().find(|a| a.id == id)?.level,

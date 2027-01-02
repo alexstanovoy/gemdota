@@ -40,7 +40,11 @@ impl CueSubject {
     #[must_use]
     pub fn of(event: &EventKind, view: &WorldView) -> Self {
         use EventKind as E;
-        let who = |slot| view.player(slot).and_then(|p| p.unit);
+        let who = |slot| {
+            view.player(slot)?
+                .unit
+                .or_else(|| crate::world::only_body(view, slot).map(|unit| unit.id))
+        };
         let plain = |of, by, on, at| Self::new(of, by, on, at, None);
         let item = |id| Some(Inflictor::Item(id));
         match event {
@@ -887,5 +891,59 @@ mod tests {
                 None
             )
         );
+    }
+
+    #[test]
+    fn slot_events_match_enemy_body_by_owner_and_take_none_when_ambiguous() {
+        let slot = SlotId::of::<5>();
+        let hero = dotaoss_core::HEROES[0].id;
+        let body_a = EntityId::new(40, 1);
+        let body_b = EntityId::new(41, 1);
+        let make_enemy = |id| UnitView {
+            team: Team::Dire,
+            hero: Some(hero),
+            owner: Some(slot),
+            ..test_unit(id, AbilityId(1), 1)
+        };
+        let enemy_player = PlayerView {
+            slot,
+            team: Team::Dire,
+            hero,
+            unit: None,
+            level: 1,
+            kills: 0,
+            deaths: 0,
+            assists: 0,
+            respawn_left: dotaoss_proto::Ticks::ZERO,
+            seen_at: None,
+            bought_back_at: None,
+            abandoned: false,
+            connected: true,
+            own: None,
+        };
+        let tp = EventKind::Teleported { slot, landed: true };
+        let taken = EventKind::ItemTaken {
+            item: ItemId::AEGIS,
+            by: slot,
+            team: Team::Dire,
+        };
+
+        let single = WorldView {
+            viewer: Some(Team::Radiant),
+            players: vec![enemy_player.clone()],
+            units: vec![make_enemy(body_a)],
+            ..WorldView::default()
+        };
+        assert_eq!(CueSubject::of(&tp, &single).by, Some(body_a));
+        assert_eq!(CueSubject::of(&taken, &single).by, Some(body_a));
+
+        let ambiguous = WorldView {
+            viewer: Some(Team::Radiant),
+            players: vec![enemy_player],
+            units: vec![make_enemy(body_a), make_enemy(body_b)],
+            ..WorldView::default()
+        };
+        assert_eq!(CueSubject::of(&tp, &ambiguous).by, None);
+        assert_eq!(CueSubject::of(&taken, &ambiguous).by, None);
     }
 }

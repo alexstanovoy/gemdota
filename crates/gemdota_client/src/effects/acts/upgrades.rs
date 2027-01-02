@@ -18,10 +18,11 @@ impl EffectStage {
             .of(Trigger::Bought, Subject::Item(dotaoss_core::SCEPTER_ITEM))
             .is_empty();
         for player in figures.around.frame.players() {
-            let unit_scepter = player
-                .unit
-                .and_then(|id| figures.unit(Some(id)))
-                .is_some_and(|u| u.upgrades.scepter);
+            let unit_scepter = figures
+                .around
+                .frame
+                .bodies_of(player.slot)
+                .any(|u| u.observation().upgrades.scepter);
             let has_scepter = unit_scepter || player.upgrades().is_some_and(|u| u.scepter_blessing);
             let has_shard = player.upgrades().is_some_and(|u| u.shard);
             let seen = self.known_upgrades.entry(player.slot).or_default();
@@ -31,14 +32,14 @@ impl EffectStage {
                 seen.0 |= has_scepter;
             }
             seen.1 |= has_shard;
-            let Some(unit_id) = player.unit else {
-                continue;
-            };
-            if newly_scepter {
-                acquired.push((unit_id, dotaoss_core::SCEPTER_ITEM));
-            }
-            if newly_shard {
-                acquired.push((unit_id, dotaoss_core::SHARD_ITEM));
+            for body in figures.around.frame.bodies_of(player.slot) {
+                let unit_id = body.observation().id;
+                if newly_scepter {
+                    acquired.push((unit_id, dotaoss_core::SCEPTER_ITEM));
+                }
+                if newly_shard {
+                    acquired.push((unit_id, dotaoss_core::SHARD_ITEM));
+                }
             }
         }
         for (unit_id, item) in acquired {

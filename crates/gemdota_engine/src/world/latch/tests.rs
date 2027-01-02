@@ -226,3 +226,88 @@ fn latches_table_errors_with_file_and_line_on_malformed_rows() {
         LatchTable::parse_table("weaver_the_swarm\t64\n").expect_err("short latch row must error");
     assert_eq!(short.line, 1);
 }
+
+#[test]
+fn value_distance_resolves_enemy_caster_by_owner_when_player_unit_is_absent() {
+    use dotaoss_proto::{AbilityView, Aim, PlayerView, Ticks};
+
+    let table = LatchTable::parse_table("grimstroke_ink_creature\t$pop_damage\t-\t-\n")
+        .expect("value latch row");
+    let with = ability("grimstroke_ink_creature");
+    let Inflictor::Ability(ab_id) = with else {
+        unreachable!();
+    };
+    let grim = dotaoss_core::HEROES[0].id;
+    let slot = SlotId::of::<5>();
+    let make_caster = |id| UnitView {
+        hero: Some(grim),
+        abilities: vec![AbilityView {
+            id: ab_id,
+            level: Some(3),
+            max_level: 4,
+            aim: Aim::Unit,
+            passive: false,
+            on: false,
+            own: None,
+        }],
+        ..hero(id, Team::Dire, 5)
+    };
+    let host = UnitView {
+        pos: Vec2::ZERO,
+        facing: Angle::default(),
+        effects: vec![worn(with, Some(CASTER))],
+        ..hero(HOST, Team::Radiant, 0)
+    };
+    let mut latched = let_go(LATCHED, with, [4, 0]);
+    latched.host = Some(HOST);
+    let enemy_player = PlayerView {
+        slot,
+        team: Team::Dire,
+        hero: grim,
+        unit: None,
+        level: 5,
+        kills: 0,
+        deaths: 0,
+        assists: 0,
+        respawn_left: Ticks::ZERO,
+        seen_at: None,
+        bought_back_at: None,
+        abandoned: false,
+        connected: true,
+        own: None,
+    };
+
+    // Single visible enemy body with PlayerView.unit hidden: resolves level-3 value (280).
+    let single = WorldView {
+        viewer: Some(Team::Radiant),
+        players: vec![enemy_player.clone()],
+        units: vec![host.clone(), make_caster(CASTER), latched.clone()],
+        ..WorldView::default()
+    };
+    let hold_single = held(&table, &single, single.unit(LATCHED).expect("latched"))
+        .expect("single enemy caster hold");
+    assert_eq!(
+        hold_single.place,
+        dotaoss_core::point_ahead(Vec2::ZERO, Angle::default(), Fixed::from_int(280)),
+        "single visible enemy body resolves caster ability level when PlayerView.unit is None"
+    );
+
+    // Two visible enemy bodies (hero + indistinguishable illusion): ambiguous, takes none (level-1 default 120).
+    let ambiguous = WorldView {
+        viewer: Some(Team::Radiant),
+        players: vec![enemy_player],
+        units: vec![host, make_caster(CASTER), make_caster(STRANGER), latched],
+        ..WorldView::default()
+    };
+    let hold_ambiguous = held(
+        &table,
+        &ambiguous,
+        ambiguous.unit(LATCHED).expect("latched"),
+    )
+    .expect("ambiguous enemy caster hold");
+    assert_eq!(
+        hold_ambiguous.place,
+        dotaoss_core::point_ahead(Vec2::ZERO, Angle::default(), Fixed::from_int(120)),
+        "multiple visible enemy bodies must not guess a single caster"
+    );
+}

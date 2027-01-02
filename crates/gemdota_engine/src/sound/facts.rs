@@ -1206,7 +1206,7 @@ impl Tick<'_> {
         let scroll = ItemId::TOWN_PORTAL_SCROLL;
         let view = self.view;
         for teleport in &view.teleports {
-            let unit = view.player(teleport.slot).and_then(|p| p.unit);
+            let unit = crate::world::only_body(view, teleport.slot).map(|unit| unit.id);
             let from = self.desk.item(scroll, Trigger::ChannelOrigin);
             if let (Some(hook), Some(unit)) = (from, unit) {
                 let origins = self.at_unit(unit);
@@ -1289,7 +1289,8 @@ impl Tick<'_> {
             };
             // Both sides are told who took a public item, even one used up at once.
             let taker = self.digest.taken.get(&item);
-            let taker = taker.and_then(|slot| view.player(*slot)?.unit);
+            let taker =
+                taker.and_then(|slot| crate::world::only_body(view, *slot).map(|unit| unit.id));
             if let Some(unit) = taker.or_else(|| Some(heroes().find(holds)?.id)) {
                 let origins = self.at_unit(unit);
                 self.world("ItemTaken", self.moment_of(id), origins)?;

@@ -77,6 +77,8 @@ fn conjured(event: &EventKind) -> Option<(EntityId, AbilityId)> {
 fn is_followed(view: &WorldView, id: EntityId) -> bool {
     match view.unit(id) {
         Some(unit) => unit.abilities.iter().any(|slot| Orbs::is_orb(slot.id)),
-        None => view.players.iter().any(|player| player.unit == Some(id)),
+        None => view.players.iter().any(|player| {
+            view.viewer.is_none_or(|team| player.team == team) && player.unit == Some(id)
+        }),
     }
 }
