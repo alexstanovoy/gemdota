@@ -3643,7 +3643,8 @@ fn furion_teleportation_is_heard_at_both_ends() {
                 grows.push((place, end_at.map(|finish| finish.saturating_sub(at))));
             }
             "Hero_Furion.Teleport_Disappear" => {
-                disappear.get_or_insert(place);
+                let ends = stops.get(&start.id).copied().unwrap_or(end.0);
+                disappear.get_or_insert(resolve(ends, start.source));
             }
             "Hero_Furion.Teleport_Appear" => {
                 appear.get_or_insert(place);
