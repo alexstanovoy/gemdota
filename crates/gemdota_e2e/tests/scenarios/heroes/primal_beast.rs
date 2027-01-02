@@ -20,7 +20,7 @@ fn apart(point: [f32; 3], unit: &UnitView) -> f32 {
 }
 
 #[test]
-#[ignore = "red: GD-G16-021: Rock Throw flight lacks control point 2 speed so the boulder is not drawn in flight"]
+#[ignore = "red: GD-G16-021: Rock Throw flight lacks control point 2 speed"]
 fn rock_throw_shows_the_boulder_in_flight() {
     let mut duel = Duel::against(HeroId::PRIMAL_BEAST, HeroId::AXE, [900, 0]);
     duel.cheat(Cheat::ToggleUpgrade { scepter: false });
