@@ -1222,11 +1222,11 @@ mod chromium {
     }
 }
 
-/// Invoker's Deafening Blast pushes Axe back, lets him finish flailing cleanly, and allows him to
-/// walk and cast normally afterward.
+/// Invoker's Deafening Blast pushes Axe back, lets him finish flailing cleanly even when he
+/// tries to walk away mid-push, and allows him to walk and cast normally afterward.
 #[test]
 fn deafening_blast_knocks_back_and_lets_the_victim_act_again() {
-    use super::bodies::stage::Stage;
+    use super::bodies::stage::{Film, Stage};
 
     let mut stage = Stage::against(HeroId::INVOKER, HeroId::AXE, [300, 0]);
     let axe = stage.foe().id;
@@ -1242,13 +1242,24 @@ fn deafening_blast_knocks_back_and_lets_the_victim_act_again() {
     stage.ticks(10);
     stage.forget();
     let start_pos = stage.unit(axe).pos;
+    let dist_from = |a: Vec2, b: Vec2| {
+        ((a.x.raw - b.x.raw) as f32 / 65536.0).hypot((a.y.raw - b.y.raw) as f32 / 65536.0)
+    };
     stage.cast("invoker_deafening_blast", Target::Pos(start_pos));
-    let film = stage.film_ticks(90);
+    let mut film = Film::default();
+    let mut peak_push = 0.0_f32;
+    for tick in 1..=90 {
+        if tick == 14 {
+            // Order Axe to walk back away from the push aim mid-knockback so any push lacking a
+            // duration clock gets stuck dragging and flailing him indefinitely.
+            let retreat = start_pos + Vec2::from_ints(-400, 0);
+            stage.select(axe);
+            stage.order(Action::Move(retreat));
+        }
+        stage.record_ticks(1, &mut film);
+        peak_push = peak_push.max(dist_from(stage.unit(axe).pos, start_pos));
+    }
     stage.expect_aloud(0.05);
-    let pushed_pos = stage.unit(axe).pos;
-    let dx = (pushed_pos.x.raw - start_pos.x.raw) as f32 / 65536.0;
-    let dy = (pushed_pos.y.raw - start_pos.y.raw) as f32 / 65536.0;
-    let pushed_dist = dx.hypot(dy);
     let flailed = film.played(axe, "flail");
     let seq_after = stage
         .screen
@@ -1258,25 +1269,24 @@ fn deafening_blast_knocks_back_and_lets_the_victim_act_again() {
         .sequence(axe)
         .unwrap_or("")
         .to_owned();
-    let walk_to = pushed_pos + Vec2::from_ints(300, 0);
+    let after_pos = stage.unit(axe).pos;
+    let walk_to = after_pos + Vec2::from_ints(300, 0);
     stage.select(axe);
     stage.order(Action::Move(walk_to));
     stage.ticks(25);
-    let walked_pos = stage.unit(axe).pos;
-    let moved = ((walked_pos.x.raw - pushed_pos.x.raw) as f32 / 65536.0)
-        .hypot((walked_pos.y.raw - pushed_pos.y.raw) as f32 / 65536.0);
+    let moved = dist_from(stage.unit(axe).pos, after_pos);
     stage.cast_by(axe, "axe_berserkers_call", Target::None);
     let call_film = stage.film_ticks(30);
     expect(
         (
-            pushed_dist > 100.0,
+            peak_push > 100.0,
             flailed,
             !seq_after.contains("flail"),
             moved > 50.0,
             call_film.saw("axe_beserkers_call_owner"),
         ),
         Expected::contract(
-            "Deafening Blast knocks back, flails temporarily, then lets the target move and cast",
+            "Deafening Blast knocks back, finishes flailing on time even when the victim walks away mid-push, and lets the victim move and cast",
             (true, true, true, true, true),
         ),
     );
@@ -1311,7 +1321,7 @@ fn a_glacier_lifts_her() {
     );
 }
 
-/// The game lifts the body alone: the storm stands on the ground beneath it.
+/// The game lifts the body alone: the storm, shadow, and selection ring stand on the ground beneath it.
 #[test]
 #[ignore = "red: GD-G06-011: the storm is lifted together with who is in it, and leaves the screen"]
 fn a_cyclone_rises_from_the_ground_beneath_who_it_lifts() {
@@ -1324,33 +1334,65 @@ fn a_cyclone_rises_from_the_ground_beneath_who_it_lifts() {
         ("item_cyclone", foe, "modifier_eul_cyclone"),
         ("item_wind_waker", own, "modifier_wind_waker"),
     ];
+    let has_ground_shadow = |stage: &Stage, place: Vec2| -> bool {
+        let [cx, cy] = stage.pixel_of(place, 0);
+        let [width, height] = stage.screen.size;
+        let x0 = cx.saturating_sub(70) as usize;
+        let y0 = cy.saturating_sub(70) as usize;
+        let w = (cx + 70).min(width).saturating_sub(x0 as u32) as usize;
+        let h = (cy + 70).min(height).saturating_sub(y0 as u32) as usize;
+        let px = stage.screen.colours([x0, y0, w.max(1), h.max(1)]);
+        let mut lumas: Vec<u32> = px
+            .iter()
+            .map(|&[r, g, b]| (30 * u32::from(r) + 59 * u32::from(g) + 11 * u32::from(b)) / 100)
+            .collect();
+        lumas.sort_unstable();
+        let p10 = lumas[lumas.len() / 10];
+        let median = lumas[lumas.len() / 2];
+        p10 + 12 < median
+    };
     let results = uses.map(|(item, whom, effect)| {
         stage.give(item);
         stage.ticks(10);
         stage.forget();
         stage.cast(item, Target::Unit(whom));
+        stage.select(whom);
         stage.ticks(30);
         let is_up = stage.wears(whom, effect);
-        let storms = stage.effects("items_fx/cyclone");
-        let foot = storms.first().expect("a cyclone storm").points[0][2];
+        let whom_pos = stage.unit(whom).pos;
         let ground = stage
             .screen
             .presenter
             .client()
             .terrain()
-            .height_at(stage.unit(whom).pos)
+            .height_at(whom_pos)
             .to_f32();
+        let storms = stage.effects("items_fx/cyclone");
+        let foot = storms.first().expect("a cyclone storm").points[0][2];
         let gap = (foot - ground).abs();
+        let ring_on_ground = stage
+            .effects("selected_ring.vpcf")
+            .iter()
+            .any(|ring| (ring.points[0][2] - ground).abs() < 32.0);
+        let shadow_on_ground = has_ground_shadow(&stage, whom_pos);
         let heard = stage.heard("DOTA_Item.Cyclone.Activate");
         let loud = stage.peak() > 0.05;
+        stage.select(own);
         stage.ticks(90);
-        (is_up, gap < 32.0, heard, loud)
+        (
+            is_up,
+            gap < 32.0,
+            ring_on_ground,
+            shadow_on_ground,
+            heard,
+            loud,
+        )
     });
     expect(
         results,
         Expected::contract(
-            "whoever is cycloned is lifted while the storm foot stays on the ground, heard once",
-            [(true, true, 1, true); 2],
+            "whoever is cycloned is lifted while the storm foot, selection ring, and shadow stay on the ground, heard once",
+            [(true, true, true, true, 1, true); 2],
         ),
     );
 }

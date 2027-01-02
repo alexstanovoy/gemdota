@@ -535,14 +535,15 @@ fn radiant_lane_grass_keeps_its_daylight_tone_and_blades() {
         .count()
         * 100
         / lumas.len();
+    // Measured daylight Radiant turf baseline: mean_luma = 133, green_dominant = 84%, blade_edges = 10%.
     hold(
         "grass stays within natural cloud-free daylight brightness",
-        (95..=165).contains(&mean_luma),
+        (115..=155).contains(&mean_luma),
         mean_luma,
     );
     hold(
         "turf stays lush green",
-        green_dominant >= 50,
+        green_dominant >= 70,
         green_dominant,
     );
     hold("blades remain crisp", blade_edges >= 10, blade_edges);
@@ -921,11 +922,11 @@ fn whom_lich_gazes_at_turns_blue() {
     stage.expect_aloud(0.05);
     expect(
         (
-            film.saw("lich_gaze"),
+            film.drawn_whole("lich_gaze") > 0,
             stage.heard("Hero_Lich.SinisterGaze.Target") > 0,
         ),
         Expected::contract(
-            "Sinister Gaze is drawn and heard on the enemy",
+            "Sinister Gaze is drawn whole and heard on the enemy",
             (true, true),
         ),
     );
