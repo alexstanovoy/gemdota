@@ -229,6 +229,28 @@ fn sand_king_epicenter_quakes_as_far_as_it_reaches() {
     );
 }
 
+fn drawn_quake_ids(duel: &Duel) -> Vec<u64> {
+    let now = duel
+        .screen
+        .presenter
+        .last_capture_meta()
+        .map_or(0, |last| last.game_micros);
+    let live = duel
+        .screen
+        .presenter
+        .client()
+        .live_effects()
+        .filter(|effect| effect.start.at.micros() <= now);
+    let snapshots = duel.screen.presenter.effect_snapshots();
+    live.zip(snapshots)
+        .filter(|(_, fx)| {
+            fx.root.contains("sandking_epicenter.vpcf")
+                && fx.draws.iter().any(|draw| draw.count > 0)
+        })
+        .map(|(effect, _)| effect.start.id.get())
+        .collect()
+}
+
 #[test]
 #[ignore = "red: GD-G18-033: an Epicenter that strikes nobody draws no quakes"]
 fn sand_king_epicenter_is_seen_where_nobody_stands() {
@@ -242,14 +264,10 @@ fn sand_king_epicenter_is_seen_where_nobody_stands() {
     duel.screen.forget();
     let before = duel.screen.picture();
     duel.cast("sandking_epicenter", Aim::Nobody);
-    let mut quakes = BTreeSet::new();
+    let mut alone_quakes = BTreeSet::new();
     for _ in 0..270 {
         duel.ticks(1);
-        for fx in duel.screen.effects("sandking_epicenter.vpcf") {
-            if fx.draws.iter().any(|draw| draw.count > 0) {
-                quakes.insert(fx.started_micros);
-            }
-        }
+        alone_quakes.extend(drawn_quake_ids(&duel));
     }
     let diff = changed(&before, &duel.screen.picture());
     expect(
@@ -258,13 +276,41 @@ fn sand_king_epicenter_is_seen_where_nobody_stands() {
             duel.screen.heard("Ability.SandKing_Epicenter.spell") > 0,
             duel.screen.peak() > 0.05,
         ),
-        Expected::contract("Epicenter cast is seen and heard", (true, true, true)),
+        Expected::contract("Epicenter cast alone is seen and heard", (true, true, true)),
+    );
+    duel.summon(HeroId::AXE, true, [300, 0]);
+    duel.summon(HeroId::AXE, true, [-300, 0]);
+    duel.cheat(Cheat::LevelBots { count: 29 });
+    duel.ticks(60);
+    duel.screen.forget();
+    let before_crowded = duel.screen.picture();
+    duel.cast("sandking_epicenter", Aim::Nobody);
+    let mut crowded_quakes = BTreeSet::new();
+    for _ in 0..270 {
+        duel.ticks(1);
+        for id in drawn_quake_ids(&duel) {
+            if !alone_quakes.contains(&id) {
+                crowded_quakes.insert(id);
+            }
+        }
+    }
+    let diff_crowded = changed(&before_crowded, &duel.screen.picture());
+    expect(
+        (
+            diff_crowded > 200,
+            duel.screen.heard("Ability.SandKing_Epicenter.spell") > 0,
+            duel.screen.peak() > 0.05,
+        ),
+        Expected::contract(
+            "Epicenter cast with two enemies is seen and heard",
+            (true, true, true),
+        ),
     );
     expect(
-        quakes.len(),
+        (alone_quakes.len(), crowded_quakes.len()),
         Expected::contract(
-            "every script pulse draws a quake with nobody nearby",
-            pulses,
+            "every script pulse draws one quake, whether alone or with two enemies in range",
+            (pulses, pulses),
         ),
     );
 }
