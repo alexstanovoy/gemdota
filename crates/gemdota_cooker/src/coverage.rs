@@ -255,7 +255,10 @@ pub struct ParticleCoverage {
     pub max_deprecated: usize,
     pub max_seasonal: usize,
     pub max_missing_ops: usize,
+    pub max_bound_missing_ops: usize,
+    pub max_unread_settings: usize,
     pub rows: BTreeMap<String, ParticleCoverageRow>,
+    pub unread_settings: BTreeMap<(String, String), String>,
 }
 
 impl ParticleCoverage {
@@ -268,6 +271,10 @@ impl ParticleCoverage {
         let mut max_deprecated = None;
         let mut max_seasonal = None;
         let mut max_missing_ops = None;
+        let mut max_bound_missing_ops = None;
+        let mut max_unread_settings = None;
+        let mut unread_settings = BTreeMap::new();
+        let mut previous_unread: Option<(String, String)> = None;
         for line in text.lines() {
             let trimmed = line.trim();
             let parse_u = |v: &str, name: &'static str| {
@@ -285,6 +292,34 @@ impl ParticleCoverage {
                 max_seasonal = Some(parse_u(v, "max_seasonal header")?);
             } else if let Some(v) = trimmed.strip_prefix("# max_missing_ops:") {
                 max_missing_ops = Some(parse_u(v, "max_missing_ops header")?);
+            } else if let Some(v) = trimmed.strip_prefix("# max_bound_missing_ops:") {
+                max_bound_missing_ops = Some(parse_u(v, "max_bound_missing_ops header")?);
+            } else if let Some(v) = trimmed.strip_prefix("# max_unread_settings:") {
+                max_unread_settings = Some(parse_u(v, "max_unread_settings header")?);
+            } else if let Some(rest) = line.strip_prefix("# unread_setting\t") {
+                let cols: Vec<&str> = rest.split('\t').collect();
+                let [class, member, reason] = cols.as_slice() else {
+                    return Err(Error::Invalid("unread_setting column count"));
+                };
+                let (class, member, reason) = (class.trim(), member.trim(), reason.trim());
+                if !class.starts_with("C_") || member.is_empty() {
+                    return Err(Error::Invalid("unread_setting class or member"));
+                }
+                if reason.len() < 8 || reason == "needs_triage" {
+                    return Err(Error::Invalid("empty or short unread_setting reason"));
+                }
+                let key = (class.to_owned(), member.to_owned());
+                if let Some(prev) = &previous_unread
+                    && *prev >= key
+                {
+                    return Err(Error::Invalid(
+                        "unread_setting rows must be strictly sorted and unique",
+                    ));
+                }
+                previous_unread = Some(key.clone());
+                if unread_settings.insert(key, reason.to_owned()).is_some() {
+                    return Err(Error::Duplicate);
+                }
             }
         }
         let tracked_systems =
@@ -298,6 +333,10 @@ impl ParticleCoverage {
         let max_seasonal = max_seasonal.ok_or(Error::Invalid("missing max_seasonal header"))?;
         let max_missing_ops =
             max_missing_ops.ok_or(Error::Invalid("missing max_missing_ops header"))?;
+        let max_bound_missing_ops =
+            max_bound_missing_ops.ok_or(Error::Invalid("missing max_bound_missing_ops header"))?;
+        let max_unread_settings =
+            max_unread_settings.ok_or(Error::Invalid("missing max_unread_settings header"))?;
 
         let mut rows = BTreeMap::new();
         let mut previous_path: Option<String> = None;
@@ -346,7 +385,10 @@ impl ParticleCoverage {
             max_deprecated,
             max_seasonal,
             max_missing_ops,
+            max_bound_missing_ops,
+            max_unread_settings,
             rows,
+            unread_settings,
         };
         report.verify_ceilings()?;
         Ok(report)
@@ -380,6 +422,13 @@ impl ParticleCoverage {
         )
         .expect("write");
         writeln!(out, "# max_missing_ops: {}", self.count_missing_ops()).expect("write");
+        writeln!(
+            out,
+            "# max_bound_missing_ops: {}",
+            self.count_bound_missing_ops()
+        )
+        .expect("write");
+        writeln!(out, "# max_unread_settings: {}", self.unread_settings.len()).expect("write");
         for (system, row) in &self.rows {
             writeln!(
                 out,
@@ -389,6 +438,9 @@ impl ParticleCoverage {
                 row.owner_or_reason
             )
             .expect("write");
+        }
+        for ((class, member), reason) in &self.unread_settings {
+            writeln!(out, "# unread_setting\t{class}\t{member}\t{reason}").expect("write");
         }
         out
     }
@@ -401,6 +453,13 @@ impl ParticleCoverage {
         self.rows
             .values()
             .filter(|r| !r.support.is_playable())
+            .count()
+    }
+
+    pub fn count_bound_missing_ops(&self) -> usize {
+        self.rows
+            .values()
+            .filter(|r| r.status == ParticleStatus::Bound && !r.support.is_playable())
             .count()
     }
 
@@ -435,6 +494,118 @@ impl ParticleCoverage {
                 "missing_ops count differs from max_missing_ops ceiling",
             ));
         }
+        if self.count_bound_missing_ops() != self.max_bound_missing_ops {
+            return Err(Error::Invalid(
+                "bound missing_ops count differs from max_bound_missing_ops ceiling",
+            ));
+        }
+        if self.unread_settings.len() != self.max_unread_settings {
+            return Err(Error::Invalid(
+                "unread_settings count differs from max_unread_settings ceiling",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify that the set of `bound` systems lacking an operator matches `observed` exactly
+    /// (both regressions and newly playable systems fail closed).
+    pub fn verify_bound_missing_ops(
+        &self,
+        observed: &BTreeSet<String>,
+    ) -> std::result::Result<(), String> {
+        let listed: BTreeSet<&String> = self
+            .rows
+            .iter()
+            .filter(|(_, row)| row.status == ParticleStatus::Bound && !row.support.is_playable())
+            .map(|(system, _)| system)
+            .collect();
+        let unbaselined: Vec<&String> = observed
+            .iter()
+            .filter(|system| !listed.contains(system))
+            .collect();
+        if !unbaselined.is_empty() {
+            let preview: Vec<&str> = unbaselined.iter().take(20).map(|s| s.as_str()).collect();
+            return Err(format!(
+                "bound particle missing-operator regression: {} bound system(s) lack an operator:\n  {}",
+                unbaselined.len(),
+                preview.join("\n  ")
+            ));
+        }
+        let stale: Vec<&String> = listed
+            .into_iter()
+            .filter(|system| !observed.contains(*system))
+            .collect();
+        if !stale.is_empty() {
+            let preview: Vec<&str> = stale.iter().take(20).map(|s| s.as_str()).collect();
+            return Err(format!(
+                "bound particle missing-operator ratchet: {} bound system(s) are now playable — shrink coverage/particles.tsv:\n  {}",
+                stale.len(),
+                preview.join("\n  ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify that every system in `required` (map entities, code references) stands in the ledger.
+    pub fn verify_required_systems(
+        &self,
+        required: &BTreeSet<String>,
+        source_label: &str,
+    ) -> std::result::Result<(), String> {
+        let missing: Vec<&String> = required
+            .iter()
+            .filter(|system| !self.rows.contains_key(*system))
+            .collect();
+        if !missing.is_empty() {
+            let preview: Vec<&str> = missing.iter().take(20).map(|s| s.as_str()).collect();
+            return Err(format!(
+                "{source_label}: {} system(s) missing from coverage/particles.tsv:\n  {}",
+                missing.len(),
+                preview.join("\n  ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// Verify exact set equality between observed unread stage settings and the shrink-only
+    /// baseline in `coverage/particles.tsv`.
+    pub fn verify_unread_settings(
+        &self,
+        observed: &BTreeSet<(String, String)>,
+    ) -> std::result::Result<(), String> {
+        let added: Vec<&(String, String)> = observed
+            .iter()
+            .filter(|key| !self.unread_settings.contains_key(*key))
+            .collect();
+        if !added.is_empty() {
+            let preview: Vec<String> = added
+                .iter()
+                .take(20)
+                .map(|(class, member)| format!("{class}\t{member}"))
+                .collect();
+            return Err(format!(
+                "unread stage settings regression: {} unread setting(s) missing from baseline:\n  {}",
+                added.len(),
+                preview.join("\n  ")
+            ));
+        }
+        let stale: Vec<&(String, String)> = self
+            .unread_settings
+            .keys()
+            .filter(|key| !observed.contains(*key))
+            .collect();
+        if !stale.is_empty() {
+            let preview: Vec<String> = stale
+                .iter()
+                .take(20)
+                .map(|(class, member)| format!("{class}\t{member}"))
+                .collect();
+            return Err(format!(
+                "unread stage settings ratchet: {} baseline entry/entries are now read or absent — shrink coverage/particles.tsv:\n  {}",
+                stale.len(),
+                preview.join("\n  ")
+            ));
+        }
         Ok(())
     }
 
@@ -466,8 +637,9 @@ impl ParticleCoverage {
     }
 
     /// Fail-closed monotonic ratchet between a previous and current `coverage/particles.tsv`:
-    /// no bound system may regress to unbound, no new unbound system may appear, ceilings may
-    /// only decrease, and no system may gain new missing operators.
+    /// no bound system may regress to unbound, no newly bound system may lack an operator, no new
+    /// unbound system may appear, ceilings may only decrease, no system may gain new missing
+    /// operators, and no new unread stage setting may enter the baseline.
     pub fn check(previous: &str, current: &str) -> Result<()> {
         let prev = Self::parse(previous)?;
         let curr = Self::parse(current)?;
@@ -476,6 +648,8 @@ impl ParticleCoverage {
             || curr.max_deprecated > prev.max_deprecated
             || curr.max_seasonal > prev.max_seasonal
             || curr.max_missing_ops > prev.max_missing_ops
+            || curr.max_bound_missing_ops > prev.max_bound_missing_ops
+            || curr.max_unread_settings > prev.max_unread_settings
         {
             return Err(Error::Invalid(
                 "particle coverage ratchet ceiling increased",
@@ -488,6 +662,12 @@ impl ParticleCoverage {
                 .ok_or(Error::Invalid("removed tracked particle from coverage"))?;
             if old.status == ParticleStatus::Bound && new.status != ParticleStatus::Bound {
                 return Err(Error::Invalid("bound particle regressed to unbound"));
+            }
+            if old.status != ParticleStatus::Bound
+                && new.status == ParticleStatus::Bound
+                && !new.support.is_playable()
+            {
+                return Err(Error::Invalid("bound particle lacks a particle operator"));
             }
             if old.status == ParticleStatus::UnboundNeeded
                 && matches!(
@@ -523,13 +703,25 @@ impl ParticleCoverage {
             }
         }
         for (system, new) in &curr.rows {
-            if !prev.rows.contains_key(system)
-                && matches!(
+            if !prev.rows.contains_key(system) {
+                if matches!(
                     new.status,
                     ParticleStatus::UnboundNeeded | ParticleStatus::UnboundOpen
-                )
-            {
-                return Err(Error::Invalid("new unbound particle added without binding"));
+                ) {
+                    return Err(Error::Invalid("new unbound particle added without binding"));
+                }
+                if new.status == ParticleStatus::Bound && !new.support.is_playable() {
+                    return Err(Error::Invalid(
+                        "new bound particle lacks a particle operator",
+                    ));
+                }
+            }
+        }
+        for key in curr.unread_settings.keys() {
+            if !prev.unread_settings.contains_key(key) {
+                return Err(Error::Invalid(
+                    "new unread particle stage setting added to baseline",
+                ));
             }
         }
         Ok(())
