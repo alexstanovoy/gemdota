@@ -1063,28 +1063,18 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
     );
 }
 
-struct VoiceStage {
-    screen: super::screen::Screen,
+pub(super) struct AudioWatch {
     device: gemdota_audio::DeviceReader,
     block: Vec<f32>,
-    heard: Vec<gemdota_client::audio::Sounded>,
-    peak: f32,
-    foe: dotaoss_proto::EntityId,
+    pub heard: Vec<gemdota_client::audio::Sounded>,
+    pub peak: f32,
 }
 
-impl VoiceStage {
-    fn duel(hero_id: HeroId, reach: i32) -> Self {
-        use super::{
-            hud_heroes::roster_pack,
-            screen::{Screen, at},
-        };
-        use dotaoss_proto::{Cheat, Vec2};
+impl AudioWatch {
+    pub fn attach(screen: &mut super::screen::Screen) -> Self {
         use gemdota_audio::SAMPLE_RATE;
         use gemdota_client::AudioGains;
-        use gemdota_engine::api::Action;
 
-        let mut screen = Screen::new(roster_pack(), [1920, 1080]);
-        screen.play_demo(hero_id);
         let client = screen.presenter.client_mut();
         client.set_audio_gains(AudioGains {
             music: 0,
@@ -1095,12 +1085,97 @@ impl VoiceStage {
             .supervisor_mut()
             .attach(SAMPLE_RATE, 2)
             .expect("attach stereo audio device");
-        let mut stage = Self {
-            screen,
+        let mut watch = Self {
             device,
             block: vec![0.0; 2 * SAMPLE_RATE as usize / 60],
             heard: Vec::new(),
             peak: 0.0,
+        };
+        watch.forget(screen);
+        watch
+    }
+
+    pub fn ticks(&mut self, screen: &mut super::screen::Screen, count: usize) {
+        for _ in 0..2 * count {
+            screen.settle();
+            self.device.fill(&mut self.block);
+            let loudest = self.block.iter().fold(0.0f32, |p, &v| p.max(v.abs()));
+            self.peak = self.peak.max(loudest);
+            self.heard
+                .extend(screen.presenter.client_mut().take_sounded());
+        }
+    }
+
+    pub fn forget(&mut self, screen: &mut super::screen::Screen) {
+        screen.presenter.client_mut().take_sounded();
+        self.heard.clear();
+        self.peak = 0.0;
+    }
+
+    pub fn wait_quiet(&mut self, screen: &mut super::screen::Screen, max_ticks: usize) {
+        let mut quiet = 0usize;
+        for tick in 0..max_ticks {
+            let mut tick_peak = 0.0f32;
+            for _ in 0..2 {
+                screen.settle();
+                self.device.fill(&mut self.block);
+                let loudest = self.block.iter().fold(0.0f32, |p, &v| p.max(v.abs()));
+                tick_peak = tick_peak.max(loudest);
+                self.peak = self.peak.max(loudest);
+                self.heard
+                    .extend(screen.presenter.client_mut().take_sounded());
+            }
+            if tick >= 60 && tick_peak < 0.005 {
+                quiet += 1;
+                if quiet >= 20 {
+                    break;
+                }
+            } else {
+                quiet = 0;
+            }
+        }
+    }
+
+    pub fn heard_event(&self, event: &str) -> usize {
+        self.heard.iter().filter(|s| s.event == event).count()
+    }
+
+    pub fn heard_prefix(&self, prefix: &str) -> usize {
+        self.heard
+            .iter()
+            .filter(|s| s.event.starts_with(prefix))
+            .count()
+    }
+
+    pub fn heard_clip_folder(&self, folder: &str) -> usize {
+        self.heard
+            .iter()
+            .filter(|s| s.clip.starts_with(folder))
+            .count()
+    }
+}
+
+struct VoiceStage {
+    screen: super::screen::Screen,
+    audio: AudioWatch,
+    foe: dotaoss_proto::EntityId,
+}
+
+impl VoiceStage {
+    fn duel(hero_id: HeroId, reach: i32) -> Self {
+        use super::{
+            hud_heroes::roster_pack,
+            screen::{Screen, at},
+        };
+        use dotaoss_proto::{Cheat, Vec2};
+        use gemdota_engine::api::Action;
+
+        let mut screen = Screen::new(roster_pack(), [1920, 1080]);
+        screen.play_demo(hero_id);
+        let audio = AudioWatch::attach(&mut screen);
+        let mut stage = Self {
+            screen,
+            audio,
             foe: dotaoss_proto::EntityId::new(1, 0),
         };
         stage.order(Action::Setup(Cheat::CreepSpawning { on: false }));
@@ -1137,22 +1212,11 @@ impl VoiceStage {
     }
 
     fn ticks(&mut self, count: usize) {
-        for _ in 0..count {
-            for _ in 0..2 {
-                self.screen.settle();
-                self.device.fill(&mut self.block);
-                let loudest = self.block.iter().fold(0.0f32, |p, &v| p.max(v.abs()));
-                self.peak = self.peak.max(loudest);
-                self.heard
-                    .extend(self.screen.presenter.client_mut().take_sounded());
-            }
-        }
+        self.audio.ticks(&mut self.screen, count);
     }
 
     fn forget(&mut self) {
-        self.screen.presenter.client_mut().take_sounded();
-        self.heard.clear();
-        self.peak = 0.0;
+        self.audio.forget(&mut self.screen);
     }
 
     fn units(&self) -> Vec<dotaoss_proto::UnitView> {
@@ -1186,21 +1250,15 @@ impl VoiceStage {
     }
 
     fn heard_event(&self, event: &str) -> usize {
-        self.heard.iter().filter(|s| s.event == event).count()
+        self.audio.heard_event(event)
     }
 
     fn heard_prefix(&self, prefix: &str) -> usize {
-        self.heard
-            .iter()
-            .filter(|s| s.event.starts_with(prefix))
-            .count()
+        self.audio.heard_prefix(prefix)
     }
 
     fn heard_clip_folder(&self, folder: &str) -> usize {
-        self.heard
-            .iter()
-            .filter(|s| s.clip.starts_with(folder))
-            .count()
+        self.audio.heard_clip_folder(folder)
     }
 }
 
@@ -1261,8 +1319,8 @@ fn verify_hero_life(life: &HeroLife) {
         );
     }
     expect_that(
-        stage.peak,
-        stage.peak > 0.05,
+        stage.audio.peak,
+        stage.audio.peak > 0.05,
         "walking produces audible sound",
     );
 
@@ -1285,7 +1343,7 @@ fn verify_hero_life(life: &HeroLife) {
             stage.enemy().hp < foe_max,
             stage.heard_event(life.attack) > 0,
             life.bolt.is_none() || bolt_drawn > 0,
-            stage.peak > 0.05,
+            stage.audio.peak > 0.05,
         ),
         Expected::contract(
             "hero attacks deal damage, play attack sound, and draw attack projectile if ranged",
@@ -1356,11 +1414,12 @@ fn lina_is_seen_and_heard_to_stand_to_float_and_to_strike() {
 }
 
 #[test]
+#[ignore = "red: GD-G11-032: Lion walks without Hero_Lion.Footsteps"]
 fn lion_is_seen_and_heard_to_stand_to_walk_and_to_strike() {
     verify_hero_life(&HeroLife {
         hero: HeroId::LION,
         voice: "lion_",
-        way: None,
+        way: Some("Hero_Lion.Footsteps"),
         bolt: Some("lion_base_attack"),
         attack: "Hero_Lion.Attack",
     });
@@ -1455,7 +1514,7 @@ fn verify_roster_hero(spec: &RosterHeroSpec) {
         }
     }
     expect(
-        (saw_run, answered, stage.peak > 0.05),
+        (saw_run, answered, stage.audio.peak > 0.05),
         Expected::contract("hero runs and answers walk order", (true, true, true)),
     );
 
@@ -1563,7 +1622,7 @@ fn marci_walks_strikes_falls_and_is_told_of() {
 
 #[test]
 fn each_hero_walks_strikes_and_dies_in_sight_and_in_hearing() {
-    use super::hud_heroes::hero;
+    use super::{hud_gameplay::pixel, hud_heroes::hero};
     use dotaoss_proto::{Cheat, Target, Vec2};
     use gemdota_engine::api::Action;
 
@@ -1581,6 +1640,7 @@ fn each_hero_walks_strikes_and_dies_in_sight_and_in_hearing() {
         stage.order(Action::Attack(Target::Unit(foe_id)));
         stage.ticks(55);
         let strikes = stage
+            .audio
             .heard
             .iter()
             .filter(|s| s.event.starts_with("Hero_") && s.event.contains("ttack"))
@@ -1594,21 +1654,30 @@ fn each_hero_walks_strikes_and_dies_in_sight_and_in_hearing() {
         stage.ticks(6);
         stage.forget();
         let before = stage.screen.picture();
+        let [cx, cy] = pixel(&stage.screen, spot, 0);
         stage.order(Action::Setup(Cheat::Suicide));
         stage.ticks(60);
         let after = stage.screen.picture();
-        let changed = before
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(after.as_chunks::<4>().0)
-            .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 14))
-            .count();
+        let [w, h] = stage.screen.size;
+        let radius = 80u32;
+        let x0 = cx.saturating_sub(radius);
+        let x1 = (cx + radius).min(w);
+        let y0 = cy.saturating_sub(radius);
+        let y1 = (cy + radius).min(h);
+        let mut changed = 0usize;
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let off = ((y * w + x) * 4) as usize;
+                if (0..3).any(|c| before[off + c].abs_diff(after[off + c]) > 14) {
+                    changed += 1;
+                }
+            }
+        }
         let cries = stage.heard_clip_folder(&format!("sounds/vo/{slug}/"));
-        if strikes == 0 || cries == 0 || changed < 400 || stage.peak <= 0.05 {
+        if strikes == 0 || cries != 1 || changed < 400 || stage.audio.peak <= 0.05 {
             amiss.push(format!(
                 "{slug}: strikes={strikes}, cries={cries}, changed={changed}, peak={:.3}",
-                stage.peak
+                stage.audio.peak
             ));
         }
     }

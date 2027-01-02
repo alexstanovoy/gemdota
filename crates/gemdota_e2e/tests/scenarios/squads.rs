@@ -1475,10 +1475,7 @@ mod chromium {
 
 #[test]
 fn tab_goes_through_chen_and_the_centaur_he_has_converted() {
-    use super::{
-        duel::{Aim, Duel},
-        hud_heroes::hero,
-    };
+    use super::{duel::Duel, hud_heroes::hero};
     use dotaoss_proto::{DemoUnit, NeutralId, Team};
     let mut duel = Duel::alone(hero("chen"));
     let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(300, 100);
@@ -1516,7 +1513,6 @@ fn tab_goes_through_chen_and_the_centaur_he_has_converted() {
         duel.ticks(1);
         persuasion_drawn = persuasion_drawn.max(duel.screen.drawn("chen_holy_persuasion"));
     }
-    let _ = Aim::Nobody;
     expect_that(
         persuasion_drawn,
         persuasion_drawn > 0,
