@@ -1,15 +1,22 @@
 //! What the HUD shows of the state of things: the faces of items, what is not ready yet, the box of a
 //! drag, and places that nobody has. The colours and the numbers were measured on build 7029.
 use super::{
-    hud_demo::{cell, find_cell, hero, item, open_shop, press, type_in, wait},
-    hud_heroes::{demo_of, expect_that, panel, place, place_of, texts},
+    duel::{Aim, Duel},
+    hud_demo::{cell, find_cell, hero, item, open_shop, press, take, type_in, wait},
+    hud_heroes::{
+        demo_of, expect_that, fresh_demo, hero as hero_by_slug, panel, place, place_of, step_ticks,
+        texts,
+    },
     screen::{Screen, at},
 };
-use dotaoss_proto::{AbilitySlot, Cheat, Fixed, HeroId, ItemSlot, ItemView, Target};
-use gemdota_engine::api::{Action, Gesture};
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, ActionPhase, Cheat, CheatMana, CheatVitals, ControlKind, Fixed, HeroId,
+    ItemSlot, ItemView, ModifierTicks, SlotId, Target, Vec2,
+};
+use gemdota_engine::api::{Action, Gesture, Input};
 use gemdota_present::{HostEvent, Modifiers};
 use gemdota_testkit::{Expected, Install, expect};
-use gemdota_ui::Ratio;
+use gemdota_ui::{Ratio, Ui};
 
 const NOWHERE: [u32; 2] = [960, 500];
 /// The keys of the slots of the bag.
@@ -839,4 +846,757 @@ fn the_tooltip_of_an_innate_ability_tells_its_cooldown_and_that_it_breaks() {
     let digits = screen.colours([x + 25, y, width - 25, height]);
     let most = digits.iter().map(|colour| colour[1]).max();
     expect_that(most, most > Some(210), "the cooldown is bright");
+}
+
+fn has_panel_class(ui: &Ui, path: &[&str], class: &str) -> bool {
+    let id = panel(ui, path);
+    ui.panel(id)
+        .expect("a panel")
+        .classes
+        .iter()
+        .any(|c| c == class)
+}
+
+fn four_stats(screen: &Screen) -> Vec<String> {
+    let mut all = texts(screen.ui(), &["stats"]);
+    all.truncate(4);
+    all
+}
+
+fn hero_dies_by_own_hand(slug: &str) -> (Duel, Vec<String>) {
+    let mut duel = Duel::alone(hero_by_slug(slug));
+    let alive = four_stats(&duel.screen);
+    duel.screen.forget();
+    duel.cheat(Cheat::Suicide);
+    duel.ticks(50);
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "hero death is heard aloud",
+    );
+    (duel, alive)
+}
+
+fn with_armlet_on() -> Duel {
+    let mut duel = Duel::alone(HeroId::HUSKAR);
+    duel.give("item_armlet");
+    duel.screen.forget();
+    duel.cast("item_armlet", Aim::Nobody);
+    duel.ticks(60);
+    duel.expect_heard(&[("DOTA_Item.Armlet.Activate", 1)]);
+    duel
+}
+
+fn razor_with_costs() -> (Screen, super::Permit) {
+    let gpu = super::gpu_permit();
+    let mut screen = fresh_demo(hero_by_slug("razor"));
+    screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    step_ticks(&mut screen, 2);
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    step_ticks(&mut screen, 150);
+    screen.forget();
+    (screen, gpu)
+}
+
+fn expect_refused_cast(screen: &mut Screen, word: &str, told_part: &str) {
+    step_ticks(screen, 150);
+    screen.forget();
+    let before = screen.picture();
+    let slot = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("hero")
+        .observation()
+        .abilities
+        .iter()
+        .position(|a| a.id == AbilityId::from_key("razor_plasma_field").expect("plasma field"))
+        .expect("plasma field slot");
+    let now = at(screen.now);
+    let stamp = screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    drop(screen.presenter.input(
+        now,
+        Input::Play(
+            stamp,
+            Action::Cast(AbilitySlot::new(slot as u8).expect("slot"), Target::None),
+        ),
+    ));
+    step_ticks(screen, 12);
+    let after = screen.picture();
+    let changed = before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<4>().0)
+        .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 12))
+        .count();
+    expect_that(
+        changed,
+        changed > 200,
+        "the refusal banner appears on screen",
+    );
+    let written: Vec<String> = texts(screen.ui(), &[])
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    expect_that(
+        &written,
+        written.iter().any(|t| t.contains(told_part)),
+        "the HUD tells why the spell was refused",
+    );
+    expect_that(
+        (word, screen.peak()),
+        screen.peak() > 0.05,
+        "the refusal is heard aloud",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-021: the attack and armour of a dead hero are filled with zeros"]
+fn a_dead_hero_keeps_its_attack_and_armour_on_the_bar() {
+    let (duel, alive) = hero_dies_by_own_hand("juggernaut");
+    expect(
+        alive.len(),
+        Expected::contract("all four stat numbers are shown while alive", 4),
+    );
+    expect_that(
+        &alive,
+        alive.iter().all(|text| text != "0"),
+        "none of the four live stats is zero",
+    );
+    expect(
+        four_stats(&duel.screen),
+        Expected::contract(
+            "a dead hero keeps its live attack and armour numbers",
+            alive,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-022: a dead hero is shown with no mana"]
+fn a_dead_hero_keeps_its_mana_on_the_bar() {
+    let (duel, _) = hero_dies_by_own_hand("jakiro");
+    let bars = texts(duel.screen.ui(), &["health_mana"]);
+    let empty = bars.iter().filter(|text| text.starts_with("0 /")).count();
+    expect_that(&bars, bars.len() > 3, "both health and mana bars are told");
+    expect(
+        (empty, &bars),
+        Expected::contract("only health is 0 while mana stays filled", (1, &bars)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-023: the slots of a dead hero lose the keys that cast them"]
+fn a_dead_hero_keeps_the_keys_on_its_slots() {
+    let mut duel = Duel::alone(hero_by_slug("jakiro"));
+    let ability_keys = |screen: &Screen| -> Vec<String> {
+        texts(screen.ui(), &["abilities"])
+            .into_iter()
+            .filter(|text| text.len() == 1 && text.chars().all(char::is_alphabetic))
+            .collect()
+    };
+    let alive = ability_keys(&duel.screen);
+    duel.screen.forget();
+    duel.cheat(Cheat::Suicide);
+    duel.ticks(50);
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "hero death is heard",
+    );
+    expect_that(
+        &alive,
+        alive.len() > 3,
+        "ability hotkeys are shown while alive",
+    );
+    expect(
+        ability_keys(&duel.screen),
+        Expected::contract("a dead hero keeps its ability slot hotkeys", alive),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-010: the costs of items are held against the mana that Huskar does not have"]
+fn huskar_pays_for_items_with_health_and_none_of_them_turns_blue() {
+    let mut duel = Duel::alone(HeroId::HUSKAR);
+    duel.cheat(Cheat::Wtf { on: false });
+    duel.give("item_force_staff");
+    duel.ticks(10);
+    duel.screen.forget();
+    let hp_before = duel.read(duel.own(), |u| u.hp);
+    duel.cast("item_force_staff", Aim::Own);
+    duel.ticks(8);
+    let hp_after = duel.read(duel.own(), |u| u.hp);
+    duel.expect_heard(&[("DOTA_Item.ForceStaff.Activate", 1)]);
+    expect_that(
+        (hp_before, hp_after),
+        hp_after < hp_before,
+        "Huskar pays for Force Staff with health",
+    );
+    for slot in ["inventory_slot_0", "inventory_tpscroll_slot"] {
+        expect(
+            (
+                slot,
+                has_panel_class(duel.screen.ui(), &[slot], "insufficient_mana"),
+            ),
+            Expected::contract(
+                "no item slot on Huskar gets insufficient_mana",
+                (slot, false),
+            ),
+        );
+    }
+}
+
+#[test]
+#[ignore = "red: GD-G09-018: no slot is told that its owner is silenced, so nothing lies over the abilities"]
+fn a_silenced_hero_sees_it_on_every_ability() {
+    let mut duel = Duel::against(HeroId::JUGGERNAUT, HeroId::AXE, [450, 0]);
+    duel.give("item_mask_of_madness");
+    duel.ticks(10);
+    duel.screen.forget();
+    duel.cast("item_mask_of_madness", Aim::Nobody);
+    duel.ticks(20);
+    duel.expect_heard(&[("DOTA_Item.MaskOfMadness.Activate", 1)]);
+    let own_silenced: Vec<bool> = (0..4)
+        .map(|slot| {
+            has_panel_class(
+                duel.screen.ui(),
+                &["abilities", &format!("Ability{slot}")],
+                "silenced",
+            )
+        })
+        .collect();
+    expect(
+        own_silenced,
+        Expected::contract(
+            "every ability slot of a silenced hero carries the silenced class",
+            vec![true; 4],
+        ),
+    );
+    let foe = duel.foe.expect("foe");
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(foe),
+        control: ControlKind::Silence,
+        ticks: ModifierTicks::new(150).expect("ticks"),
+    });
+    let now = at(duel.screen.now);
+    let stamp = duel
+        .screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, foe))
+        .expect("select silenced enemy");
+    duel.ticks(15);
+    let foe_silenced: Vec<bool> = (0..4)
+        .map(|slot| {
+            has_panel_class(
+                duel.screen.ui(),
+                &["abilities", &format!("Ability{slot}")],
+                "silenced",
+            )
+        })
+        .collect();
+    expect(
+        foe_silenced,
+        Expected::contract(
+            "inspecting a silenced enemy hero also shows the silenced class on its ability slots",
+            vec![true; 4],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-019: the slots are always told that an ability costs no health"]
+fn an_ability_that_costs_health_says_how_much() {
+    let mut duel = Duel::alone(HeroId::HUSKAR);
+    duel.cheat(Cheat::Wtf { on: false });
+    let whole = duel.read(duel.own(), |u| u.hp);
+    let told = texts(duel.screen.ui(), &["abilities", "Ability0"]);
+    duel.screen.forget();
+    duel.cast("huskar_inner_fire", Aim::Nobody);
+    let mut heard = 0;
+    for _ in 0..30 {
+        duel.ticks(1);
+        heard = duel.screen.heard("Hero_Huskar.Inner_Fire.Cast");
+        if heard > 0 {
+            break;
+        }
+    }
+    let paid = whole.saturating_sub(duel.read(duel.own(), |u| u.hp));
+    expect(
+        (heard, duel.screen.peak() > 0.05),
+        Expected::contract("Inner Fire is heard once", (1, true)),
+    );
+    expect_that(paid, paid > 50, "Huskar pays over 50 health for Inner Fire");
+    let is_told = told
+        .iter()
+        .filter_map(|text| text.parse::<i32>().ok())
+        .any(|cost| (cost - paid).abs() < 20);
+    expect_that(
+        (paid, &told),
+        is_told,
+        "Ability0 displays the health cost paid for Inner Fire",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-020: no slot of the bag is told that its item is locked from combining"]
+fn an_item_that_is_locked_from_combining_wears_a_lock() {
+    let mut duel = Duel::alone(HeroId::JUGGERNAUT);
+    duel.give("item_branches");
+    duel.ticks(20);
+    let [x, y, width, _] = place(duel.screen.ui(), &["inventory_slot_0", "AbilityButton"]);
+    let corner = [x + width - 20, y + 2, 18, 18];
+    let before = duel.screen.colours(corner);
+    duel.screen
+        .order(Action::LockCombining(ItemSlot::of::<0>(), true));
+    duel.ticks(20);
+    let locked = duel.read(duel.own(), |u| {
+        u.items.iter().flatten().next().and_then(ItemView::locked)
+    });
+    expect(
+        locked,
+        Expected::contract(
+            "the server marks the Iron Branch locked from combining",
+            Some(true),
+        ),
+    );
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "match audio is heard",
+    );
+    expect(
+        duel.screen.colours(corner) != before,
+        Expected::contract(
+            "a lock badge appears in the top-right corner of the icon",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-026: the one charge that the match counts for a branch is written on it"]
+fn an_iron_branch_wears_no_number() {
+    let mut duel = Duel::alone(HeroId::JUGGERNAUT);
+    open_shop(&mut duel.screen, "GridBasicsTab");
+    duel.screen.forget();
+    for key in ["item_branches", "item_magic_stick"] {
+        take(&mut duel.screen, key, None);
+    }
+    duel.ticks(15);
+    duel.expect_heard(&[("General.Buy", 2)]);
+    expect(
+        has_panel_class(duel.screen.ui(), &["inventory_slot_1"], "show_item_charges"),
+        Expected::contract("Magic Stick shows its charges badge", true),
+    );
+    expect(
+        has_panel_class(duel.screen.ui(), &["inventory_slot_0"], "show_item_charges"),
+        Expected::contract("Iron Branch hides show_item_charges", false),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-027: no slot is told that its ability is being cast"]
+fn an_ability_turns_green_while_it_is_being_cast() {
+    let mut duel = Duel::alone(hero_by_slug("jakiro"));
+    let button = place(
+        duel.screen.ui(),
+        &["abilities", "Ability1", "AbilityButton"],
+    );
+    let before = mean(&duel.screen.colours(button));
+    duel.screen.forget();
+    duel.cast("jakiro_ice_path", Aim::Ground([600, 0]));
+    let mut greenest = 0.0f32;
+    let mut saw_phase_class = false;
+    for _ in 0..30 {
+        duel.ticks(1);
+        let phase = duel.read(duel.own(), |u| u.action.map(|a| a.phase));
+        if phase == Some(ActionPhase::CastPoint) {
+            saw_phase_class |= has_panel_class(
+                duel.screen.ui(),
+                &["abilities", "Ability1"],
+                "ability_phase",
+            );
+            let [red, green, _] = mean(&duel.screen.colours(button));
+            greenest = greenest.max((green - red).max(0.0));
+        }
+    }
+    duel.expect_heard(&[("Hero_Jakiro.IcePath.Cast", 1)]);
+    let plain = (before[1] - before[0]).max(0.0);
+    expect_that(
+        (saw_phase_class, greenest, plain),
+        saw_phase_class && greenest > plain + 15.0,
+        "Ability1 carries ability_phase and tints green during its cast point",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-040: an ability that is switched on is told to be chosen, and wears no green frame"]
+fn an_ability_that_is_switched_on_wears_a_green_frame() {
+    let mut duel = Duel::alone(HeroId::PUDGE);
+    duel.screen.forget();
+    duel.cast("pudge_rot", Aim::Nobody);
+    let mut cloud = 0u32;
+    for _ in 0..30 {
+        duel.ticks(1);
+        cloud = cloud.max(duel.screen.drawn("pudge_rot"));
+    }
+    expect_that(cloud, cloud > 10, "Rot particles are drawn");
+    duel.expect_heard(&[("Hero_Pudge.Rot", 1)]);
+    let toggled_class = has_panel_class(
+        duel.screen.ui(),
+        &["abilities", "Ability1"],
+        "toggle_enabled",
+    );
+    let [x, y, width, _] = place(
+        duel.screen.ui(),
+        &["abilities", "Ability1", "AbilityStatusOverlay"],
+    );
+    let [red, green, blue] = mean(&duel.screen.colours([x + width / 4, y, width / 2, 2]));
+    let is_green = green > red + 30.0 && green > blue + 30.0;
+    expect_that(
+        (toggled_class, [red, green, blue]),
+        toggled_class && is_green,
+        "active Rot carries toggle_enabled and renders a green status frame",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-041: the steps in which the strength of an Armlet grows are shown as stacks"]
+fn an_armlet_at_work_wears_no_number() {
+    let duel = with_armlet_on();
+    expect(
+        texts(duel.screen.ui(), &["buffs"]),
+        Expected::contract(
+            "active Armlet buff shows no stack counter",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-042: what an Armlet drains is left out of the regeneration on the bar"]
+fn an_armlet_at_work_is_seen_to_drain() {
+    let mut duel = with_armlet_on();
+    let before = duel.read(duel.own(), |u| u.hp);
+    duel.ticks(30);
+    let after = duel.read(duel.own(), |u| u.hp);
+    expect_that(
+        (before, after),
+        after < before,
+        "Armlet drains health while active",
+    );
+    let bars = texts(duel.screen.ui(), &["health_mana"]);
+    expect_that(
+        &bars,
+        bars.iter().any(|text| text.starts_with('-')),
+        "health bar regeneration reflects the net Armlet drain with a minus sign",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G15-019: an effect that ends goes before those that last, and they all move"]
+fn a_new_effect_leaves_the_others_where_they_are_in_the_bar() {
+    let mut duel = Duel::against(hero_by_slug("omniknight"), HeroId::AXE, [400, 0]);
+    duel.give("item_assault");
+    duel.ticks(15);
+    let buff_images = |ui: &Ui| -> Vec<Option<gemdota_ui::Image>> {
+        let host = panel(ui, &["buffs"]);
+        ui.descendants(host)
+            .expect("buffs")
+            .iter()
+            .filter(|row| row.kind == "DOTABuff" && row.geometry.visible)
+            .map(|row| {
+                ui.resolve(row.id, "BuffImage")
+                    .ok()
+                    .and_then(|img| ui.panel(img).ok())
+                    .and_then(|p| p.image.clone())
+            })
+            .collect()
+    };
+    let before = buff_images(duel.screen.ui());
+    expect_that(
+        &before,
+        !before.is_empty(),
+        "Assault Cuirass aura icon is in the buff bar",
+    );
+    duel.screen.forget();
+    duel.cast("omniknight_martyr", Aim::Own);
+    duel.ticks(30);
+    duel.expect_heard(&[("Hero_Omniknight.Repel", 1)]);
+    duel.expect_drawn("omniknight_heavenly_grace_buff", 1);
+    let after = buff_images(duel.screen.ui());
+    expect_that(
+        (before.len(), after.len(), after.first() == before.first()),
+        after.len() > before.len() && after.first() == before.first(),
+        "a newly applied timed buff appends after the existing aura icon rather than shifting it",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-020: a spell that silence refuses is refused without a word and with the plain sound"]
+fn a_silenced_hero_is_told_and_heard_why_a_spell_is_refused() {
+    let mut duel = Duel::alone(HeroId::QUEEN_OF_PAIN);
+    duel.screen.forget();
+    duel.cheat(Cheat::Control {
+        target: Target::None,
+        control: ControlKind::Silence,
+        ticks: ModifierTicks::new(150).expect("ticks"),
+    });
+    duel.ticks(30);
+    duel.expect_drawn("generic_silenced", 1);
+    duel.screen.forget();
+    press_key(&mut duel.screen, "KeyE", 12);
+    let told = texts(duel.screen.ui(), &[]);
+    let is_told = told.iter().any(|text| text.contains("ilenced"));
+    let heard = duel.screen.heard("General.CastFail_Silenced");
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "refusal is heard aloud",
+    );
+    expect(
+        (is_told, heard),
+        Expected::contract(
+            "a silenced cast shows a Silenced refusal message and plays General.CastFail_Silenced",
+            (true, 1),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-046: nothing flashes over a spell whose cooldown has just ended"]
+fn a_spell_shines_as_its_cooldown_ends() {
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::QUEEN_OF_PAIN);
+    screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    step_ticks(&mut screen, 2);
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    step_ticks(&mut screen, 20);
+    screen.forget();
+    let scream_idx = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("hero")
+        .observation()
+        .abilities
+        .iter()
+        .position(|a| a.id == AbilityId::from_key("queenofpain_scream_of_pain").expect("scream"))
+        .expect("scream slot");
+    let button = place(
+        screen.ui(),
+        &[
+            "abilities",
+            &format!("Ability{scream_idx}"),
+            "AbilityButton",
+        ],
+    );
+    screen.order(Action::Cast(
+        AbilitySlot::new(scream_idx as u8).expect("slot"),
+        Target::None,
+    ));
+    let is_cooling = |screen: &Screen| {
+        screen
+            .presenter
+            .match_snapshot(at(screen.now))
+            .frame
+            .expect("frame")
+            .hero(SlotId::of::<0>())
+            .expect("hero")
+            .observation()
+            .abilities[scream_idx]
+            .cooldown()
+            .is_some()
+    };
+    step_ticks(&mut screen, 10);
+    expect(
+        is_cooling(&screen),
+        Expected::contract("Scream of Pain enters cooldown", true),
+    );
+    for _ in 0..600 {
+        if !is_cooling(&screen) {
+            break;
+        }
+        step_ticks(&mut screen, 1);
+    }
+    let mut most_white = 0.0f32;
+    let mut saw_shine_class = false;
+    let slot_name = format!("Ability{scream_idx}");
+    for _ in 0..20 {
+        saw_shine_class |= has_panel_class(screen.ui(), &["abilities", &slot_name], "do_shine");
+        let colours = screen.colours(button);
+        let white = colours
+            .iter()
+            .filter(|c| c.iter().all(|&part| part > 235))
+            .count() as f32
+            / colours.len().max(1) as f32;
+        most_white = most_white.max(white);
+        step_ticks(&mut screen, 1);
+    }
+    expect(
+        (
+            screen.heard("Hero_QueenOfPain.ScreamOfPain"),
+            screen.peak() > 0.05,
+        ),
+        Expected::contract("Scream of Pain was heard once", (1, true)),
+    );
+    expect_that(
+        (saw_shine_class, most_white),
+        saw_shine_class && most_white > 0.1,
+        "Ability2 gets do_shine and flashes white as its cooldown finishes",
+    );
+}
+
+#[test]
+fn a_spell_that_is_not_ready_is_refused_on_the_screen_and_aloud() {
+    let (mut screen, _gpu) = razor_with_costs();
+    let slot = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("hero")
+        .observation()
+        .abilities
+        .iter()
+        .position(|a| a.id == AbilityId::from_key("razor_plasma_field").expect("plasma"))
+        .expect("slot");
+    screen.order(Action::Cast(
+        AbilitySlot::new(slot as u8).expect("slot"),
+        Target::None,
+    ));
+    expect_refused_cast(&mut screen, "notyet", "recharging");
+}
+
+#[test]
+fn a_spell_without_mana_is_refused_on_the_screen_and_aloud() {
+    let (mut screen, _gpu) = razor_with_costs();
+    let vitals = CheatVitals::Mana(CheatMana::new(0).expect("no mana"));
+    screen.order(Action::Setup(Cheat::SetVitals {
+        target: Target::None,
+        vitals,
+    }));
+    expect_refused_cast(&mut screen, "nomana", "mana");
+}
+
+#[test]
+#[ignore = "red: GD-G24-022: a pause leaves all the colour in the world"]
+fn a_paused_world_loses_its_colour() {
+    let mut duel = Duel::alone(HeroId::VENOMANCER);
+    duel.ticks(20);
+    let saturation = |screen: &Screen| -> i32 {
+        let colours = screen.colours([1290, 90, 550, 600]);
+        let sum: i32 = colours
+            .iter()
+            .map(|&[r, g, b]| {
+                let most = i32::from(r.max(g).max(b));
+                let least = i32::from(r.min(g).min(b));
+                100 * (most - least) / most.max(1)
+            })
+            .sum();
+        sum / colours.len().max(1) as i32
+    };
+    let running = saturation(&duel.screen);
+    press_key(&mut duel.screen, "F9", 20);
+    let paused = duel
+        .screen
+        .presenter
+        .match_snapshot(at(duel.screen.now))
+        .pause
+        .is_some();
+    expect(paused, Expected::contract("F9 pauses the match", true));
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "match audio was heard",
+    );
+    let paused_sat = saturation(&duel.screen);
+    expect_that(
+        (running, paused_sat),
+        100 * paused_sat < 80 * running,
+        "pausing the match desaturates the world by more than 20%",
+    );
+}
+
+/// Both a charge-based ability and a charge-restoring item sweep their radial charge-restore border
+/// clockwise as the next charge refills.
+#[test]
+fn a_recharging_ability_and_item_sweep_their_charge_ring() {
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::SNIPER);
+    screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    step_ticks(&mut screen, 2);
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    screen.order(Action::Setup(Cheat::Item {
+        item: item("item_holy_locket"),
+    }));
+    step_ticks(&mut screen, 10);
+
+    let own = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("hero")
+        .observation()
+        .clone();
+    let shrapnel_idx = own
+        .abilities
+        .iter()
+        .position(|a| a.id == AbilityId::from_key("sniper_shrapnel").expect("shrapnel"))
+        .expect("shrapnel slot");
+    screen.order(Action::Cast(
+        AbilitySlot::new(shrapnel_idx as u8).expect("slot"),
+        Target::Pos(own.pos + Vec2::from_ints(350, 0)),
+    ));
+    let sweep_of = |screen: &Screen, path: &[&str]| -> Option<i32> {
+        let id = panel(screen.ui(), path);
+        screen
+            .ui()
+            .draw_list()
+            .quads()
+            .iter()
+            .filter(|q| q.panel == id)
+            .find_map(|q| q.radial_clip.map(|c| c.sweep_turn))
+    };
+    let ability_path = [
+        format!("Ability{shrapnel_idx}"),
+        "AbilityChargesBorder".into(),
+    ];
+    step_ticks(&mut screen, 45);
+    let early_ability = sweep_of(&screen, &["abilities", &ability_path[0], &ability_path[1]]);
+    let early_item = sweep_of(&screen, &["inventory_slot_0", "ItemChargesBorder"]);
+    step_ticks(&mut screen, 90);
+    let later_ability = sweep_of(&screen, &["abilities", &ability_path[0], &ability_path[1]]);
+    let later_item = sweep_of(&screen, &["inventory_slot_0", "ItemChargesBorder"]);
+    expect_that(
+        (early_ability, later_ability, early_item, later_item),
+        early_ability.is_some()
+            && later_ability > early_ability
+            && early_item.is_some()
+            && later_item > early_item,
+        "recharging Shrapnel and Holy Locket both advance their clockwise radial charge rings",
+    );
 }
