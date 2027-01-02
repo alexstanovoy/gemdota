@@ -74,8 +74,30 @@ fn a_hammer_of_purity_is_heard_on_whom_it_strikes() {
 }
 
 #[test]
-#[ignore = "red: GD-G15-042: Purification ropes with negative radius are clamped to zero width"]
 fn purification_is_seen_and_heard_on_whom_it_mends() {
+    let mut duel = Duel::against(HeroId::OMNIKNIGHT, HeroId::AXE, [400, 0]);
+    duel.cast("omniknight_purification", Aim::Own);
+    let mut whole = 0;
+    for _ in 0..35 {
+        duel.ticks(1);
+        whole = whole.max(duel.screen.drawn_whole("/omniknight_purification.vpcf"));
+    }
+    expect(
+        whole > 0,
+        Expected::contract("Purification burst renders whole on its target", true),
+    );
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_Omniknight.Purification") > 0,
+        ),
+        Expected::contract("Purification is heard aloud", (true, true)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G15-042: Purification ropes with negative radius are clamped to zero width"]
+fn purification_wall_of_light_stands_upright_with_width_on_every_rope() {
     let mut duel = Duel::against(HeroId::OMNIKNIGHT, HeroId::AXE, [400, 0]);
     duel.cast("omniknight_purification", Aim::Own);
     let mut whole = 0;
