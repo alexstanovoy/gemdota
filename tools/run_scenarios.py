@@ -772,6 +772,30 @@ def _verify_expected_targets(binaries: Sequence[TestBinary], expected_crates: Se
         raise RuntimeError(f"missing compiled test target(s) in cargo output: {', '.join(sorted(missing))}")
 
 
+MAX_EXACT_ARGS = 200
+
+
+def _chunk_exact(names: Sequence[str], limit: int = MAX_EXACT_ARGS) -> list[tuple[str, ...]]:
+    return [tuple(names[offset:offset + limit]) for offset in range(0, len(names), limit)]
+
+
+def _whole_binary_argv(binary: Path, tests: Sequence[str], threads: Sequence[str] = ()) -> tuple[str, ...]:
+    argv = [str(binary), "--include-ignored"]
+    if any(gate_steps.IN_A_BROWSER in name for name in tests):
+        argv += ["--skip", gate_steps.IN_A_BROWSER]
+    if any(gate_steps.SOUND_COST in name for name in tests):
+        argv += ["--skip", gate_steps.SOUND_COST]
+    argv.extend(threads)
+    return tuple(argv)
+
+
+def _split_chunks_to_limit(chunks: Sequence[tuple[str, ...]], limit: int = MAX_EXACT_ARGS) -> list[tuple[str, ...]]:
+    bounded: list[tuple[str, ...]] = []
+    for chunk in chunks:
+        bounded.extend(_chunk_exact(chunk, limit))
+    return bounded
+
+
 def crate_test_units(build_output: str, *, crates: Sequence[str] | None = None,
                      expected_crates: Sequence[gate_scope.Crate] | None = None,
                      filters: Sequence[str] = (), root: Path = ROOT, env: Mapping[str, str] | None = None,
@@ -803,20 +827,18 @@ def crate_test_units(build_output: str, *, crates: Sequence[str] | None = None,
         runnable = [name for name in tests if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name and name not in red_skips]
         if not runnable:
             continue
-        if red_skips:
-            argv = [str(binary.path), "--exact", *runnable, "--include-ignored"]
-        else:
-            has_chromium = any(gate_steps.IN_A_BROWSER in name for name in tests)
-            has_sound_cost = any(gate_steps.SOUND_COST in name for name in tests)
-            argv = [str(binary.path), "--include-ignored"]
-            if has_chromium:
-                argv += ["--skip", gate_steps.IN_A_BROWSER]
-            if has_sound_cost:
-                argv += ["--skip", gate_steps.SOUND_COST]
         default_mem, default_vram = gate_steps.crate_test_resources(binary.crate)
         unit_vram: str | None = default_vram if gpu_memory is _UNSET else gpu_memory  # type: ignore[assignment]
-        units.append(Unit(binary.key, tuple(argv), default_mem if memory is None else memory,
-                          unit_vram, binary.crate, binary.manifest_dir, tuple(runnable)))
+        unit_mem = default_mem if memory is None else memory
+        if red_skips:
+            chunks = _chunk_exact(runnable)
+            for index, chunk in enumerate(chunks, start=1):
+                key = binary.key if len(chunks) == 1 else f"{binary.key} {index}-of-{len(chunks)}"
+                units.append(Unit(key, (str(binary.path), "--exact", *chunk, "--include-ignored"),
+                                  unit_mem, unit_vram, binary.crate, binary.manifest_dir, chunk))
+        else:
+            units.append(Unit(binary.key, _whole_binary_argv(binary.path, tests),
+                              unit_mem, unit_vram, binary.crate, binary.manifest_dir, tuple(runnable)))
     if filters and not units:
         raise RuntimeError(f"no crate test binaries matched {', '.join(filters)}")
     return units
@@ -847,8 +869,8 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
                 names = [name for name in inside if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name and name not in red_skips]
                 if names:
                     covered.update(names)
-                    chunks = split_module_tests(names) if is_scenarios else [tuple(names)]
                     base_key = f"{each.binary}{f' {module.path}' if module else ''}"
+                    chunks = _split_chunks_to_limit(split_module_tests(names) if is_scenarios else [tuple(names)])
                     for index, chunk in enumerate(chunks, start=1):
                         key = base_key if len(chunks) == 1 else f"{base_key} {index}-of-{len(chunks)}"
                         units.append(Unit(key, (str(binary.path), "--exact", *chunk, "--include-ignored", *threads),
@@ -864,7 +886,7 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
             for name in remaining:
                 grouped.setdefault(module_group(name), []).append(name)
             for (group_key, is_exact), batch in sorted(grouped.items()):
-                chunks = split_module_tests(batch) if (is_scenarios and not is_exact) else [tuple(batch)]
+                chunks = _split_chunks_to_limit(split_module_tests(batch) if (is_scenarios and not is_exact) else [tuple(batch)])
                 for index, chunk in enumerate(chunks, start=1):
                     unit_threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS if len(chunk) > 1 else 1}",) if is_scenarios else ()
                     label = chunk[0] if is_exact else _chunk_key(group_key, index, len(chunks))

@@ -328,6 +328,37 @@ class DiscoveryAndGrouping(unittest.TestCase):
                     self.assertEqual(len(sub_logs), len(set(sub_logs)), sub_logs)
                     self.assertEqual(sorted(t for u in sub_units for t in u.tests), sorted(subset))
 
+    def test_wanted_and_crate_units_stay_under_argv_limit_on_large_binaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            many = [f"mod::t_{i:03d}" for i in range(300)]
+            client_bin = root / f"gemdota_client-{BUILD_HASH}"
+            body = "\n".join(f"echo '{name}: test'" for name in many)
+            client_bin.write_text(f"#!/bin/sh\n{body}\necho '{len(many)} tests, 0 benchmarks'\n")
+            client_bin.chmod(0o755)
+            build_out = artifact_json("gemdota_client", "lib", "gemdota_client", client_bin)
+
+            # Whole-binary wanted unit with > MAX_EXACT_ARGS tests splits into <= MAX_EXACT_ARGS --exact chunks.
+            whole = run_scenarios.wanted_units(build_out, (gate_steps.Wanted("gemdota_client/lib:gemdota_client"),), root=root)
+            self.assertEqual(len(whole), 2)
+            self.assertTrue(all(len(u.command) <= 256 for u in whole), [len(u.command) for u in whole])
+            self.assertEqual(sorted(t for u in whole for t in u.tests), many)
+
+            # When an open red forces --exact, both wanted_units and crate_test_units split into <= MAX_EXACT_ARGS chunks.
+            tools_dir = root / "tools"
+            tools_dir.mkdir()
+            (tools_dir / "red_ledger.tsv").write_text(
+                "id\tstatus\tarea\tpath\ttest\tline\treason\n"
+                "GD-TEST-001\tOPEN\tfx\tcrates/gemdota_client/src/lib.rs\tmod::t_000\t1\topen\n"
+            )
+            split_wanted = run_scenarios.wanted_units(build_out, (gate_steps.Wanted("gemdota_client/lib:gemdota_client"),), root=root)
+            split_crate = run_scenarios.crate_test_units(build_out, root=root)
+            for label, units in (("wanted", split_wanted), ("crate", split_crate)):
+                with self.subTest(label):
+                    self.assertEqual(len(units), 2)
+                    self.assertTrue(all(len(u.command) <= 256 for u in units), [len(u.command) for u in units])
+                    self.assertEqual(sorted(t for u in units for t in u.tests), many[1:])
+
     def test_crate_test_units_skip_only_present_exclusions_and_cross_check_expected_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
