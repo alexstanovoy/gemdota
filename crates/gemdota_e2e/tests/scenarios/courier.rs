@@ -190,3 +190,132 @@ fn the_installed_courier_button_and_hotkeys_target_the_same_displayed_body() {
         ),
     );
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn a_courier_obeys_its_buttons_and_bursts_into_speed() {
+    use super::{
+        duel::Duel,
+        hud_heroes::{expect_that, hero},
+        screen::at,
+    };
+    let mut duel = Duel::alone(hero("legion_commander"));
+    let (id, place) = {
+        let snap = duel.screen.presenter.match_snapshot(at(duel.screen.now));
+        let frame = snap.frame.as_ref().expect("frame");
+        let own = frame.courier(SlotId::of::<0>()).expect("courier");
+        (own.observation().id, own.observation().pos)
+    };
+    duel.screen
+        .presenter
+        .focus_point(at(duel.screen.now), place);
+    duel.ticks(30);
+    let mut burst_count = 0usize;
+    for command in [
+        None,
+        Some(CourierCommand::Deliver),
+        Some(CourierCommand::SpeedBurst),
+    ] {
+        let now = at(duel.screen.now);
+        let stamp = duel
+            .screen
+            .presenter
+            .match_snapshot(now)
+            .frame
+            .expect("frame")
+            .presented();
+        let input = command.map_or(Input::Select(stamp, id), |cmd| Input::Courier(stamp, cmd));
+        duel.screen.forget();
+        let done = duel.screen.presenter.input(now, input);
+        expect(
+            done.is_ok(),
+            Expected::contract("courier input accepted", true),
+        );
+        for _ in 0..30 {
+            duel.ticks(1);
+            burst_count = burst_count.max(duel.screen.effects("courier_speed").len());
+        }
+        expect_that(
+            (command, duel.screen.peak()),
+            duel.screen.peak() > 0.05,
+            "courier action produces audible sound",
+        );
+    }
+    expect(
+        burst_count,
+        Expected::contract("speed burst activates courier_speed once", 1),
+    );
+}
+
+/// The bottom-right courier bar exposes its four control buttons, and selecting the courier shows
+/// its seven abilities in stock order with hotkeys Q, W, E, D, F on a leveled courier.
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn the_courier_shows_its_control_buttons_and_stock_ability_hotkeys() {
+    use super::{duel::Duel, hud_heroes::panel, screen::at};
+    let mut duel = Duel::alone(HeroId::AXE);
+    duel.ticks(20);
+    let ui = duel.screen.ui();
+    let controls_visible: Vec<bool> = [
+        "SelectCourierButton",
+        "DeliverItemsButton",
+        "CourierBurstButton",
+        "CourierShieldButton",
+    ]
+    .into_iter()
+    .map(|name| {
+        ui.resolve(panel(ui, &["courier"]), name)
+            .is_ok_and(|id| ui.is_panel_shown(id))
+    })
+    .collect();
+    expect(
+        controls_visible,
+        Expected::contract(
+            "all four courier control buttons are shown in the bottom-right courier bar",
+            vec![true; 4],
+        ),
+    );
+
+    let now = at(duel.screen.now);
+    let (stamp, courier_id) = {
+        let snap = duel.screen.presenter.match_snapshot(now);
+        let frame = snap.frame.as_ref().expect("frame");
+        let own = frame.courier(SlotId::of::<0>()).expect("courier");
+        (frame.presented(), own.observation().id)
+    };
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, courier_id))
+        .expect("select courier");
+    duel.ticks(10);
+    let ui = duel.screen.ui();
+    let bar = panel(ui, &["abilities"]);
+    let button_count = ui
+        .descendants(bar)
+        .expect("ability bar")
+        .iter()
+        .filter(|row| row.name.as_deref() == Some("AbilityButton") && row.geometry.visible)
+        .count();
+    let slot_keys: Vec<String> = (0..button_count)
+        .map(|slot| {
+            ui.resolve(ui.root(), &format!("Ability{slot}"))
+                .ok()
+                .and_then(|btn| ui.resolve(btn, "HotkeyText").ok())
+                .filter(|&txt| ui.is_panel_shown(txt))
+                .and_then(|txt| ui.panel(txt).ok()?.text.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    expect(
+        (button_count, slot_keys),
+        Expected::contract(
+            "selected flying courier exposes 7 stock ability buttons with keys Q, W, E, D, F, _, _",
+            (
+                7,
+                ["Q", "W", "E", "D", "F", "", ""]
+                    .map(str::to_owned)
+                    .to_vec(),
+            ),
+        ),
+    );
+}
