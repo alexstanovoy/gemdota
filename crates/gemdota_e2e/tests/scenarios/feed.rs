@@ -1030,7 +1030,7 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
     let replay_path = scratch.join("match.drp");
     let rate_hz;
     {
-        let server = Server::solo_cheats_recording(replay_path.clone());
+        let server = Server::match_cheats_recording(replay_path.clone());
         let [mut radiant, mut dire] = server.playing([HeroId::AXE, HeroId::GRIMSTROKE]);
         rate_hz = radiant.app().rate().unwrap();
 
@@ -1203,6 +1203,39 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
             Client::step(&mut radiant, &mut dire);
         }
 
+        // Sight window 4: respawn Grimstroke, re-enter sight with a fresh handle, and die to Axe
+        // a second time (this second death tick is folded into a skipped tick below).
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(d_stamp, Action::Cheat(Cheat::Respawn)));
+        for _ in 0..6 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Teleport { at: near_axe }),
+        ));
+        for _ in 0..6 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let grim_id_for_rad = radiant
+            .frame()
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::GRIMSTROKE))
+            .expect("respawned Grimstroke visible to Radiant")
+            .observation()
+            .id;
+        let r_stamp = radiant.frame().presented();
+        radiant.act(Input::Play(
+            r_stamp,
+            Action::Cheat(Cheat::Destroy {
+                target: Target::Unit(grim_id_for_rad),
+            }),
+        ));
+        for _ in 0..12 {
+            Client::step(&mut radiant, &mut dire);
+        }
+
         radiant.act(Input::Leave);
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
@@ -1330,12 +1363,57 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
     }
     let dire_rotations = rotations_per_enemy.values().copied().max().unwrap_or(0);
     expect(
-        dire_rotations >= 3,
+        dire_rotations >= 4,
         Expected::self_check(
-            "enemy hero entered sight at least 3 times with fresh handles",
+            "enemy hero entered sight at least 4 times with fresh handles",
             true,
         ),
     );
+
+    // Fold the second Dire hero death tick into the following tick's `skipped_ticks` on both
+    // streams so both whole-tick and skipped-tick enemy deaths are exercised end-to-end.
+    let mut dire_death_indices = Vec::new();
+    let mut prev_dire_deaths = 0u16;
+    for (idx, (_, view, events)) in ticks.iter().enumerate() {
+        let deaths = view
+            .players
+            .iter()
+            .find(|p| p.team == Team::Dire)
+            .map_or(prev_dire_deaths, |p| p.deaths);
+        let has_hero_died = events.iter().any(|ev| {
+            matches!(
+                ev,
+                EventKind::Died {
+                    credited_hero: Some(_),
+                    ..
+                }
+            )
+        });
+        if deaths > prev_dire_deaths && has_hero_died {
+            dire_death_indices.push(idx);
+        }
+        prev_dire_deaths = deaths;
+    }
+    expect(
+        dire_death_indices.len() >= 2 && dire_death_indices[1] + 1 < ticks.len(),
+        Expected::self_check(
+            "recorded match captured at least two Dire hero deaths with a following tick",
+            true,
+        ),
+    );
+    let skipped_death_idx = dire_death_indices[1];
+    let fold_into_skipped = |stream: &mut Vec<(Tick, WorldView, Vec<EventKind>)>, idx: usize| {
+        let (skipped_tick, _, skipped_events) = stream.remove(idx);
+        stream[idx]
+            .1
+            .skipped_ticks
+            .push(dotaoss_proto::SkippedTick {
+                tick: skipped_tick,
+                events: skipped_events,
+            });
+    };
+    fold_into_skipped(&mut ticks, skipped_death_idx);
+    fold_into_skipped(&mut scrubbed_ticks, skipped_death_idx);
 
     // 4. Prepare real stock Panorama HUD + real stock audio bank (TP + world events).
     let install = Install::open();
@@ -1654,10 +1732,15 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
         .iter()
         .map(|(_, s)| s.as_str())
         .collect();
+    let grimstroke_kills = baseline
+        .kill_feed
+        .iter()
+        .filter(|k| k.victim_hero == Some(HeroId::GRIMSTROKE))
+        .count();
     expect(
         (
             !baseline.overhead_names.is_empty(),
-            !baseline.kill_feed.is_empty(),
+            grimstroke_kills >= 2,
             baseline
                 .scores
                 .iter()
@@ -1668,7 +1751,7 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
             !baseline.summons.is_empty(),
         ),
         Expected::self_check(
-            "baseline recorded match exercised overhead names, kill feed, scores, teleport sounds, and latched summons",
+            "baseline recorded match exercised overhead names, whole+skipped kill feed, scores, teleport sounds, and latched summons",
             (true, true, true, true, true, true, true),
         ),
     );
@@ -1714,6 +1797,267 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
         Expected::contract(
             "enemy latched summons match when enemy PlayerView.unit is hidden",
             baseline.summons,
+        ),
+    );
+}
+
+#[test]
+fn death_watch_clears_across_seek_perspective_switch_and_reconnect_and_resolves_skipped_ticks() {
+    use dotaoss_proto::{
+        ActivityView, Angle, Attributes, EntityId, EventKind, Fixed, GameSpan, HeroId, PlayerView,
+        SkippedTick, StatusFlags, Team, Tick, TickRate, Ticks, UnitKind, UnitUpgrades, UnitView,
+        Vec2, WorldView,
+    };
+    use gemdota_engine::api::{Control, Duration, Instant, Perspective};
+    use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, reconnect_app, start_app};
+
+    const OWN: u32 = 10;
+    const ENEMY: u32 = 20;
+    const CREEP: u32 = 30;
+    let (own, foe) = (SlotId::of::<0>(), SlotId::of::<1>());
+
+    let make_unit =
+        |idx: u32, kind: UnitKind, team: Team, hero: Option<HeroId>, owner: Option<SlotId>| {
+            UnitView {
+                id: EntityId::new(idx, 1),
+                kind,
+                team,
+                pos: Vec2::ZERO,
+                facing: Angle::default(),
+                hp: 700,
+                max_hp: 1000,
+                mana: 250,
+                max_mana: 400,
+                move_speed: Fixed::ZERO,
+                attack_damage: 60,
+                attack_range: Fixed::ZERO,
+                attack_time: GameSpan::ZERO,
+                attack_point: GameSpan::ZERO,
+                attack_speed: Fixed::from_int(100),
+                armor: Fixed::ZERO,
+                magic_resist: Fixed::ZERO,
+                collision: Fixed::ZERO,
+                bound: Fixed::ZERO,
+                statuses: StatusFlags::default(),
+                attributes: Attributes::ZERO,
+                primary: None,
+                hero,
+                owner,
+                level: 6,
+                abilities: vec![],
+                items: vec![],
+                effects: vec![],
+                attack_damage_min: 55,
+                attack_damage_max: 65,
+                hp_regen: Fixed::ZERO,
+                mana_regen: Fixed::ZERO,
+                town_portal: None,
+                neutral_creep: None,
+                status_resist: Fixed::ZERO,
+                evasion: Fixed::ZERO,
+                seen_by: None,
+                hit_health: None,
+                vision_grant: None,
+                gathering: None,
+                lit_for: None,
+                forced: None,
+                creep_tier: None,
+                action: None,
+                neutral: None,
+                is_illusion: false,
+                barriers: vec![],
+                activity: ActivityView::default(),
+                summoned_by: None,
+                host: None,
+                template: None,
+                objective_ready: None,
+                look: 0,
+                upgrades: UnitUpgrades::default(),
+                own: None,
+            }
+        };
+
+    let make_player =
+        |slot: SlotId, team: Team, hero: HeroId, unit_idx: Option<u32>, deaths: u16| PlayerView {
+            slot,
+            team,
+            hero,
+            unit: unit_idx.map(|i| EntityId::new(i, 1)),
+            level: 6,
+            kills: 0,
+            deaths,
+            assists: 0,
+            respawn_left: Ticks::ZERO,
+            seen_at: None,
+            bought_back_at: None,
+            abandoned: false,
+            connected: true,
+            own: None,
+        };
+
+    let died = |idx: u32, hero_kill: bool| EventKind::Died {
+        unit: EntityId::new(idx, 1),
+        killer: Some(EntityId::new(OWN, 1)),
+        denied: false,
+        assists: 0,
+        credited_hero: hero_kill.then(|| Box::new(EntityId::new(OWN, 1))),
+        pose: None,
+        audience: None,
+    };
+
+    let base_view = |tick: u32, enemy_unit: Option<u32>| WorldView {
+        tick: Tick::new(tick),
+        viewer: Some(Team::Radiant),
+        players: vec![
+            make_player(own, Team::Radiant, HeroId::AXE, Some(OWN), 0),
+            make_player(foe, Team::Dire, HeroId::GRIMSTROKE, enemy_unit, 0),
+        ],
+        units: vec![
+            make_unit(
+                OWN,
+                UnitKind::Hero,
+                Team::Radiant,
+                Some(HeroId::AXE),
+                Some(own),
+            ),
+            make_unit(
+                ENEMY,
+                UnitKind::Hero,
+                Team::Dire,
+                Some(HeroId::GRIMSTROKE),
+                Some(foe),
+            ),
+        ],
+        ..WorldView::default()
+    };
+
+    let after_death = |tick: u32| {
+        let mut view = base_view(tick, None);
+        view.units.retain(|u| u.id.index() != ENEMY);
+        view.players[1].deaths = 1;
+        view.players[1].respawn_left = Ticks::new(200);
+        view.players[0].kills = 1;
+        view
+    };
+
+    let t0 = Clock::new(Manual::default()).now().unwrap();
+    let step_ns: u64 = 33_333_334;
+    let at = |n: u64| -> Instant { t0.after(Duration::from_nanos(n * step_ns)).unwrap() };
+    let rate = TickRate::new(30).unwrap();
+
+    // 1. Seek past an enemy death onto an unseen creep death produces no phantom hero kill.
+    let mut app = start_app(
+        SyntheticSession::recorded(
+            rate,
+            Perspective::Team(Team::Radiant),
+            1,
+            Tick::new(1),
+            Tick::new(900),
+        ),
+        t0,
+    );
+    ingest_tick(&mut app, at(1), base_view(2, Some(ENEMY)), vec![], |_| {}).unwrap();
+    app.push_input(at(2), Input::Transport(Control::Seek(Tick::new(300))))
+        .unwrap();
+    app.advance_to(at(2), |_| {}).unwrap();
+    ingest_tick(
+        &mut app,
+        at(3),
+        after_death(300),
+        vec![died(CREEP, false)],
+        |_| {},
+    )
+    .unwrap();
+    let victims: Vec<_> = app
+        .snapshot(at(4))
+        .kills
+        .iter()
+        .map(|k| k.victim.hero)
+        .collect();
+    expect(
+        victims,
+        Expected::contract("seek clears death_watch before next tick", vec![]),
+    );
+
+    // 2. Recorded perspective switch clears death_watch before repositioned ticks arrive.
+    let mut app = start_app(
+        SyntheticSession::recorded(
+            rate,
+            Perspective::Team(Team::Radiant),
+            1,
+            Tick::new(1),
+            Tick::new(900),
+        ),
+        t0,
+    );
+    ingest_tick(&mut app, at(1), base_view(2, Some(ENEMY)), vec![], |_| {}).unwrap();
+    app.push_input(at(2), Input::Perspective(Perspective::Team(Team::Dire)))
+        .unwrap();
+    app.advance_to(at(2), |_| {}).unwrap();
+    let target = app.take_reposition().unwrap().tick.index();
+    let mut dire_view = after_death(target);
+    dire_view.viewer = Some(Team::Dire);
+    dire_view.players[0].unit = None;
+    dire_view.players[1].unit = None;
+    ingest_tick(&mut app, at(3), dire_view, vec![died(CREEP, false)], |_| {}).unwrap();
+    let victims: Vec<_> = app
+        .snapshot(at(4))
+        .kills
+        .iter()
+        .map(|k| k.victim.hero)
+        .collect();
+    expect(
+        victims,
+        Expected::contract(
+            "recorded perspective switch clears death_watch before next tick",
+            vec![],
+        ),
+    );
+
+    // 3. Reconnect past an enemy death onto a creep death produces no phantom hero kill.
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
+    ingest_tick(&mut app, at(1), base_view(2, Some(ENEMY)), vec![], |_| {}).unwrap();
+    reconnect_app(&mut app, at(2)).unwrap();
+    ingest_tick(
+        &mut app,
+        at(3),
+        after_death(300),
+        vec![died(CREEP, false)],
+        |_| {},
+    )
+    .unwrap();
+    let victims: Vec<_> = app
+        .snapshot(at(4))
+        .kills
+        .iter()
+        .map(|k| k.victim.hero)
+        .collect();
+    expect(
+        victims,
+        Expected::contract("reconnect clears death_watch before resumed ticks", vec![]),
+    );
+
+    // 4. Live ClientApp resolves a skipped-tick enemy death with withheld PlayerView.unit and
+    //    never double-counts an unseen creep on the following whole tick.
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
+    ingest_tick(&mut app, at(1), base_view(2, None), vec![], |_| {}).unwrap();
+    let mut view = after_death(4);
+    view.skipped_ticks.push(SkippedTick {
+        tick: Tick::new(3),
+        events: vec![died(ENEMY, true)],
+    });
+    ingest_tick(&mut app, at(3), view, vec![died(CREEP, false)], |_| {}).unwrap();
+    let victims: Vec<_> = app
+        .snapshot(at(4))
+        .kills
+        .iter()
+        .map(|k| k.victim.hero)
+        .collect();
+    expect(
+        victims,
+        Expected::contract(
+            "skipped-tick withheld enemy death resolves once even alongside an unseen creep",
+            vec![Some(HeroId::GRIMSTROKE)],
         ),
     );
 }
