@@ -98,7 +98,7 @@ fn live_support(system: &str, resources: &InstallResources<'_>) -> Result<Partic
 
 /// Top-level `particles/<dir>/` folders that hold cosmetics, seasonal events, HUD chrome,
 /// or non-standard event modes rather than standard match gameplay systems.
-const NON_GAMEPLAY_LIBRARY_DIRS: [&str; 18] = [
+const NON_GAMEPLAY_LIBRARY_DIRS: [&str; 17] = [
     "ability_modifier_placeholder",
     "ascension",
     "creatures",
@@ -110,7 +110,6 @@ const NON_GAMEPLAY_LIBRARY_DIRS: [&str; 18] = [
     "newplayer_fx",
     "prime",
     "rain_fx",
-    "siege_fx",
     "sprays",
     "teams",
     "tiny_boat",
@@ -119,21 +118,11 @@ const NON_GAMEPLAY_LIBRARY_DIRS: [&str; 18] = [
     "winter_fx",
 ];
 
-fn normalize_particle_path(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().replace('\\', "/").to_ascii_lowercase();
-    let path = trimmed.strip_suffix("_c").unwrap_or(&trimmed);
-    if path.starts_with("particles/") && path.ends_with(".vpcf") {
-        Some(path.to_owned())
-    } else {
-        None
-    }
-}
-
 fn collect_kv3_particles(value: &heatel::kv3::Value, out: &mut BTreeSet<String>) {
     use heatel::kv3::Value;
     match value {
         Value::String(s) => {
-            if let Some(path) = normalize_particle_path(s) {
+            if let Some(path) = ParticleCoverage::normalize_path(s) {
                 out.insert(path);
             }
         }
@@ -154,24 +143,29 @@ fn collect_kv3_particles(value: &heatel::kv3::Value, out: &mut BTreeSet<String>)
 
 /// Discover every installed particle system referenced by map entities on the standard map
 /// (`maps/dota.vpk`) and the hero demo map (`dota_addons/hero_demo/maps/hero_demo_main.vpk`).
+/// Panics if either map archive cannot be opened or yields zero particle systems.
 fn map_entity_systems(dota_dir: &Path, install: &Install) -> BTreeMap<String, BTreeSet<String>> {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut mounts: Vec<(&str, Install, &str)> = Vec::new();
-    if let Ok(dota_map) = Install::open(dota_dir).and_then(|i| i.overlay("maps/dota.vpk")) {
-        mounts.push(("dota", dota_map, "maps/dota/world.vwrld_c"));
-    }
-    if let Some(demo_root) = dota_dir.parent().map(|p| p.join("dota_addons/hero_demo"))
-        && demo_root.join("maps/hero_demo_main.vpk").is_file()
-        && let Ok(demo_map) = Install::open(dota_dir)
-            .and_then(|i| i.overlay_at(&demo_root, "maps/hero_demo_main.vpk"))
-            .and_then(|i| i.overlay_dir(&demo_root))
-    {
-        mounts.push(("hero_demo", demo_map, "maps/hero_demo_main/world.vwrld_c"));
-    }
+    let dota_map = Install::open(dota_dir)
+        .and_then(|i| i.overlay("maps/dota.vpk"))
+        .unwrap_or_else(|e| panic!("open dota map under {}: {e}", dota_dir.display()));
+    let demo_root = dota_dir
+        .parent()
+        .expect("dota parent")
+        .join("dota_addons/hero_demo");
+    let demo_map = Install::open(dota_dir)
+        .and_then(|i| i.overlay_at(&demo_root, "maps/hero_demo_main.vpk"))
+        .and_then(|i| i.overlay_dir(&demo_root))
+        .unwrap_or_else(|e| panic!("open hero_demo map under {}: {e}", demo_root.display()));
+    let mounts = [
+        ("dota", dota_map, "maps/dota/world.vwrld_c"),
+        ("hero_demo", demo_map, "maps/hero_demo_main/world.vwrld_c"),
+    ];
     for (label, map_install, world_path) in mounts {
         let lumps = map_install
             .entities(world_path)
             .unwrap_or_else(|e| panic!("read entity lumps for {label}: {e}"));
+        let mut map_count = 0usize;
         for entity in lumps.iter().flat_map(|lump| &lump.entities) {
             let classname = entity
                 .get("classname")
@@ -185,9 +179,261 @@ fn map_entity_systems(dota_dir: &Path, install: &Install) -> BTreeMap<String, BT
                         .entry(path)
                         .or_default()
                         .insert(format!("{label}:{classname}"));
+                    map_count += 1;
                 }
             }
         }
+        assert!(
+            map_count > 0,
+            "expected at least one installed particle system in {label} map entities"
+        );
+    }
+    found
+}
+
+/// Skip a Rust normal string literal starting at `bytes[i] == b'"'`, returning the index after the
+/// closing quote along with the unescaped slice between quotes.
+fn scan_quoted_string(bytes: &[u8], start: usize) -> (usize, Option<&str>) {
+    let mut i = start + 1;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+        } else if b == b'\\' {
+            escaped = true;
+        } else if b == b'"' {
+            let inner = std::str::from_utf8(&bytes[start + 1..i]).ok();
+            return (i + 1, inner);
+        }
+        i += 1;
+    }
+    (bytes.len(), None)
+}
+
+/// Try to skip a Rust raw string literal (`r"..."` or `r#"..."#`) starting at `bytes[i] == b'r'`.
+fn try_scan_raw_string(bytes: &[u8], start: usize) -> Option<(usize, Option<&str>)> {
+    if bytes.get(start) != Some(&b'r') {
+        return None;
+    }
+    let mut j = start + 1;
+    while j < bytes.len() && bytes[j] == b'#' {
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'"') {
+        return None;
+    }
+    let hashes = j - (start + 1);
+    let content_start = j + 1;
+    let mut i = content_start;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let mut k = 0;
+            while k < hashes && bytes.get(i + 1 + k) == Some(&b'#') {
+                k += 1;
+            }
+            if k == hashes {
+                let inner = std::str::from_utf8(&bytes[content_start..i]).ok();
+                return Some((i + 1 + hashes, inner));
+            }
+        }
+        i += 1;
+    }
+    Some((bytes.len(), None))
+}
+
+/// Skip whitespace and Rust comments (`//...` and nested `/*...*/`) starting at `i`.
+fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes.get(i..i + 2) == Some(b"//") {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes.get(i..i + 2) == Some(b"/*") {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes.get(i..i + 2) == Some(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes.get(i..i + 2) == Some(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            break;
+        }
+    }
+    i
+}
+
+/// Skip one Rust outer attribute (`#[...]`) starting at `bytes[i] == b'#'`. Returns `None` if not
+/// an attribute; otherwise returns `(next_index, attribute_inner_slice)`.
+fn try_scan_attribute(bytes: &[u8], start: usize) -> Option<(usize, &str)> {
+    if bytes.get(start..start + 2) != Some(b"#[") {
+        return None;
+    }
+    let mut i = start + 2;
+    let mut depth = 1usize;
+    while i < bytes.len() && depth > 0 {
+        match bytes[i] {
+            b'"' => i = scan_quoted_string(bytes, i).0,
+            b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    let end = i.saturating_sub(1);
+    let inner = std::str::from_utf8(&bytes[start + 2..end]).unwrap_or("");
+    Some((i, inner))
+}
+
+fn is_cfg_test_attribute(inner: &str) -> bool {
+    let compact: String = inner.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    compact == "cfg(test)"
+}
+
+/// Skip the single Rust item, statement, or struct field decorated by `#[cfg(test)]` starting
+/// immediately after the `#[cfg(test)]` attribute, so non-test code later in the file is still
+/// scanned.
+fn skip_decorated_item(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        i = skip_ws_and_comments(bytes, i);
+        if let Some((next, _)) = try_scan_attribute(bytes, i) {
+            i = next;
+        } else {
+            break;
+        }
+    }
+    let mut brace_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut saw_brace = false;
+    while i < bytes.len() {
+        let next = skip_ws_and_comments(bytes, i);
+        if next != i {
+            i = next;
+            continue;
+        }
+        if let Some((after, _)) = try_scan_raw_string(bytes, i) {
+            i = after;
+            continue;
+        }
+        match bytes[i] {
+            b'"' => i = scan_quoted_string(bytes, i).0,
+            b'\'' => {
+                // Skip char literal (`'a'`, `'\''`) without confusing lifetimes (`'a`).
+                if bytes.get(i + 1) == Some(&b'\\') {
+                    i += 2;
+                    while i < bytes.len() && bytes[i] != b'\'' {
+                        i += 1;
+                    }
+                    if i < bytes.len() {
+                        i += 1;
+                    }
+                } else if bytes.get(i + 2) == Some(&b'\'') {
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+            }
+            b'{' => {
+                brace_depth += 1;
+                saw_brace = true;
+                i += 1;
+            }
+            b'}' => {
+                i += 1;
+                if brace_depth == 0 {
+                    // Closed an enclosing block (e.g. final `#[cfg(test)]` struct field without
+                    // trailing comma). Back up so the caller sees `}`.
+                    return i - 1;
+                }
+                brace_depth -= 1;
+                if saw_brace && brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 {
+                    return i;
+                }
+            }
+            b'(' => {
+                paren_depth += 1;
+                i += 1;
+            }
+            b')' => {
+                paren_depth = paren_depth.saturating_sub(1);
+                i += 1;
+            }
+            b'[' => {
+                bracket_depth += 1;
+                i += 1;
+            }
+            b']' => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                i += 1;
+            }
+            b';' | b',' if brace_depth == 0 && paren_depth == 0 && bracket_depth == 0 => {
+                return i + 1;
+            }
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// Extract normalized `particles/.../*.vpcf` string literals from non-test Rust source text,
+/// skipping comments and individual `#[cfg(test)]`-annotated items without dropping later
+/// non-test code in the same file.
+fn extract_non_test_particle_literals(text: &str) -> BTreeSet<String> {
+    let bytes = text.as_bytes();
+    let mut found = BTreeSet::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let next = skip_ws_and_comments(bytes, i);
+        if next != i {
+            i = next;
+            continue;
+        }
+        if let Some((after, inner)) = try_scan_attribute(bytes, i) {
+            if is_cfg_test_attribute(inner) {
+                i = skip_decorated_item(bytes, after);
+            } else {
+                i = after;
+            }
+            continue;
+        }
+        if let Some((after, inner)) = try_scan_raw_string(bytes, i) {
+            if let Some(candidate) = inner
+                && !candidate.contains('{')
+                && let Some(norm) = ParticleCoverage::normalize_path(candidate)
+            {
+                found.insert(norm);
+            }
+            i = after;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            let (after, inner) = scan_quoted_string(bytes, i);
+            if let Some(candidate) = inner
+                && !candidate.contains('{')
+                && let Some(norm) = ParticleCoverage::normalize_path(candidate)
+            {
+                found.insert(norm);
+            }
+            i = after;
+            continue;
+        }
+        i += 1;
     }
     found
 }
@@ -204,10 +450,11 @@ fn repo_code_systems(install: &Install) -> BTreeSet<String> {
     let mut stack = vec![crates_dir];
     let mut found = BTreeSet::new();
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
+        let entries = std::fs::read_dir(&dir)
+            .unwrap_or_else(|e| panic!("read source directory {}: {e}", dir.display()));
+        for entry in entries {
+            let entry =
+                entry.unwrap_or_else(|e| panic!("read dir entry in {}: {e}", dir.display()));
             let path = entry.path();
             if path.is_dir() {
                 let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -227,31 +474,11 @@ fn repo_code_systems(install: &Install) -> BTreeSet<String> {
             if !in_src {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else {
-                continue;
-            };
-            for line in text.lines() {
-                let trimmed = line.trim();
-                if trimmed == "#[cfg(test)]" {
-                    break;
-                }
-                if trimmed.starts_with("//") {
-                    continue;
-                }
-                let mut rest = line;
-                while let Some(start) = rest.find("\"particles/") {
-                    let after = &rest[start + 1..];
-                    let Some(end) = after.find('"') else {
-                        break;
-                    };
-                    let candidate = &after[..end];
-                    if !candidate.contains('{')
-                        && let Some(norm) = normalize_particle_path(candidate)
-                        && install.contains_resource(&norm)
-                    {
-                        found.insert(norm);
-                    }
-                    rest = &after[end + 1..];
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("read Rust source {}: {e}", path.display()));
+            for norm in extract_non_test_particle_literals(&text) {
+                if install.contains_resource(&norm) {
+                    found.insert(norm);
                 }
             }
         }
@@ -259,63 +486,9 @@ fn repo_code_systems(install: &Install) -> BTreeSet<String> {
     found
 }
 
-/// Expand all transitive enabled child particle paths (`m_Children`) reachable from `roots`.
-fn transitive_children(install: &Install, roots: &BTreeSet<String>) -> BTreeSet<String> {
-    let mut visited: BTreeSet<String> = roots.clone();
-    let mut children = BTreeSet::new();
-    let mut frontier: Vec<String> = roots.iter().cloned().collect();
-    while !frontier.is_empty() {
-        let discovered: Vec<Vec<String>> = frontier
-            .par_iter()
-            .map(|path| {
-                let mut out = Vec::new();
-                let Ok(bytes) = install.read(&format!("{path}_c")) else {
-                    return out;
-                };
-                let Ok(resource) = Resource::parse(&bytes) else {
-                    return out;
-                };
-                let Some(Ok(doc)) = resource.kv3(b"DATA") else {
-                    return out;
-                };
-                for child in doc
-                    .root
-                    .get("m_Children")
-                    .map(heatel::kv3::Value::slice)
-                    .unwrap_or_default()
-                {
-                    if child
-                        .get("m_bDisableChild")
-                        .and_then(heatel::kv3::Value::as_bool)
-                        == Some(true)
-                    {
-                        continue;
-                    }
-                    if let Some(raw) = child.str_field("m_ChildRef")
-                        && let Some(norm) = normalize_particle_path(raw)
-                    {
-                        out.push(norm);
-                    }
-                }
-                out
-            })
-            .collect();
-        let mut next = Vec::new();
-        for group in discovered {
-            for child in group {
-                children.insert(child.clone());
-                if visited.insert(child.clone()) {
-                    next.push(child);
-                }
-            }
-        }
-        frontier = next;
-    }
-    children
-}
-
 /// Scan `libserver.so` and `libclient.so` for installed gameplay particle root paths that are
-/// not already transitive children of tracked ledger systems.
+/// not already transitive children of tracked ledger systems. Panics if either library cannot
+/// be read or yields zero installed gameplay particle paths.
 fn library_gameplay_systems(
     dota_dir: &Path,
     install: &Install,
@@ -324,9 +497,10 @@ fn library_gameplay_systems(
     let bin_dir = dota_dir.join("bin/linuxsteamrt64");
     let mut hits: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
     for lib in ["libserver.so", "libclient.so"] {
-        let Ok(bytes) = std::fs::read(bin_dir.join(lib)) else {
-            continue;
-        };
+        let path = bin_dir.join(lib);
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("read game library {}: {e}", path.display()));
+        let mut lib_hits = 0usize;
         let needle = b"particles/";
         let mut pos = 0;
         while let Some(rel) = bytes[pos..]
@@ -344,7 +518,7 @@ fn library_gameplay_systems(
                 }
             }
             if let Ok(raw) = std::str::from_utf8(&bytes[start..end])
-                && let Some(norm) = normalize_particle_path(raw)
+                && let Some(norm) = ParticleCoverage::normalize_path(raw)
             {
                 let top_dir = norm
                     .strip_prefix("particles/")
@@ -353,13 +527,20 @@ fn library_gameplay_systems(
                 if !NON_GAMEPLAY_LIBRARY_DIRS.contains(&top_dir) && install.contains_resource(&norm)
                 {
                     hits.entry(norm).or_default().insert(lib);
+                    lib_hits += 1;
                 }
             }
             pos = end.max(start + 1);
         }
+        assert!(
+            lib_hits > 0,
+            "expected at least one installed gameplay particle path in {}",
+            path.display()
+        );
     }
-    let child_set = transitive_children(install, tracked_roots);
-    hits.retain(|path, _| tracked_roots.contains(path) || !child_set.contains(path));
+    let tree = ParticleCoverage::expand_tree(install, tracked_roots)
+        .expect("expand tracked particle child trees");
+    hits.retain(|path, _| tracked_roots.contains(path) || !tree.contains(path));
     hits
 }
 
@@ -518,6 +699,18 @@ fn checked_in_particle_coverage_matches_live_install_and_player() {
 
     let map_keys: BTreeSet<String> = map_systems.keys().cloned().collect();
     let library_keys: BTreeSet<String> = library_systems.keys().cloned().collect();
+    assert!(
+        !map_keys.is_empty(),
+        "map entity particle scan must be non-empty"
+    );
+    assert!(
+        !code_systems.is_empty(),
+        "repository source particle scan must be non-empty"
+    );
+    assert!(
+        !library_keys.is_empty(),
+        "game library gameplay particle scan must be non-empty"
+    );
     report
         .verify_required_systems(&map_keys, "map entities")
         .expect("every map-entity particle system must stand in coverage/particles.tsv");
@@ -557,6 +750,7 @@ fn particle_coverage_ratchet_rejects_regressions_and_unclassified_rows() {
 # max_missing_ops: 1
 # max_bound_missing_ops: 0
 # max_unread_settings: 1
+# max_untested_settings: 2
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -571,6 +765,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_missing_ops: 0
 # max_bound_missing_ops: 0
 # max_unread_settings: 0
+# max_untested_settings: 1
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tbound\tplayable\teffects: b cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -588,6 +783,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_missing_ops: 0
 # max_bound_missing_ops: 0
 # max_unread_settings: 1
+# max_untested_settings: 2
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tbound\tplayable\teffects: b cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -626,6 +822,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_missing_ops: 1
 # max_bound_missing_ops: 1
 # max_unread_settings: 1
+# max_untested_settings: 2
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tbound\tmissing_ops:Ropes\teffects: b cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -643,6 +840,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_missing_ops: 1
 # max_bound_missing_ops: 0
 # max_unread_settings: 1
+# max_untested_settings: 2
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tdeprecated\tmissing_ops:Ropes\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -660,6 +858,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_missing_ops: 1
 # max_bound_missing_ops: 0
 # max_unread_settings: 1
+# max_untested_settings: 2
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes,Trails\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -677,6 +876,7 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
 # max_missing_ops: 1
 # max_bound_missing_ops: 0
 # max_unread_settings: 1
+# max_untested_settings: 2
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -695,6 +895,7 @@ particles/d.vpcf\tunbound_needed\tplayable\td cast
 # max_missing_ops: 1
 # max_bound_missing_ops: 0
 # max_unread_settings: 2
+# max_untested_settings: 2
 particles/a.vpcf\tbound\tplayable\teffects: a cast
 particles/b.vpcf\tunbound_needed\tmissing_ops:Ropes\tb cast
 particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
@@ -751,6 +952,46 @@ particles/c.vpcf\tunbound_open\tplayable\thero death effect (libclient.so)
     assert!(parsed.verify_unread_settings(&observed_more).is_err());
     // Adding 1 extra/unneeded row in baseline (observed has 0, baseline has 1) -> fails.
     assert!(parsed.verify_unread_settings(&BTreeSet::new()).is_err());
+
+    // Untested stage settings count fails both ways (regression and tighten ratchet).
+    assert!(parsed.verify_untested_settings(2).is_ok());
+    assert!(parsed.verify_untested_settings(3).is_err());
+    assert!(parsed.verify_untested_settings(1).is_err());
+    let regressed_untested =
+        base.replace("# max_untested_settings: 2", "# max_untested_settings: 3");
+    assert!(ParticleCoverage::check(base, &regressed_untested).is_err());
+}
+
+#[test]
+fn source_scan_skips_cfg_test_items_without_dropping_following_code() {
+    let sample = r##"
+        pub struct Stage {
+            #[cfg(test)]
+            pub test_only_field: &'static str,
+            pub real_field: &'static str,
+        }
+        #[cfg(test)]
+        #[path = "effects/tests/dummy.rs"]
+        mod dummy;
+        #[cfg(test)]
+        fn helper() {
+            let _ = "particles/test_only_inside_fn.vpcf";
+        }
+        pub const REAL_AFTER_TESTS: &str = "particles/generic_gameplay/real_after.vpcf";
+        #[cfg(test)]
+        mod tests {
+            const SKIP: &str = "particles/test_only_inside_mod.vpcf";
+        }
+        pub const REAL_AFTER_MOD: &str = r#"particles/generic_gameplay/real_raw.vpcf"#;
+    "##;
+    let found = extract_non_test_particle_literals(sample);
+    assert_eq!(
+        found,
+        BTreeSet::from([
+            "particles/generic_gameplay/real_after.vpcf".to_owned(),
+            "particles/generic_gameplay/real_raw.vpcf".to_owned(),
+        ])
+    );
 }
 
 fn value_to_i64(value: &heatel::kv3::Value) -> Option<i64> {
@@ -1187,26 +1428,7 @@ fn load_system_graph_cache(
                 let (own_written, child_written) = written_control_points(&doc.root);
                 let mut reads = BTreeMap::new();
                 stage_size_count_life_reads(&doc.root, &mut reads);
-                let mut children = Vec::new();
-                for child in doc
-                    .root
-                    .get("m_Children")
-                    .map(heatel::kv3::Value::slice)
-                    .unwrap_or_default()
-                {
-                    if child
-                        .get("m_bDisableChild")
-                        .and_then(heatel::kv3::Value::as_bool)
-                        == Some(true)
-                    {
-                        continue;
-                    }
-                    if let Some(raw) = child.str_field("m_ChildRef")
-                        && let Some(norm) = normalize_particle_path(raw)
-                    {
-                        children.push(norm);
-                    }
-                }
+                let children = ParticleCoverage::enabled_children(&doc.root);
                 (
                     path.clone(),
                     Some(CachedNode {
@@ -1271,32 +1493,31 @@ fn collect_unset_reads_in_tree(
     ancestors.remove(node_path);
 }
 
-#[test]
-fn unset_size_count_life_control_points_match_shrink_only_baseline() {
+struct ParsedEffectRow {
+    trigger: String,
+    subject: String,
+    system: String,
+    available: BTreeSet<u8>,
+}
+
+fn parse_effects_rows(effects_tsv: &str) -> Result<Vec<ParsedEffectRow>, String> {
     use gemdota_assets::{Trigger, parse_cue_row};
 
-    let dota_dir = super::dota_dir();
-    let core_dir = dota_dir.parent().expect("dota parent").join("core");
-    let mut install = Install::open(&dota_dir).expect("open install");
-    if core_dir.join("pak01_dir.vpk").is_file() {
-        install = install.with_core(&core_dir).expect("mount core pak01");
-    }
-
-    let effects_tsv = include_str!("../../data/effects.tsv");
-    let mut roots = BTreeSet::new();
     let mut parsed_rows = Vec::new();
     for entry in gemdota_assets::tsv::rows(effects_tsv) {
-        let Some([trigger, subject, _owner, system, _end, points_col, _seen]) = entry.exact::<7>()
+        let Some([trigger, subject, _owner, system, _end, _points_col, _seen]) = entry.exact::<7>()
         else {
-            continue;
+            return Err(format!(
+                "effects.tsv:{}: expected 7 columns: {}",
+                entry.line, entry.raw
+            ));
         };
         let Some(row) = parse_cue_row(&entry.cols) else {
-            continue;
+            return Err(format!(
+                "effects.tsv:{}: failed to parse cue row: {}",
+                entry.line, entry.raw
+            ));
         };
-        if !install.contains_resource(system) {
-            continue;
-        }
-        roots.insert(system.to_owned());
         let mut available = BTreeSet::from([0_u8]);
         match row.cue.on {
             Trigger::Flight => {
@@ -1309,31 +1530,57 @@ fn unset_size_count_life_control_points_match_shrink_only_baseline() {
         }
         available.extend(row.cue.points.iter().map(|p| p.index));
         available.extend(row.cue.caught.iter().map(|p| p.index));
-        // Allow rows to opt in explicitly with `N=zero` in the points column as well.
-        for token in points_col.split_whitespace() {
-            if let Some((lhs, rhs)) = token.split_once('=')
-                && rhs == "zero"
-                && let Ok(cp) = lhs.trim_end_matches('?').parse::<u8>()
-            {
-                available.insert(cp);
-            }
-        }
-        parsed_rows.push((
-            trigger.to_owned(),
-            subject.to_owned(),
-            system.to_owned(),
+        parsed_rows.push(ParsedEffectRow {
+            trigger: trigger.to_owned(),
+            subject: subject.to_owned(),
+            system: system.to_owned(),
             available,
-        ));
+        });
+    }
+    Ok(parsed_rows)
+}
+
+#[test]
+fn unset_size_count_life_control_points_match_shrink_only_baseline() {
+    let dota_dir = super::dota_dir();
+    let core_dir = dota_dir.parent().expect("dota parent").join("core");
+    let mut install = Install::open(&dota_dir).expect("open install");
+    if core_dir.join("pak01_dir.vpk").is_file() {
+        install = install.with_core(&core_dir).expect("mount core pak01");
+    }
+
+    let effects_tsv = include_str!("../../data/effects.tsv");
+    let all_rows = parse_effects_rows(effects_tsv)
+        .unwrap_or_else(|err| panic!("every row in effects.tsv must parse cleanly: {err}"));
+    let mut roots = BTreeSet::new();
+    let mut parsed_rows = Vec::new();
+    for row in all_rows {
+        if !install.contains_resource(&row.system) {
+            continue;
+        }
+        roots.insert(row.system.clone());
+        parsed_rows.push(row);
     }
 
     let cache = load_system_graph_cache(&install, &roots);
     let mut observed: BTreeMap<(String, String, String, u8), String> = BTreeMap::new();
-    for (trigger, subject, system, available) in parsed_rows {
+    for row in parsed_rows {
         let mut unset = BTreeMap::new();
         let mut ancestors = BTreeSet::new();
-        collect_unset_reads_in_tree(&cache, &system, &available, &mut ancestors, &mut unset);
+        collect_unset_reads_in_tree(
+            &cache,
+            &row.system,
+            &row.available,
+            &mut ancestors,
+            &mut unset,
+        );
         for (cp, (kinds, _classes)) in unset {
-            let key = (trigger.clone(), subject.clone(), system.clone(), cp);
+            let key = (
+                row.trigger.clone(),
+                row.subject.clone(),
+                row.system.clone(),
+                cp,
+            );
             let mut merged: BTreeSet<&str> = kinds;
             if let Some(prev) = observed.get(&key) {
                 for k in prev.split(',') {
@@ -1437,4 +1684,17 @@ flight\tspell_b\tparticles/b.vpcf\t2\tcount\tzero\treal match leaves CP 2 at zer
     assert!(Coverage::validate_points_baseline(wrong_line1).is_err());
     let blank_line = "# max_unset: 0\n# max_zero: 0\n\n";
     assert!(Coverage::validate_points_baseline(blank_line).is_err());
+
+    // `N=0,0,0` in effects.tsv parses cleanly and marks point N as set, while invalid syntax
+    // (such as `1=zero` or wrong column count) fails closed rather than silently skipping the row.
+    let valid_zero_vec = "cast\titem_veil_of_discord\titem_veil_of_discord\tparticles/items2_fx/veil_of_discord.vpcf\tout\t0=point 1=0,0,0\tcode\n";
+    let parsed = parse_effects_rows(valid_zero_vec).expect("0,0,0 opt-in must parse");
+    assert_eq!(parsed.len(), 1);
+    assert!(parsed[0].available.contains(&1));
+
+    let invalid_zero_word = "cast\titem_veil_of_discord\titem_veil_of_discord\tparticles/items2_fx/veil_of_discord.vpcf\tout\t0=point 1=zero\tcode\n";
+    assert!(parse_effects_rows(invalid_zero_word).is_err());
+
+    let bad_cols = "cast\tonly_two_columns\n";
+    assert!(parse_effects_rows(bad_cols).is_err());
 }

@@ -2,14 +2,15 @@
 # Columns: system	status	support	owner_or_reason
 #   status:  bound | unbound_needed | unbound_open | deprecated | seasonal
 #   support: playable | missing_ops:<op1>,<op2> (derived live from bridge::compile)
-# tracked_systems: 2789
-# max_unbound_needed: 469
+# tracked_systems: 2791
+# max_unbound_needed: 471
 # max_unbound_open: 231
 # max_deprecated: 130
 # max_seasonal: 28
 # max_missing_ops: 249
 # max_bound_missing_ops: 149
 # max_unread_settings: 225
+# max_untested_settings: 136
 particles/731_teaser_shake.vpcf	deprecated	playable	retired game effect (libserver.so)
 particles/addons_gameplay/fountain_tintable_ambient.vpcf	unbound_needed	playable	map entity (dota:ent_dota_fountain)
 particles/addons_gameplay/lamp_flame_tintable.vpcf	unbound_open	playable	map entity (dota:dota_world_particle_system, hero_demo:dota_world_particle_system)
@@ -531,6 +532,8 @@ particles/radiant_fx2/radiant_building_damage_major.vpcf	unbound_needed	playable
 particles/radiant_fx2/radiant_building_damage_minor.vpcf	unbound_needed	playable	game library gameplay system (libserver.so)
 particles/radiant_fx2/radiant_tower002_dest_lvl1.vpcf	unbound_needed	playable	map entity (dota:npc_dota_tower, hero_demo:npc_dota_tower)
 particles/radiant_fx2/radiant_tower002_dest_lvl2.vpcf	unbound_needed	playable	map entity (dota:npc_dota_tower, hero_demo:npc_dota_tower)
+particles/siege_fx/siege_bad_death_01.vpcf	unbound_needed	playable	siege creep death effect (libclient.so)
+particles/siege_fx/siege_good_death_01.vpcf	unbound_needed	playable	siege creep death effect (libclient.so)
 particles/speechbubbles/speech_voice.vpcf	unbound_open	playable	game library system (libclient.so)
 particles/status_fx/chaos_knight_armageddon_illusion_status_effect.vpcf	bound	playable	effects: modifier_illusion effect
 particles/status_fx/crystal_maiden_crystal_clone.vpcf	bound	playable	effects: modifier_crystal_maiden_crystal_clone_statue effect

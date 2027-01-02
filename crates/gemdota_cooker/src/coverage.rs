@@ -1,6 +1,8 @@
 //! A denominator is the complete set of stock logical names for a class.
 //! Comparisons reject both a smaller count and any new individual failure.
-use crate::{Error, Result};
+use crate::{Error, Install, Result};
+use heatel::Resource;
+use rayon::prelude::*;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -127,7 +129,7 @@ impl Coverage {
                 .map(|((t, s, sys, cp), kind)| format!("{t}\t{s}\t{sys}\t{cp}\t{kind}"))
                 .collect();
             return Err(format!(
-                "unset control-point regression: {} row(s) missing from coverage/points.tsv (bind the point or opt in with 'zero'):\n  {}",
+                "unset control-point regression: {} row(s) missing from coverage/points.tsv (bind the point, set N=0,0,0 in effects.tsv, or opt in with 'zero' in points.tsv):\n  {}",
                 added.len(),
                 preview.join("\n  ")
             ));
@@ -487,11 +489,81 @@ pub struct ParticleCoverage {
     pub max_missing_ops: usize,
     pub max_bound_missing_ops: usize,
     pub max_unread_settings: usize,
+    pub max_untested_settings: usize,
     pub rows: BTreeMap<String, ParticleCoverageRow>,
     pub unread_settings: BTreeMap<(String, String), String>,
 }
 
 impl ParticleCoverage {
+    /// Normalize a raw particle path (`particles/.../*.vpcf[_c]`) into lowercase slash form.
+    #[must_use]
+    pub fn normalize_path(raw: &str) -> Option<String> {
+        let trimmed = raw.trim().replace('\\', "/").to_ascii_lowercase();
+        let path = trimmed.strip_suffix("_c").unwrap_or(&trimmed);
+        if path.starts_with("particles/") && path.ends_with(".vpcf") {
+            Some(path.to_owned())
+        } else {
+            None
+        }
+    }
+
+    /// Return all enabled child particle system paths (`m_Children`) referenced by a KV3 root.
+    #[must_use]
+    pub fn enabled_children(root: &heatel::kv3::Value) -> Vec<String> {
+        let mut out = Vec::new();
+        for child in root
+            .get("m_Children")
+            .map(heatel::kv3::Value::slice)
+            .unwrap_or_default()
+        {
+            if child
+                .get("m_bDisableChild")
+                .and_then(heatel::kv3::Value::as_bool)
+                == Some(true)
+            {
+                continue;
+            }
+            if let Some(raw) = child.str_field("m_ChildRef")
+                && let Some(norm) = Self::normalize_path(raw)
+            {
+                out.push(norm);
+            }
+        }
+        out
+    }
+
+    /// Expand `roots` plus every transitive enabled child particle system reachable via
+    /// `m_Children` in `install`.
+    pub fn expand_tree(install: &Install, roots: &BTreeSet<String>) -> Result<BTreeSet<String>> {
+        let mut visited: BTreeSet<String> = roots.clone();
+        let mut frontier: Vec<String> = roots.iter().cloned().collect();
+        while !frontier.is_empty() {
+            let discovered: Result<Vec<Vec<String>>> = frontier
+                .par_iter()
+                .map(|path| -> Result<Vec<String>> {
+                    if !install.contains_resource(path) {
+                        return Ok(Vec::new());
+                    }
+                    let bytes = install.read(&format!("{path}_c"))?;
+                    let resource = Resource::parse(&bytes)?;
+                    match resource.kv3(b"DATA") {
+                        Some(doc) => Ok(Self::enabled_children(&doc?.root)),
+                        None => Ok(Vec::new()),
+                    }
+                })
+                .collect();
+            let mut next = Vec::new();
+            for group in discovered? {
+                for child in group {
+                    if visited.insert(child.clone()) {
+                        next.push(child);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        Ok(visited)
+    }
     /// Parse `coverage/particles.tsv`, verifying sorted unique paths, valid statuses,
     /// non-empty non-placeholder reasons, and exact match against its declared ratchet ceilings.
     pub fn parse(text: &str) -> Result<Self> {
@@ -503,6 +575,7 @@ impl ParticleCoverage {
         let mut max_missing_ops = None;
         let mut max_bound_missing_ops = None;
         let mut max_unread_settings = None;
+        let mut max_untested_settings = None;
         let mut unread_settings = BTreeMap::new();
         let mut previous_unread: Option<(String, String)> = None;
         for line in text.lines() {
@@ -526,6 +599,8 @@ impl ParticleCoverage {
                 max_bound_missing_ops = Some(parse_u(v, "max_bound_missing_ops header")?);
             } else if let Some(v) = trimmed.strip_prefix("# max_unread_settings:") {
                 max_unread_settings = Some(parse_u(v, "max_unread_settings header")?);
+            } else if let Some(v) = trimmed.strip_prefix("# max_untested_settings:") {
+                max_untested_settings = Some(parse_u(v, "max_untested_settings header")?);
             } else if let Some(rest) = line.strip_prefix("# unread_setting\t") {
                 let cols: Vec<&str> = rest.split('\t').collect();
                 let [class, member, reason] = cols.as_slice() else {
@@ -567,6 +642,8 @@ impl ParticleCoverage {
             max_bound_missing_ops.ok_or(Error::Invalid("missing max_bound_missing_ops header"))?;
         let max_unread_settings =
             max_unread_settings.ok_or(Error::Invalid("missing max_unread_settings header"))?;
+        let max_untested_settings =
+            max_untested_settings.ok_or(Error::Invalid("missing max_untested_settings header"))?;
 
         let mut rows = BTreeMap::new();
         let mut previous_path: Option<String> = None;
@@ -617,6 +694,7 @@ impl ParticleCoverage {
             max_missing_ops,
             max_bound_missing_ops,
             max_unread_settings,
+            max_untested_settings,
             rows,
             unread_settings,
         };
@@ -659,6 +737,12 @@ impl ParticleCoverage {
         )
         .expect("write");
         writeln!(out, "# max_unread_settings: {}", self.unread_settings.len()).expect("write");
+        writeln!(
+            out,
+            "# max_untested_settings: {}",
+            self.max_untested_settings
+        )
+        .expect("write");
         for (system, row) in &self.rows {
             writeln!(
                 out,
@@ -839,6 +923,28 @@ impl ParticleCoverage {
         Ok(())
     }
 
+    /// Verify exact count agreement for stage settings omitted from ablation because no sample
+    /// of their stage compiles as supported. Fails both when new untested settings creep in and
+    /// when newly supported stages drop the count below `# max_untested_settings:`.
+    pub fn verify_untested_settings(
+        &self,
+        observed_count: usize,
+    ) -> std::result::Result<(), String> {
+        if observed_count > self.max_untested_settings {
+            return Err(format!(
+                "untested stage settings regression: observed {observed_count} > # max_untested_settings: {}",
+                self.max_untested_settings
+            ));
+        }
+        if observed_count < self.max_untested_settings {
+            return Err(format!(
+                "untested stage settings ratchet: observed {observed_count} < # max_untested_settings: {} — tighten coverage/particles.tsv",
+                self.max_untested_settings
+            ));
+        }
+        Ok(())
+    }
+
     /// Verify that the set of `bound` rows matches the runtime-bound particle systems exactly.
     pub fn verify_bindings(&self, bound_systems: &BTreeSet<String>) -> Result<()> {
         for system in bound_systems {
@@ -880,6 +986,7 @@ impl ParticleCoverage {
             || curr.max_missing_ops > prev.max_missing_ops
             || curr.max_bound_missing_ops > prev.max_bound_missing_ops
             || curr.max_unread_settings > prev.max_unread_settings
+            || curr.max_untested_settings > prev.max_untested_settings
         {
             return Err(Error::Invalid(
                 "particle coverage ratchet ceiling increased",

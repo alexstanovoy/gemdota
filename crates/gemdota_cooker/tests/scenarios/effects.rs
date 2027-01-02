@@ -420,61 +420,23 @@ fn object_with_perturbed(obj: &heatel::kv3::Object, target_key: &str) -> heatel:
     heatel::kv3::Value::Object(out)
 }
 
-fn expand_bound_systems(
-    install: &gemdota_cooker::Install,
-    roots: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeSet<String> {
-    use std::collections::{BTreeSet, VecDeque};
-    let mut visited = BTreeSet::new();
-    let mut queue: VecDeque<String> = roots.iter().cloned().collect();
-    while let Some(path) = queue.pop_front() {
-        if !visited.insert(path.clone()) {
-            continue;
-        }
-        let Ok(bytes) = install.read(&format!("{path}_c")) else {
-            continue;
-        };
-        let Ok(resource) = heatel::Resource::parse(&bytes) else {
-            continue;
-        };
-        let Some(Ok(doc)) = resource.kv3(b"DATA") else {
-            continue;
-        };
-        for child in doc
-            .root
-            .get("m_Children")
-            .map(heatel::kv3::Value::slice)
-            .unwrap_or_default()
-        {
-            if child
-                .get("m_bDisableChild")
-                .and_then(heatel::kv3::Value::as_bool)
-                == Some(true)
-            {
-                continue;
-            }
-            if let Some(child_ref) = child.str_field("m_ChildRef") {
-                let normalized = child_ref.replace('\\', "/").to_ascii_lowercase();
-                let normalized = normalized.strip_suffix("_c").unwrap_or(&normalized);
-                if normalized.starts_with("particles/") && normalized.ends_with(".vpcf") {
-                    queue.push_back(normalized.to_owned());
-                }
-            }
-        }
-    }
-    visited
+struct StageSettingsAudit {
+    unread: std::collections::BTreeMap<(String, String), (usize, String)>,
+    untested: std::collections::BTreeSet<(String, String)>,
 }
 
 fn live_unread_stage_settings(
     install: &gemdota_cooker::Install,
     bound_roots: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeMap<(String, String), (usize, String)> {
+) -> StageSettingsAudit {
     use rayon::prelude::*;
     use std::collections::{BTreeMap, BTreeSet};
 
-    let all_systems: Vec<String> = expand_bound_systems(install, bound_roots)
-        .into_iter()
-        .collect();
+    let all_systems: Vec<String> =
+        gemdota_cooker::ParticleCoverage::expand_tree(install, bound_roots)
+            .expect("expand bound particle child trees")
+            .into_iter()
+            .collect();
 
     struct Sample {
         format: [u8; 16],
@@ -558,10 +520,16 @@ fn live_unread_stage_settings(
         }
     }
 
+    enum AblationStatus {
+        Read,
+        Unread,
+        Untested,
+    }
+
     let keys: Vec<(String, String)> = samples.keys().cloned().collect();
-    let unread_keys: Vec<(String, String)> = keys
+    let classified: Vec<((String, String), AblationStatus)> = keys
         .par_iter()
-        .filter_map(|key| {
+        .map(|key| {
             let bucket = &samples[key];
             let mut saw_supported = false;
             for sample in bucket {
@@ -587,7 +555,7 @@ fn live_unread_stage_settings(
                     object_without(&sample.stage, &key.1),
                 );
                 if without.as_ref().map(|(sig, _)| sig) != Ok(&base_sig) {
-                    return None;
+                    return (key.clone(), AblationStatus::Read);
                 }
                 let perturbed = compile_single_stage(
                     sample.format,
@@ -597,25 +565,39 @@ fn live_unread_stage_settings(
                     object_with_perturbed(&sample.stage, &key.1),
                 );
                 if perturbed.as_ref().map(|(sig, _)| sig) != Ok(&base_sig) {
-                    return None;
+                    return (key.clone(), AblationStatus::Read);
                 }
             }
-            saw_supported.then(|| key.clone())
+            let status = if saw_supported {
+                AblationStatus::Unread
+            } else {
+                AblationStatus::Untested
+            };
+            (key.clone(), status)
         })
         .collect();
 
-    let mut result = BTreeMap::new();
-    for key in unread_keys {
-        let files = &counts[&key];
-        let example = files
-            .iter()
-            .next()
-            .and_then(|p| p.rsplit('/').next())
-            .unwrap_or("unknown")
-            .to_owned();
-        result.insert(key, (files.len(), example));
+    let mut unread = BTreeMap::new();
+    let mut untested = BTreeSet::new();
+    for (key, status) in classified {
+        match status {
+            AblationStatus::Read => {}
+            AblationStatus::Unread => {
+                let files = &counts[&key];
+                let example = files
+                    .iter()
+                    .next()
+                    .and_then(|p| p.rsplit('/').next())
+                    .unwrap_or("unknown")
+                    .to_owned();
+                unread.insert(key, (files.len(), example));
+            }
+            AblationStatus::Untested => {
+                untested.insert(key);
+            }
+        }
     }
-    result
+    StageSettingsAudit { unread, untested }
 }
 
 #[test]
@@ -639,10 +621,18 @@ fn bound_particle_stage_settings_match_unread_baseline() {
         install = install.with_core(&core_dir).expect("mount core pak01");
     }
 
-    let observed = live_unread_stage_settings(&install, &bound);
-    let observed_keys: BTreeSet<(String, String)> = observed.keys().cloned().collect();
-    println!("unread_stage_settings: {}", observed.len());
+    let audit = live_unread_stage_settings(&install, &bound);
+    let observed_keys: BTreeSet<(String, String)> = audit.unread.keys().cloned().collect();
+    println!(
+        "unread_stage_settings: {}, untested_stage_settings: {} (max={})",
+        audit.unread.len(),
+        audit.untested.len(),
+        report.max_untested_settings,
+    );
     report
         .verify_unread_settings(&observed_keys)
         .expect("unread stage settings must match coverage/particles.tsv");
+    report
+        .verify_untested_settings(audit.untested.len())
+        .expect("untested stage settings count must match coverage/particles.tsv");
 }
