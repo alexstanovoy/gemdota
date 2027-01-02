@@ -735,3 +735,375 @@ mod chromium {
         );
     }
 }
+
+#[test]
+fn each_beast_that_is_called_comes_with_its_sound_and_dies_with_its_own() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(HeroId::BEASTMASTER);
+    let beasts = [
+        (
+            "beastmaster_summon_razorback",
+            "npc_dota_beastmaster_boar",
+            "Hero_Beastmaster.Call.Boar",
+            "Hero_Beastmaster_Boar.Death",
+        ),
+        (
+            "beastmaster_summon_raptor",
+            "npc_dota_beastmaster_hawk",
+            "Hero_Beastmaster.Call.Hawk",
+            "Hero_Beastmaster_Bird.Death",
+        ),
+    ];
+    for (ability, beast, called, died) in beasts {
+        stage.forget();
+        stage.cast(ability, Target::None);
+        stage.ticks(30);
+        let unit = stage.unit_by_key(beast).expect("the beast is summoned");
+        expect(
+            (ability, stage.heard(called) > 0),
+            Expected::contract("the summon call is heard", (ability, true)),
+        );
+        stage.cheat(Cheat::Destroy {
+            target: Target::Unit(unit.id),
+        });
+        stage.ticks(15);
+        stage.expect_aloud(0.05);
+        expect(
+            (ability, stage.heard(died) > 0),
+            Expected::contract("the beast death is heard", (ability, true)),
+        );
+    }
+}
+
+/// The missile stands on the ground with its fuse lit before it takes off, and is there to be shot.
+#[test]
+#[ignore = "red: GD-G08-017a: what is summoned never plays ACT_DOTA_SPAWN, and the missile idles in an empty pose"]
+fn gyrocopter_homing_missile_stands_there_before_it_flies() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::GYROCOPTER, HeroId::AXE, [600, 0]);
+    let before = stage.screen.picture();
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("gyrocopter_homing_missile", foe);
+    let mut waiting = std::collections::BTreeSet::new();
+    for _ in 0..50 {
+        let film = stage.film_ticks(1);
+        if let Some(missile) = stage.unit_by_key("homing_missile") {
+            waiting.extend(film.sequences_of(missile.id));
+        }
+    }
+    stage.ticks(36);
+    let flying = stage
+        .unit_by_key("homing_missile")
+        .expect("a missile that flies");
+    let [cx, cy] = stage.pixel_of(flying.pos, 50);
+    let [width, height] = stage.screen.size;
+    let now = stage.screen.picture();
+    let mut changed = 0_usize;
+    let reach = 14_u32;
+    for y in cy.saturating_sub(reach)..(cy + reach).min(height) {
+        for x in cx.saturating_sub(reach)..(cx + reach).min(width) {
+            let idx = ((y * width + x) * 4) as usize;
+            if (0..3).any(|c| now[idx + c].abs_diff(before[idx + c]) > 24) {
+                changed += 1;
+            }
+        }
+    }
+    let body_permille = changed * 1000 / (4 * reach as usize * reach as usize);
+    stage.ticks(60);
+    stage.expect_heard(&[("Hero_Gyrocopter.HomingMissile.Target", 1)]);
+    expect(
+        (body_permille > 250, waiting.contains("drop"), &waiting),
+        Expected::contract(
+            "Homing Missile is visible in flight and plays its drop spawn sequence before launch",
+            (true, true, &waiting),
+        ),
+    );
+}
+
+/// Eidolons and treants form out of something, and do not just stand there.
+#[test]
+#[ignore = "red: GD-G08-017b: ACT_DOTA_SPAWN is played in portraits only, never by what is summoned"]
+fn what_is_summoned_plays_how_it_comes() {
+    use super::bodies::stage::Stage;
+
+    let mut enigma = Stage::alone(HeroId::ENIGMA);
+    let spot = enigma.spot([200, 0]);
+    enigma.cast("enigma_demonic_conversion", Target::Pos(spot));
+    let mut eidolon = std::collections::BTreeSet::new();
+    for _ in 0..30 {
+        let film = enigma.film_ticks(1);
+        if let Some(unit) = enigma.unit_by_key("eidolon") {
+            eidolon.extend(film.sequences_of(unit.id));
+        }
+    }
+    enigma.expect_heard(&[("Hero_Enigma.Demonic_Conversion", 1)]);
+
+    let mut furion = Stage::against(HeroId::FURION, HeroId::AXE, [400, 0]);
+    let foe = Target::Unit(furion.foe().id);
+    furion.cast("furion_sprout", foe);
+    furion.ticks(25);
+    let tree_spot = furion.foe().pos;
+    furion.forget();
+    furion.cast("furion_force_of_nature", Target::Pos(tree_spot));
+    let mut treant = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        let film = furion.film_ticks(1);
+        if let Some(unit) = furion.unit_by_key("furion_treant") {
+            treant.extend(film.sequences_of(unit.id));
+        }
+    }
+    furion.expect_heard(&[("Hero_Furion.ForceOfNature", 1)]);
+
+    let spawned =
+        |seqs: &std::collections::BTreeSet<String>| seqs.iter().any(|name| name.contains("spawn"));
+    expect(
+        (spawned(&eidolon), spawned(&treant), &eidolon, &treant),
+        Expected::contract(
+            "summoned eidolons and treants play their spawn sequences on arrival",
+            (true, true, &eidolon, &treant),
+        ),
+    );
+}
+
+/// Its master hands it a pair of boots, and it puts them on and runs with the whole Phase Boots
+/// effect drawn.
+#[test]
+fn a_bear_is_handed_boots_and_is_seen_and_heard_to_use_them() {
+    use super::bodies::stage::Stage;
+    use gemdota_testkit::stage::item_slot_of;
+
+    let mut stage = Stage::against(HeroId::LONE_DRUID, HeroId::AXE, [900, 0]);
+    stage.cast("lone_druid_spirit_bear", Target::None);
+    stage.ticks(60);
+    let bear_id = stage
+        .unit_by_key("npc_dota_lone_druid_bear")
+        .expect("the Spirit Bear")
+        .id;
+    stage.give("item_phase_boots");
+    let boots = item_slot_of(&stage.own(), "item_phase_boots");
+    stage.order(Action::Put(boots, Target::Unit(bear_id)));
+    stage.ticks(60);
+    let bear = stage.unit(bear_id);
+    let bear_boots = item_slot_of(&bear, "item_phase_boots");
+    let dest = bear.pos + Vec2::from_ints(700, 200);
+    stage.forget();
+    stage.select(bear_id);
+    stage.order(Action::Move(dest));
+    stage.ticks(2);
+    stage.order(Action::Use(bear_boots, Target::None));
+    let film = stage.film_ticks(35);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("DOTA_Item.PhaseBoots.Activate") > 0,
+            film.played(bear_id, "run"),
+            film.drawn_whole("phase_boots") > 0,
+        ),
+        Expected::contract(
+            "Spirit Bear activates Phase Boots, runs, and draws the whole phase_boots system",
+            (true, true, true),
+        ),
+    );
+}
+
+/// It stands in the ring of a teleport, and a light bursts where it leaves and where its master is.
+#[test]
+#[ignore = "red: GD-G12-011: a Spirit Bear goes home without a light, a sound or a gesture"]
+fn a_bear_that_returns_is_seen_and_heard_to_leave_and_to_arrive() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::LONE_DRUID, HeroId::AXE, [900, 0]);
+    stage.cast("lone_druid_spirit_bear", Target::None);
+    stage.ticks(60);
+    let bear_id = stage
+        .unit_by_key("npc_dota_lone_druid_bear")
+        .expect("the Spirit Bear")
+        .id;
+    let away = stage.spot([500, 250]);
+    stage.select(bear_id);
+    stage.order(Action::Move(away));
+    stage.ticks(75);
+    let before_pos = stage.unit(bear_id).pos;
+    stage.forget();
+    stage.cast_by(bear_id, "lone_druid_spirit_bear_return", Target::None);
+    let film = stage.film_ticks(110);
+    let after_pos = stage.unit(bear_id).pos;
+    expect(
+        after_pos != before_pos,
+        Expected::contract("Spirit Bear returns to Lone Druid", true),
+    );
+    let lights = [
+        "teleport_start.vpcf",
+        "lone_druid_bear_blink_start.vpcf",
+        "lone_druid_bear_blink_end.vpcf",
+    ];
+    let sounds = [
+        "LoneDruid_SpiritBear.ReturnStart",
+        "LoneDruid_SpiritBear.Return",
+    ];
+    let missing_lights: Vec<&str> = lights.into_iter().filter(|name| !film.saw(name)).collect();
+    let missing_sounds: Vec<&str> = sounds
+        .into_iter()
+        .filter(|event| stage.heard(event) == 0)
+        .collect();
+    let gestured = !film.gestures_of(bear_id).is_empty() || film.played(bear_id, "teleport");
+    expect(
+        (missing_lights, missing_sounds, gestured),
+        Expected::contract(
+            "Spirit Bear return draws its teleport lights, plays both sounds, and gestures",
+            (Vec::<&str>::new(), Vec::<&str>::new(), true),
+        ),
+    );
+}
+
+/// Two wolves come out of the ground beside him, and each has a bar of its own.
+#[test]
+fn wolves_are_seen_and_heard_to_come_and_have_a_bar_of_their_own() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::LYCAN, HeroId::AXE, [600, 0]);
+    stage.cast("lycan_summon_wolves", Target::None);
+    let film = stage.film_ticks(40);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Lycan.SummonWolves") > 0,
+            film.saw("lycan_summon_wolves"),
+        ),
+        Expected::contract("Summon Wolves is heard and drawn", (true, true)),
+    );
+    let wolf = stage
+        .unit_by_key("npc_dota_lycan_wolf")
+        .expect("a summoned wolf");
+    stage.select(wolf.id);
+    stage.ticks(30);
+    let ui = stage.screen.ui();
+    let has_attrs = ui
+        .resolve(ui.root(), "stragiint")
+        .ok()
+        .and_then(|id| ui.panel(id).ok())
+        .is_some_and(|panel| panel.geometry.visible);
+    expect(
+        (has_attrs, !wolf.abilities.is_empty()),
+        Expected::contract(
+            "selected wolf has no hero attributes and exposes its abilities",
+            (false, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-025: no view tells of the Minefield Sign, which the kit keeps to itself"]
+fn minefield_sign_stands_where_it_was_planted() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(HeroId::TECHIES);
+    stage.upgrade(true);
+    stage.ticks(20);
+    stage.forget();
+    let spot = stage.spot([150, 0]);
+    stage.cast("techies_minefield_sign", Target::Pos(spot));
+    let film = stage.film_ticks(70);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Techies.Sign.Start") > 0,
+        Expected::contract("Minefield Sign start is heard", true),
+    );
+    let hammer = film.saw("techies_minefield_agh");
+    let sign = stage
+        .effects("techies_minefield.vpcf")
+        .iter()
+        .any(|fx| fx.draws.iter().any(|draw| draw.count > 0));
+    let planted = stage.heard("Hero_Techies.Sign");
+    expect(
+        (hammer, sign, planted),
+        Expected::contract(
+            "the Minefield Sign hammer, standing sign, and plant sound all play",
+            (true, true, 1),
+        ),
+    );
+}
+
+/// The chain lies between the victim and who threw the anchor.
+#[test]
+fn chain_lies_between_tidehunter_and_his_victim() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::TIDEHUNTER, HeroId::AXE, [600, 0]);
+    stage.upgrade(false);
+    let foe = Target::Unit(stage.foe().id);
+    stage.forget();
+    stage.cast("tidehunter_dead_in_the_water", foe);
+    stage.ticks(30);
+    stage.expect_heard(&[("Hero_Tidehunter.DeadInTheWater.Target", 1)]);
+    let anchor = stage
+        .unit_by_key("npc_dota_unit_tidehunter_anchor")
+        .expect("the anchor is there");
+    let own = stage.own().pos;
+    let victim = stage.foe().pos;
+    let dist = |a: Vec2, b: Vec2| {
+        let dx = (a.x.raw - b.x.raw) as f32 / 65536.0;
+        let dy = (a.y.raw - b.y.raw) as f32 / 65536.0;
+        dx.hypot(dy)
+    };
+    let near = dist(anchor.pos, own);
+    let far = dist(victim, own);
+    expect(
+        (near, far, near < far - 50.0),
+        Expected::contract(
+            "the anchor lands between Tidehunter and his victim",
+            (near, far, true),
+        ),
+    );
+}
+
+#[test]
+fn serpent_wards_stand_attack_and_are_heard() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::SHADOW_SHAMAN, HeroId::AXE, [450, 0]);
+    let spot = stage.spot([250, 0]);
+    stage.cast("shadow_shaman_mass_serpent_ward", Target::Pos(spot));
+    stage.ticks(75);
+    let wards: Vec<_> = stage
+        .units()
+        .into_iter()
+        .filter(|unit| {
+            unit.template
+                .and_then(|template| template.key())
+                .is_some_and(|key| key.contains("npc_dota_shadow_shaman_ward"))
+        })
+        .collect();
+    let all_drawn = wards.iter().all(|ward| {
+        stage
+            .screen
+            .presenter
+            .client()
+            .actor_pose_palette(ward.id)
+            .is_some()
+    });
+    let client = stage.screen.presenter.client();
+    let pip_bars = client
+        .world_overlay()
+        .bars()
+        .expect("bars")
+        .shown_plates()
+        .filter(|plate| !plate.kind.is_hero())
+        .count();
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            wards.len(),
+            all_drawn,
+            pip_bars >= 10,
+            stage.heard("Hero_ShadowShaman.SerpentWard"),
+            stage.heard("ShadowShaman_Ward.Attack") > 0,
+        ),
+        Expected::contract(
+            "all ten Serpent Wards are drawn with pip bars, heard on summon, and heard attacking",
+            (10, true, true, 1, true),
+        ),
+    );
+}
