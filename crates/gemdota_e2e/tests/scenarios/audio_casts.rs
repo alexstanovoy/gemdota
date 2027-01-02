@@ -693,156 +693,161 @@ fn a_spell_that_is_over_is_no_longer_heard() {
     }
 }
 
-/// Active abilities and items with zero binding rows across all triggers that are neither marked
-/// `quiet` in `edges.tsv` nor tracked in `crates/gemdota_cooker/coverage/sound_events.tsv`.
-const NO_CAST_SOUND: &[(&str, &str)] = &[
+/// Active abilities and items where stock Dota genuinely has no cast sound of its own, each with
+/// a checkable source from the stock scripts or data tables.
+const NO_STOCK_CAST_SOUND: &[(&str, &str)] = &[
     (
         "brewmaster_primal_split_cancel",
-        "cancel sub-ability for Primal Split with no cast sound",
+        "hidden cancel sub-ability in npc_dota_hero_brewmaster.txt (no AbilitySound; Primal Split return belongs to brewmaster_primal_split)",
     ),
     (
         "broodmother_spin_web_destroy",
-        "web removal sub-ability with no cast sound",
-    ),
-    (
-        "centaur_work_horse",
-        "scepter hitch sub-ability with no binding row in edges or ledger",
+        "web-unit destroy command in npc_dota_hero_broodmother.txt (no AbilitySound; no web-destroy event in game_sounds_broodmother)",
     ),
     (
         "chaos_knight_armageddons_flank_end",
-        "cancel sub-ability for Armageddon with no cast sound",
+        "hidden immediate cancel sub-ability in npc_dota_hero_chaos_knight.txt (no AbilitySound; no cancel event in game_sounds_chaos_knight)",
     ),
     (
         "chen_anoint",
-        "ability with no binding row in edges or ledger",
+        "immediate innate toggle in npc_dota_hero_chen.txt (no AbilitySound; no Anoint event in game_sounds_chen)",
     ),
     (
         "courier_autodeliver",
-        "courier command with no binding row in edges or ledger",
+        "courier toggle command in scripts/npc/npc_abilities.txt (no AbilitySound; no sound event in game_sounds)",
     ),
     (
         "courier_burst",
-        "courier command with no binding row in edges or ledger",
+        "courier speed-burst command in scripts/npc/npc_abilities.txt (no AbilitySound; no burst sound event in game_sounds)",
     ),
     (
         "courier_go_to_secretshop",
-        "courier command with no binding row in edges or ledger",
+        "courier move command in scripts/npc/npc_abilities.txt (no AbilitySound; silent movement order)",
     ),
     (
         "courier_return_stash_items",
-        "courier command with no binding row in edges or ledger",
+        "courier stash command in scripts/npc/npc_abilities.txt (no AbilitySound; sibling courier_take_stash_and_transfer_items quiet 0/74499 in edges.tsv)",
     ),
     (
         "courier_return_to_base",
-        "courier command with no binding row in edges or ledger",
+        "courier move command in scripts/npc/npc_abilities.txt (no AbilitySound; silent movement order)",
     ),
     (
         "courier_shield",
-        "courier command with no binding row in edges or ledger",
+        "courier shield command in scripts/npc/npc_abilities.txt (no AbilitySound; no shield sound event in game_sounds)",
     ),
     (
         "courier_take_stash_items",
-        "courier command with no binding row in edges or ledger",
+        "courier stash command in scripts/npc/npc_abilities.txt (no AbilitySound; sibling courier_take_stash_and_transfer_items quiet 0/74499 in edges.tsv)",
     ),
     (
         "courier_transfer_items_to_other_player",
-        "courier command with no binding row in edges or ledger",
+        "courier delivery command in scripts/npc/npc_abilities.txt (no AbilitySound; sibling courier_take_stash_and_transfer_items quiet 0/74499 in edges.tsv)",
     ),
     (
         "crystal_maiden_freezing_field_stop",
-        "cancel sub-ability for Freezing Field with no cast sound",
+        "hidden immediate stop sub-ability in npc_dota_hero_crystal_maiden.txt (no AbilitySound; no stop event in game_sounds_crystalmaiden)",
     ),
     (
         "dawnbreaker_land",
-        "landing sub-ability for Solar Guardian; sound plays on impact",
+        "hidden early-landing trigger in npc_dota_hero_dawnbreaker.txt (no AbilitySound; landing impact bound on removed:modifier_dawnbreaker_solar_guardian_air_time in edges.tsv)",
     ),
     (
         "elder_titan_echo_stomp_spirit",
-        "spirit echo sub-ability; Echo Stomp sounds belong to elder_titan_echo_stomp",
+        "Astral Spirit mirror in npc_dota_hero_elder_titan.txt (no AbilitySound; channel sound bound on elder_titan_echo_stomp in edges.tsv)",
     ),
     (
         "fel_beast_haunt",
-        "neutral creep ability with no binding row in edges or ledger",
+        "neutral creep ability with no sound event in game_sounds_creeps or sound_events.tsv",
     ),
     (
         "giant_wolf_intimidate",
-        "neutral creep ability with no binding row in edges or ledger",
+        "neutral creep howl with no sound event in game_sounds_creeps or sound_events.tsv",
     ),
     (
         "harpy_scout_take_off",
-        "neutral creep toggle with no binding row in edges or ledger",
-    ),
-    (
-        "leshrac_greater_lightning_storm",
-        "scepter variant with no binding row in edges or ledger",
-    ),
-    (
-        "mirana_celestial_quiver",
-        "toggleable attack modifier with no binding row in edges or ledger",
-    ),
-    (
-        "muerta_gunslinger",
-        "toggleable attack modifier with no binding row in edges or ledger",
-    ),
-    (
-        "naga_siren_reel_in_ad",
-        "ability draft variant of Reel In with no binding row in edges or ledger",
-    ),
-    (
-        "naga_siren_song_of_the_siren_cancel",
-        "cancel sub-ability for Song of the Siren; end sound bound on effect",
-    ),
-    (
-        "omniknight_hammer_of_purity",
-        "autocast attack modifier with no binding row in edges or ledger",
+        "neutral creep flight toggle with no sound event in game_sounds_creeps or sound_events.tsv",
     ),
     (
         "phantom_lancer_juxtapose",
-        "toggleable passive with no binding row in edges or ledger",
+        "passive ultimate in npc_dota_hero_phantom_lancer.txt (DOTA_ABILITY_BEHAVIOR_PASSIVE, no AbilitySound; Shard invis has no event in sound_events.tsv)",
     ),
     (
         "rattletrap_jetpack_toggle",
-        "movement toggle sub-ability for Jetpack with no cast sound",
+        "hidden movement toggle in npc_dota_hero_rattletrap.txt (no AbilitySound; Jetpack cast and stop bound on rattletrap_jetpack in edges.tsv)",
     ),
     (
         "roshan_revengeroar",
-        "boss roar bound via EventKind::BossRoared rather than AbilityCast",
-    ),
-    (
-        "slark_saltwater_shiv",
-        "autocast attack modifier with no binding row in edges or ledger",
-    ),
-    (
-        "spawnlord_master_freeze",
-        "neutral creep ability with no binding row in edges or ledger",
+        "boss roar bound via bindings.tsv boss row (Roshan.RevengeRoar on Trigger::BossRoared) rather than AbilityCast",
     ),
     (
         "spectre_dispersion",
-        "toggleable passive with no binding row in edges or ledger",
-    ),
-    (
-        "templar_assassin_trap_teleport",
-        "scepter trap teleport with no binding row in edges or ledger",
-    ),
-    (
-        "terrorblade_terror_wave",
-        "scepter wave with no binding row in edges or ledger",
-    ),
-    (
-        "visage_gravekeepers_cloak_stone_form",
-        "shard self-cast Stone Form; sound bound on stone form effect",
+        "passive in npc_dota_hero_spectre.txt (DOTA_ABILITY_BEHAVIOR_PASSIVE, no AbilitySound; Shard active has no event in sound_events.tsv)",
     ),
     (
         "weaver_geminate_attack",
-        "toggleable attack modifier with no binding row in edges or ledger",
+        "autocast attack modifier in npc_dota_hero_weaver.txt (no AbilitySound; extra shot uses Hero_Weaver.Attack, no Geminate event in sound_events.tsv)",
     ),
     (
         "windrunner_focusfire_cancel",
-        "cancel sub-ability for Focus Fire with no cast sound",
+        "hidden toggle sub-ability in npc_dota_hero_windrunner.txt (no AbilitySound; no cancel event in game_sounds_windrunner)",
+    ),
+];
+
+/// Active abilities and items whose stock sound is currently missing (unbound silent defect),
+/// naming the expected stock sound event(s) and their `sound_events.tsv` or table status.
+const OWED_CAST_SOUND: &[(&str, &str)] = &[
+    (
+        "centaur_work_horse",
+        "Hero_Centaur.Stampede.Movement (npc_dota_hero_centaur.txt AbilitySound Hero_Centaur.Stampede; currently bound only on centaur_stampede in edges.tsv)",
+    ),
+    (
+        "leshrac_greater_lightning_storm",
+        "Hero_Leshrac.Nihilism.Cast and Hero_Leshrac.Nihilism.Target (open in sound_events.tsv)",
+    ),
+    (
+        "mirana_celestial_quiver",
+        "Hero_Mirana.CelestialQuiver (open in sound_events.tsv)",
+    ),
+    (
+        "muerta_gunslinger",
+        "Hero_Muerta.Attack.DoubleShot (open in sound_events.tsv)",
+    ),
+    (
+        "naga_siren_reel_in_ad",
+        "Hero_NagaSiren.ReelIn.Cast (BaseClass naga_siren_reel_in in npc_dota_hero_naga_siren.txt; currently bound only on naga_siren_reel_in in replay_events.tsv)",
+    ),
+    (
+        "naga_siren_song_of_the_siren_cancel",
+        "Hero_NagaSiren.SongOfTheSiren.Cancel (replay_events.tsv binds only SongOfTheSiren start on naga_siren_song_of_the_siren)",
+    ),
+    (
+        "omniknight_hammer_of_purity",
+        "Hero_Omniknight.HammerOfPurity.Target (open in sound_events.tsv)",
+    ),
+    (
+        "slark_saltwater_shiv",
+        "Hero_Slark.SaltwaterShiv.PreAttack and Hero_Slark.SaltwaterShiv.Target (open in sound_events.tsv)",
+    ),
+    (
+        "spawnlord_master_freeze",
+        "n_creep_Spawnlord.Freeze (open in sound_events.tsv)",
+    ),
+    (
+        "templar_assassin_trap_teleport",
+        "Hero_TemplarAssassin.Trap.Explode on Psionic Projection arrival and Hero_TemplarAssassin.HiddenReach.Cast (open in sound_events.tsv)",
+    ),
+    (
+        "terrorblade_terror_wave",
+        "Hero_Terrorblade.Metamorphosis.Scepter (needed in sound_events.tsv under terrorblade_metamorphosis) and Hero_Terrorblade.Metamorphosis",
+    ),
+    (
+        "visage_gravekeepers_cloak_stone_form",
+        "Visage_Familar.StoneForm.Stun on Shard self-cast Stone Form (edges_disclosed.tsv binds only visage_summon_familiars_stone_form; edges.tsv quiet row is for visage_stone_form_self_cast)",
     ),
     (
         "zuus_lightning_hands",
-        "toggleable shard passive with no binding row in edges or ledger",
+        "Hero_Zuus.LightningHands.Cast (open) and Hero_Zuus.LightningHands.Target (needed in sound_events.tsv)",
     ),
 ];
 
@@ -952,17 +957,39 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         });
         soon.collect()
     };
-    let all_triggers: Vec<Trigger> = stock().bindings.coverage().into_keys().collect();
+    let gameplay_triggers: Vec<Trigger> = stock()
+        .bindings
+        .coverage()
+        .into_keys()
+        .filter(|trigger| {
+            !matches!(
+                trigger,
+                Trigger::ItemPickup | Trigger::ItemDrop | Trigger::WorldDrop
+            )
+        })
+        .collect();
     let in_ledger = ledger_subjects();
-    let excused: BTreeMap<&str, &str> = NO_CAST_SOUND.iter().copied().collect();
+    let no_stock: BTreeMap<&str, &str> = NO_STOCK_CAST_SOUND.iter().copied().collect();
+    let owed: BTreeMap<&str, &str> = OWED_CAST_SOUND.iter().copied().collect();
     let mut bad_reasons = Vec::new();
-    for &(key, reason) in NO_CAST_SOUND {
-        if reason.trim().len() < 8 {
+    for &(key, reason) in NO_STOCK_CAST_SOUND {
+        let trimmed = reason.trim();
+        if trimmed.len() < 16 || trimmed.contains("no binding row") || owed.contains_key(key) {
             bad_reasons.push(key);
         }
     }
-    let mut used_excuses = BTreeSet::new();
+    for &(key, reason) in OWED_CAST_SOUND {
+        let trimmed = reason.trim();
+        if trimmed.len() < 16 || trimmed.contains("no binding row") || !trimmed.contains('.') {
+            bad_reasons.push(key);
+        }
+    }
+    let mut used_no_stock = BTreeSet::new();
+    let mut used_owed = BTreeSet::new();
     let mut unexplained_silent = Vec::new();
+    let mut skipped_other_trigger = 0usize;
+    let mut skipped_quiet = 0usize;
+    let mut skipped_ledger = 0usize;
     let (mut told, mut wrong) = ([0; 2], Vec::new());
     for (key, role, fact, is_active) in abilities.chain(items) {
         let item = matches!(fact, EventKind::ItemUsed { .. });
@@ -979,14 +1006,25 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         let bound: BTreeSet<&str> = roles.into_iter().flat_map(named).collect();
         if bound.is_empty() {
             if is_active {
-                let has_other_row = all_triggers
+                let has_other_row = gameplay_triggers
                     .iter()
                     .any(|&other| stock().bindings.events(other, key).next().is_some());
-                if has_other_row || stock().bindings.is_quiet(key) || in_ledger.contains(key) {
+                if has_other_row {
+                    skipped_other_trigger += 1;
                     continue;
                 }
-                if excused.contains_key(key) {
-                    used_excuses.insert(key);
+                if stock().bindings.is_quiet(key) {
+                    skipped_quiet += 1;
+                    continue;
+                }
+                if in_ledger.contains(key) {
+                    skipped_ledger += 1;
+                    continue;
+                }
+                if no_stock.contains_key(key) {
+                    used_no_stock.insert(key);
+                } else if owed.contains_key(key) {
+                    used_owed.insert(key);
                 } else {
                     unexplained_silent.push(key);
                 }
@@ -1039,15 +1077,25 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
             wrong.push((key, heard, started, endless, loud));
         }
     }
-    let stale_excuses: Vec<&str> = excused
+    let stale_excuses: Vec<&str> = no_stock
         .keys()
         .copied()
-        .filter(|key| !used_excuses.contains(key))
+        .filter(|key| !used_no_stock.contains(key))
+        .chain(
+            owed.keys()
+                .copied()
+                .filter(|key| !used_owed.contains(key)),
+        )
         .collect();
     println!(
-        "{} abilities and {} items were told; {} unexplained silent, {} stale excuses",
+        "{} abilities and {} items were told; active skips: {} other-trigger, {} quiet, {} ledger, {} no-stock, {} owed; {} unexplained silent, {} stale excuses",
         told[0],
         told[1],
+        skipped_other_trigger,
+        skipped_quiet,
+        skipped_ledger,
+        used_no_stock.len(),
+        used_owed.len(),
         unexplained_silent.len(),
         stale_excuses.len()
     );
