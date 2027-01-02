@@ -4,6 +4,7 @@ use super::super::{
     screen::at,
 };
 use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target, Vec2};
+use gemdota_audio::Decision;
 use gemdota_engine::api::Action;
 use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
@@ -21,55 +22,77 @@ fn effect_drawn(effect: &EffectSnapshot) -> u32 {
     effect.draws.iter().map(|draw| draw.count).sum()
 }
 
-fn changed_world_pixels(before: &[u8], after: &[u8], [width, height]: [u32; 2]) -> usize {
-    let (x0, x1) = (width / 6, width * 99 / 100);
-    let (y0, y1) = (height / 18, height * 3 / 4);
-    before
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(after.as_chunks::<4>().0)
-        .enumerate()
-        .filter(|&(index, (a, b))| {
-            let (x, y) = (index as u32 % width, index as u32 / width);
-            (x0..x1).contains(&x)
-                && (y0..y1).contains(&y)
-                && (0..3).map(|c| u32::from(a[c].abs_diff(b[c]))).sum::<u32>() > 60
-        })
-        .count()
+fn clear_unheard(duel: &mut Duel) {
+    let _ = duel.screen.presenter.client_mut().take_unheard();
 }
 
-fn orange_rim_pixels(
-    before: &[u8],
-    after: &[u8],
+#[track_caller]
+fn expect_no_dropped_sounds(duel: &mut Duel) {
+    let dropped: Vec<String> = duel
+        .screen
+        .presenter
+        .client_mut()
+        .take_unheard()
+        .into_iter()
+        .filter(|missed| {
+            if missed.why == Decision::Repeat {
+                return false;
+            }
+            let why = format!("{:?}", missed.why);
+            !["calc_distant_dsp", "Hero_Axe.Footsteps.Automaton"]
+                .iter()
+                .any(|known| why.contains(known))
+        })
+        .map(|missed| format!("{} {:?}", missed.event, missed.why))
+        .collect();
+    expect(
+        dropped,
+        Expected::contract("no stock sound is dropped", Vec::<String>::new()),
+    );
+}
+
+/// Counts changed pixels and changed orange rim pixels inside the Call Down target ring while
+/// excluding both Gyrocopter's and Axe's bodies.
+fn call_down_zone_pixels(
+    idle: &[u8],
+    cast: &[u8],
     [width, height]: [u32; 2],
-    center: [u32; 2],
+    target_px: [u32; 2],
+    caster_px: [u32; 2],
     radius: i32,
-) -> usize {
-    let [cx, cy] = [center[0] as i32, center[1] as i32];
-    let x0 = (cx - radius).max(0) as u32;
-    let x1 = (cx + radius).min(width as i32) as u32;
-    let y0 = (cy - radius).max(0) as u32;
-    let y1 = (cy + radius).min(height as i32) as u32;
-    let mut count = 0;
+) -> (usize, usize) {
+    let [tx, ty] = [target_px[0] as i32, target_px[1] as i32];
+    let [cx, cy] = [caster_px[0] as i32, caster_px[1] as i32];
+    let x0 = (tx - radius).max(0) as u32;
+    let x1 = (tx + radius).min(width as i32) as u32;
+    let y0 = (ty - radius).max(0) as u32;
+    let y1 = (ty + radius).min(height as i32) as u32;
+    let mut changed = 0usize;
+    let mut orange = 0usize;
     for y in y0..y1 {
         for x in x0..x1 {
-            let dx = x as i32 - cx;
-            let dy = y as i32 - cy;
-            if dx * dx + dy * dy > radius * radius {
+            let td2 = (x as i32 - tx).pow(2) + (y as i32 - ty).pow(2);
+            if td2 > radius * radius || td2 < 80 * 80 {
+                continue;
+            }
+            let cd2 = (x as i32 - cx).pow(2) + (y as i32 - cy).pow(2);
+            if cd2 < 130 * 130 {
                 continue;
             }
             let idx = 4 * (y as usize * width as usize + x as usize);
-            let [r, g, b] = [after[idx], after[idx + 1], after[idx + 2]];
+            if (0..3).any(|c| cast[idx + c].abs_diff(idle[idx + c]) > 24) {
+                changed += 1;
+            }
+            let [r, g, b] = [cast[idx], cast[idx + 1], cast[idx + 2]];
             let diff: u32 = (0..3)
-                .map(|c| u32::from(after[idx + c].abs_diff(before[idx + c])))
+                .map(|c| u32::from(cast[idx + c].abs_diff(idle[idx + c])))
                 .sum();
             if diff > 40 && r > 180 && (60..=170).contains(&g) && b < 70 {
-                count += 1;
+                orange += 1;
             }
         }
     }
-    count
+    (changed, orange)
 }
 
 fn against_still_axe(away: [i32; 2]) -> Duel {
@@ -85,6 +108,7 @@ fn against_still_axe(away: [i32; 2]) -> Duel {
     duel.screen.order(Action::Hold);
     duel.ticks(30);
     duel.screen.forget();
+    clear_unheard(&mut duel);
     duel
 }
 
@@ -135,6 +159,7 @@ fn send_missile() -> (Vec<Seen>, u32) {
         (hits.len(), duel.screen.peak() > 0.05),
         Expected::contract("Homing Missile hits Axe once aloud", (1, true)),
     );
+    expect_no_dropped_sounds(&mut duel);
     (seen, hits[0])
 }
 
@@ -192,20 +217,20 @@ fn gyrocopter_homing_missile_fuse_burns_on_the_missile() {
         .iter()
         .map(|(fuse, missile, _)| (fuse[0] - missile[0]).hypot(fuse[1] - missile[1]))
         .fold(0.0_f32, f32::max);
-    let max_above_ground = pairs
+    let min_above_ground = pairs
         .iter()
         .map(|(fuse, _, ground_z)| fuse[2] - *ground_z)
-        .fold(f32::NEG_INFINITY, f32::max);
+        .fold(f32::INFINITY, f32::min);
     expect(
         (
             widest,
             widest < 120.0,
-            max_above_ground,
-            max_above_ground > 80.0,
+            min_above_ground,
+            min_above_ground > 80.0,
         ),
         Expected::contract(
-            "fuse sparks stay within 120 units of the missile and elevated at its tail above ground",
-            (widest, true, max_above_ground, true),
+            "fuse sparks stay within 120 units of the missile and continuously elevated at its tail above ground",
+            (widest, true, min_above_ground, true),
         ),
     );
 }
@@ -215,6 +240,7 @@ fn gyrocopter_dies_in_an_explosion() {
     let mut duel = Duel::alone(HeroId::GYROCOPTER);
     duel.ticks(30);
     duel.screen.forget();
+    clear_unheard(&mut duel);
 
     duel.cheat(Cheat::Suicide);
     let mut bursts = 0;
@@ -234,6 +260,7 @@ fn gyrocopter_dies_in_an_explosion() {
             (true, true, true),
         ),
     );
+    expect_no_dropped_sounds(&mut duel);
 }
 
 #[test]
@@ -272,18 +299,25 @@ fn gyrocopter_rockets_and_flak_are_seen_and_heard() {
         ("Hero_Gyrocopter.Rocket_Barrage", 1),
         ("Hero_Gyrocopter.FlackCannon.Activate", 1),
     ]);
+    expect_no_dropped_sounds(&mut duel);
 }
 
 #[test]
 #[ignore = "red: GD-G08-001: Call Down draws only the first of its three strikes and lacks its orange marker rim"]
 fn gyrocopter_call_down_shows_each_of_its_strikes() {
+    let idle_at_35 = {
+        let mut idle = against_still_axe([350, 0]);
+        idle.ticks(35);
+        idle.screen.picture()
+    };
+
     let mut duel = against_still_axe([350, 0]);
     let origin = duel.read(duel.own(), |unit| unit.pos);
     let first_aim = origin + Vec2::from_ints(350, 0);
-    let before = duel.screen.picture();
 
     duel.cast("gyrocopter_call_down", Aim::Ground([350, 0]));
     let mut first_phase_markers = 0;
+    let mut changed_in_zone = 0;
     let mut orange_rim = 0;
     let mut struck = Vec::new();
     for phase in 0..4 {
@@ -292,21 +326,29 @@ fn gyrocopter_call_down_shows_each_of_its_strikes() {
             if phase == 0 {
                 first_phase_markers =
                     first_phase_markers.max(duel.screen.drawn("gyro_calldown_marker"));
-                if step == 10
-                    && let Some(center) =
+                if step == 35
+                    && let (Some(target_px), Some(caster_px)) = (
                         duel.screen
                             .presenter
                             .client()
-                            .pixel_of(at(duel.screen.now), first_aim, 0)
+                            .pixel_of(at(duel.screen.now), first_aim, 0),
+                        duel.screen
+                            .presenter
+                            .client()
+                            .pixel_of(at(duel.screen.now), origin, 0),
+                    )
                 {
                     let now = duel.screen.picture();
-                    orange_rim = orange_rim.max(orange_rim_pixels(
-                        &before,
+                    let (changed, orange) = call_down_zone_pixels(
+                        &idle_at_35,
                         &now,
                         duel.screen.size,
-                        center,
-                        220,
-                    ));
+                        target_px,
+                        caster_px,
+                        360,
+                    );
+                    changed_in_zone = changed;
+                    orange_rim = orange;
                 }
             }
         }
@@ -317,15 +359,15 @@ fn gyrocopter_call_down_shows_each_of_its_strikes() {
         }
     }
 
-    let changed = changed_world_pixels(&before, &duel.screen.picture(), duel.screen.size);
     expect(
-        (first_phase_markers > 0, changed > 2),
+        (first_phase_markers > 0, changed_in_zone > 1_000),
         Expected::contract(
-            "Call Down draws its initial marker and changes the rendered scene",
+            "Call Down draws its initial marker and changes the Call Down target area relative to idle",
             (true, true),
         ),
     );
     duel.expect_heard(&[("Hero_Gyrocopter.CallDown.Fire", 3)]);
+    expect_no_dropped_sounds(&mut duel);
 
     let mut places: Vec<i32> = struck.iter().map(|points| points[0][0] as i32).collect();
     places.extend(struck.iter().map(|points| points[1][0] as i32));
@@ -336,9 +378,9 @@ fn gyrocopter_call_down_shows_each_of_its_strikes() {
         })
         .count();
     expect(
-        (strikes, orange_rim, orange_rim > 40),
+        (strikes, orange_rim, orange_rim > 200),
         Expected::contract(
-            "all three Call Down strikes draw at their spots and the marker rim shows orange",
+            "all three Call Down strikes draw at their spots and the marker rim shows orange after tick 15",
             (3, orange_rim, true),
         ),
     );

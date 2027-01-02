@@ -1,8 +1,38 @@
 //! What Grimstroke shows and sounds like.
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target};
+use gemdota_audio::Decision;
 use gemdota_engine::api::Action;
 use gemdota_testkit::{Expected, expect};
+
+fn clear_unheard(duel: &mut Duel) {
+    let _ = duel.screen.presenter.client_mut().take_unheard();
+}
+
+#[track_caller]
+fn expect_no_dropped_sounds(duel: &mut Duel) {
+    let dropped: Vec<String> = duel
+        .screen
+        .presenter
+        .client_mut()
+        .take_unheard()
+        .into_iter()
+        .filter(|missed| {
+            if missed.why == Decision::Repeat {
+                return false;
+            }
+            let why = format!("{:?}", missed.why);
+            !["calc_distant_dsp", "Hero_Axe.Footsteps.Automaton"]
+                .iter()
+                .any(|known| why.contains(known))
+        })
+        .map(|missed| format!("{} {:?}", missed.event, missed.why))
+        .collect();
+    expect(
+        dropped,
+        Expected::contract("no stock sound is dropped", Vec::<String>::new()),
+    );
+}
 
 fn against_still_axe(away: [i32; 2]) -> Duel {
     let mut duel = Duel::alone(HeroId::GRIMSTROKE);
@@ -17,6 +47,7 @@ fn against_still_axe(away: [i32; 2]) -> Duel {
     duel.screen.order(Action::Hold);
     duel.ticks(30);
     duel.screen.forget();
+    clear_unheard(&mut duel);
     duel
 }
 
@@ -47,6 +78,7 @@ fn grimstroke_ink_creature_returns_seen_and_heard() {
             (true, true, true),
         ),
     );
+    expect_no_dropped_sounds(&mut duel);
     let returned = duel.screen.heard("Hero_Grimstroke.InkCreature.Returned");
     expect(
         (trail > 0, returned),
@@ -62,6 +94,7 @@ fn grimstroke_dies_into_a_pool_of_ink() {
     let mut duel = Duel::alone(HeroId::GRIMSTROKE);
     duel.ticks(30);
     duel.screen.forget();
+    clear_unheard(&mut duel);
 
     duel.cheat(Cheat::Suicide);
     let mut pool = 0;
@@ -77,6 +110,7 @@ fn grimstroke_dies_into_a_pool_of_ink() {
             (true, true),
         ),
     );
+    expect_no_dropped_sounds(&mut duel);
 }
 
 #[test]
@@ -91,6 +125,7 @@ fn grimstroke_swell_and_chain_are_seen_and_heard() {
     });
     duel.ticks(10);
     duel.screen.forget();
+    clear_unheard(&mut duel);
 
     duel.cast("grimstroke_spirit_walk", Aim::Own);
     let mut buff = false;
@@ -124,6 +159,7 @@ fn grimstroke_swell_and_chain_are_seen_and_heard() {
         ("Hero_Grimstroke.InkSwell.Cast", 1),
         ("Hero_Grimstroke.SoulChain.Cast", 1),
     ]);
+    expect_no_dropped_sounds(&mut duel);
 }
 
 #[test]
@@ -139,6 +175,7 @@ fn grimstroke_chain_shows_a_spell_leap_along_it() {
     });
     duel.ticks(10);
     duel.screen.forget();
+    clear_unheard(&mut duel);
 
     duel.cast("grimstroke_soul_chain", Aim::Foe);
     let mut chain = 0;
@@ -173,6 +210,7 @@ fn grimstroke_chain_shows_a_spell_leap_along_it() {
             (true, true, 2, true),
         ),
     );
+    expect_no_dropped_sounds(&mut duel);
     expect(
         (leap, leap > 0),
         Expected::contract(
