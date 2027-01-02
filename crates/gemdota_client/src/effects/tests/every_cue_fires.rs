@@ -15,7 +15,8 @@ use dotaoss_core::{Behavior, TargetTeam};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, ActionPhase, Aim, Cheat, CheatDamage, CheatHp, CheatNeutralTier,
     CreepTier, DamageKind, DemoUnit, EffectId, EntityId, Fixed, HeroId, Inflictor, ItemId,
-    ItemSlot, LaneCreepKind, MapId, NeutralId, SlotId, Target, Team, Vec2, WorldView,
+    ItemSlot, LaneCreepKind, MapId, NeutralId, RuneKind, SlotId, TalentSlot, Target, Team, Vec2,
+    WorldView,
 };
 use gemdota_assets::{CueRow, Trigger, parse_cue_row};
 use gemdota_engine::api::{
@@ -1888,6 +1889,101 @@ fn exercise_neutrals_and_world(driver: &mut Driver) {
         arena.settle_and_expire();
     }
 
+    // 1a. Power runes via Cheat::DemoRune + Action::Take in a clean arena (lower HP first so
+    //     Regeneration stays active long enough to render).
+    {
+        let mut arena = Arena::open(axe, driver);
+        if let Some(own) = arena.own_hero()
+            && let Some(max_hp) = arena.view().and_then(|v| v.unit(own)).map(|u| u.max_hp)
+            && let Some(hp) = CheatHp::new((max_hp / 2).max(1))
+        {
+            arena.cheat_step(Cheat::SetVitals {
+                target: Target::None,
+                vitals: dotaoss_proto::CheatVitals::Hp(hp),
+            });
+        }
+        for kind in [
+            RuneKind::AmplifyDamage,
+            RuneKind::Regeneration,
+            RuneKind::Shield,
+        ] {
+            arena.cheat_step(Cheat::DemoRune { kind });
+            arena.step(4);
+            if let Some(rune_id) = arena
+                .view()
+                .and_then(|v| v.runes.iter().find(|r| r.kind == kind).map(|r| r.id))
+            {
+                arena.try_action(Action::Take(rune_id));
+                arena.step(50);
+            }
+        }
+    }
+
+    // 1b. Live hero mechanics that require a dedicated map tile, clean state, or Scepter alt-cast:
+    //     - Terrorblade Shard Demon Zeal (locked while Metamorphosis is active).
+    //     - Sven Scepter alt-cast Storm Hammer (travels with the projectile).
+    //     - Meepo Geomancy water-stack slow on attack (standing in river water on the main map).
+    {
+        let mut arena =
+            Arena::open_with_upgrades(hero_by_suffix("_terrorblade"), false, true, driver);
+        if let Some(own) = arena.own_hero()
+            && let Some(zeal) = AbilityId::from_key("terrorblade_demon_zeal")
+            && let Some(slot) = arena
+                .snapshot_abilities(own)
+                .into_iter()
+                .find(|(_, id, ..)| *id == zeal)
+                .and_then(|(idx, ..)| AbilitySlot::new(idx))
+        {
+            arena.try_action(Action::Cast(slot, Target::None));
+            arena.step(20);
+        }
+    }
+    {
+        let mut arena = Arena::open_with_upgrades(hero_by_suffix("_sven"), true, false, driver);
+        if let Some(own) = arena.own_hero()
+            && let Some(enemy) = arena.targets(own).enemy
+            && let Some(bolt) = AbilityId::from_key("sven_storm_bolt")
+            && let Some(slot) = arena
+                .snapshot_abilities(own)
+                .into_iter()
+                .find(|(_, id, ..)| *id == bolt)
+                .and_then(|(idx, ..)| AbilitySlot::new(idx))
+        {
+            arena.try_action(Action::ToggleAuto(slot));
+            arena.step(2);
+            arena.try_action(Action::Cast(slot, Target::Unit(enemy)));
+            arena.step(40);
+        }
+    }
+    {
+        let mut arena = Arena::open_on(dotaoss_core::DOTA_ID, hero_by_suffix("_meepo"), driver);
+        let river = Vec2::from_ints(8768, 9024);
+        let target_pos = river + Vec2::from_ints(110, 0);
+        arena.cheat_step(Cheat::Teleport { at: river });
+        arena.cheat_step(Cheat::CreateHero {
+            hero: arena.axe,
+            enemy: true,
+            at: target_pos,
+        });
+        arena.cheat_step(Cheat::LevelBots { count: 29 });
+        let near_enemy = arena.view().and_then(|v| {
+            v.units
+                .iter()
+                .filter(|u| u.team == Team::Dire && u.hero.is_some() && u.hp > 0)
+                .min_by_key(|u| {
+                    let dx = (u.pos.x - target_pos.x).to_f32() as i64;
+                    let dy = (u.pos.y - target_pos.y).to_f32() as i64;
+                    dx * dx + dy * dy
+                })
+                .map(|u| u.id)
+        });
+        if let Some(enemy) = near_enemy {
+            arena.cheat_step(Cheat::Wtf { on: false });
+            arena.try_action(Action::Attack(Target::Unit(enemy)));
+            arena.step(60);
+        }
+    }
+
     // 2. Dominate neutral creeps (including Ancients via Helm of the Overlord) so their active
     //    spells and passive attack modifiers fire cleanly.
     let Some(hotd) = dotaoss_core::item_by_key("item_helm_of_the_overlord")
@@ -2065,8 +2161,12 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
             arena.step(6);
             arena.ensure_actors_alive();
         }
-        // Keep enemies at low HP during pass 3 so execute/shatter spells (Culling Blade,
-        // Ice Blast) trigger kill boosts and death effects on contact.
+        // Keep enemies at low HP during pass 3 and learn all level-30 talents so execute/shatter
+        // spells and talent-gated modifiers fire cleanly.
+        for slot in (0..8).filter_map(TalentSlot::new) {
+            arena.try_action(Action::LearnTalent(slot));
+        }
+        arena.step(2);
         arena.keep_enemy_low = true;
         cast_state.attempted.clear();
         arena.cast_pass(own, true, 2, &mut cast_state);

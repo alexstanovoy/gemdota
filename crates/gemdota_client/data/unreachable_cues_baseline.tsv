@@ -1,9 +1,17 @@
-# max_unreachable: 134
-# max_needs_fact: 107
-# max_needs_unit: 23
-# max_retired: 4
+# max_unreachable: 119
+# max_needs_fact: 99
+# max_needs_unit: 20
+# max_retired: 0
 # Unreachable cue rows in effects.tsv when driving real Book + EffectStage under headless dotaoss simulation.
-# Allowed reasons: `needs a fact of the simulator` | `needs a unit that the harness cannot make` | `retired`.
+# Allowed reasons:
+#   `needs a fact of the simulator` — the client either is not told a fact/event/modifier by the
+#     simulator yet (unprojected linear projectiles, hidden modifiers, or unimplemented effects)
+#     or requires a simulator-driven combat trigger sequence (e.g. enemy breaking Dream Coil,
+#     cutting Monkey King's perched tree, killing Supernova egg, or attributed threshold procs)
+#     that the generic headless harness does not synthesize yet.
+#   `needs a unit that the harness cannot make` — requires a map objective, boss, upgraded courier,
+#     or specialized neutral/summon unit setup that the harness does not spawn and drive in position.
+#   `retired` — belongs to a removed ability, item, or modifier no longer applied by the simulator.
 # Columns: trigger	subject	until	system	reason
 bought	item_ultimate_scepter_2	after:3	particles/items4_fx/scepter_aura.vpcf	needs a fact of the simulator
 cast	chen_martyrdom	out	particles/units/heroes/hero_chen/chen_cast_4.vpcf	needs a fact of the simulator
@@ -20,7 +28,6 @@ cast	warlock_eldritch_summoning	after:0.3	particles/units/heroes/hero_warlock/wa
 channel	ability_capture	effect	particles/world_outpost/world_outpost_channel.vpcf	needs a unit that the harness cannot make
 channel	abyssal_underlord_portal_warp	effect	particles/units/heroes/hero_enigma/enigma_black_hole_scepter_pull_debuff.vpcf	needs a unit that the harness cannot make
 channel	abyssal_underlord_portal_warp	effect	particles/units/heroes/heroes_underlord/abbysal_underlord_portal_buildup.vpcf	needs a unit that the harness cannot make
-effect	modifier_abyssal_underlord_pit_of_malice_slow	effect	particles/units/heroes/hero_omniknight/omniknight_degen_aura_debuff.vpcf	needs a fact of the simulator
 effect	modifier_aegis_regen	effect	particles/generic_gameplay/rune_regen_owner.vpcf	needs a fact of the simulator
 effect	modifier_big_thunder_lizard_frenzy	effect	particles/neutral_fx/thunder_lizard_frenzy.vpcf	needs a unit that the harness cannot make
 effect	modifier_brewmaster_cinder_brew_ignite	effect	particles/units/heroes/hero_jakiro/jakiro_liquid_fire_debuff.vpcf	needs a fact of the simulator
@@ -37,44 +44,30 @@ effect	modifier_item_aeon_disk_buff	out	particles/items4_fx/combo_breaker_spell.
 effect	modifier_item_balmhook_protection	effect	particles/items5_fx/balmhook.vpcf	needs a fact of the simulator
 effect	modifier_item_essence_distiller_heal	effect	particles/items6_fx/essence_distiller_heal.vpcf	needs a fact of the simulator
 effect	modifier_knockback	effect	particles/generic_gameplay/generic_stunned.vpcf	needs a fact of the simulator
-effect	modifier_kunkka_tidebringer_slow	effect	particles/generic_gameplay/generic_slowed_cold.vpcf	needs a fact of the simulator
-effect	modifier_kunkka_tidebringer_slow	effect	particles/status_fx/status_effect_frost.vpcf	needs a fact of the simulator
 effect	modifier_largo_catchy_lick_buff	after:$duration	particles/units/heroes/hero_largo/largo_catchy_lick_heal.vpcf	needs a fact of the simulator
 effect	modifier_legion_commander_press_the_attack_immunity	effect	particles/items_fx/black_king_bar_avatar.vpcf	needs a fact of the simulator
 effect	modifier_legion_commander_press_the_attack_immunity	effect	particles/status_fx/status_effect_avatar.vpcf	needs a fact of the simulator
 effect	modifier_life_stealer_infest_dot	effect	particles/status_fx/status_effect_rupture.vpcf	needs a fact of the simulator
 effect	modifier_magnataur_horn_toss_slow	effect	particles/status_fx/status_effect_brewmaster_thunder_clap.vpcf	needs a fact of the simulator
 effect	modifier_magnataur_horn_toss_slow	effect	particles/units/heroes/hero_brewmaster/brewmaster_thunder_clap_debuff.vpcf	needs a fact of the simulator
-effect	modifier_meepo_geostrike_debuff	effect	particles/status_fx/status_effect_brewmaster_thunder_clap.vpcf	retired
-effect	modifier_meepo_geostrike_debuff	effect	particles/units/heroes/hero_meepo/meepo_geostrike.vpcf	retired
 effect	modifier_monkey_king_unperched_stunned	effect	particles/generic_gameplay/generic_stunned.vpcf	needs a fact of the simulator
 effect	modifier_ogre_magi_frost_armor_slow	effect	particles/generic_gameplay/generic_slowed_cold.vpcf	needs a unit that the harness cannot make
 effect	modifier_ogre_magi_frost_armor_slow	effect	particles/status_fx/status_effect_frost.vpcf	needs a unit that the harness cannot make
 effect	modifier_puck_coil_break_stun	effect	particles/generic_gameplay/generic_stunned.vpcf	needs a fact of the simulator
 effect	modifier_rattletrap_cog_push	out	particles/units/heroes/hero_rattletrap/rattletrap_cog_attack.vpcf	needs a fact of the simulator
-effect	modifier_ringmaster_tame_the_beasts	after:$duration	particles/units/heroes/hero_ringmaster/ringmaster_whip_twirl.vpcf	needs a fact of the simulator
-effect	modifier_ringmaster_tame_the_beasts	effect	particles/items_fx/black_king_bar_avatar.vpcf	needs a fact of the simulator
-effect	modifier_ringmaster_tame_the_beasts	effect	particles/status_fx/status_effect_avatar.vpcf	needs a fact of the simulator
 effect	modifier_roshan_devotion_aura	out	particles/neutral_fx/roshan_spawn.vpcf	needs a unit that the harness cannot make
 effect	modifier_roshan_inherent_buffs	out	particles/neutral_fx/roshan_spawn.vpcf	needs a unit that the harness cannot make
 effect	modifier_roshan_moving_knockback_timeout	out	particles/neutral_fx/roshan_bash.vpcf	needs a unit that the harness cannot make
 effect	modifier_roshan_revengeroar_windup	out	particles/neutral_fx/roshan_roar.vpcf	needs a unit that the harness cannot make
 effect	modifier_roshan_spell_block	out	particles/neutral_fx/roshan_spawn.vpcf	needs a unit that the harness cannot make
-effect	modifier_rune_doubledamage	effect	particles/generic_gameplay/rune_doubledamage_owner.vpcf	needs a unit that the harness cannot make
-effect	modifier_rune_regen	effect	particles/generic_gameplay/rune_regen_owner.vpcf	needs a unit that the harness cannot make
-effect	modifier_rune_shield	effect	particles/status_fx/status_effect_shield_rune.vpcf	needs a unit that the harness cannot make
 effect	modifier_shadow_shaman_fowl_play_damage_reduction	effect	particles/items4_fx/combo_breaker_buff.vpcf	needs a fact of the simulator
 effect	modifier_shadow_shaman_fowl_play_damage_reduction	effect	particles/status_fx/status_effect_combo_breaker.vpcf	needs a fact of the simulator
 effect	modifier_shredder_flamethrower	after:$duration	particles/units/heroes/hero_shredder/shredder_flame_thrower.vpcf	needs a fact of the simulator
 effect	modifier_spectre_reality	effect	particles/units/heroes/hero_spectre/spectre_shadowstep_tracking.vpcf	needs a fact of the simulator
 effect	modifier_spirit_breaker_greater_bash_speed	effect	particles/units/heroes/hero_spirit_breaker/spirit_breaker_haste_owner.vpcf	needs a fact of the simulator
-effect	modifier_sven_stormbolt_hide	effect	particles/items_fx/force_staff.vpcf	retired
-effect	modifier_terrorblade_demon_zeal	effect	particles/models/heroes/terrorblade/demon_zeal.vpcf	retired
-effect	modifier_troll_warlord_battle_trance_ally	effect	particles/units/heroes/hero_troll_warlord/troll_warlord_battletrance_buff.vpcf	needs a fact of the simulator
 effect	modifier_tusk_walrus_punch_slow	effect	particles/status_fx/status_effect_iceblast_half.vpcf	needs a fact of the simulator
 effect	modifier_tusk_walrus_punch_slow	effect	particles/units/heroes/hero_tusk/tusk_walruspunch_tgt_status.vpcf	needs a fact of the simulator
 effect	modifier_underlord_portal_buff	effect	particles/units/heroes/heroes_underlord/abbysal_underlord_portal_buff.vpcf	needs a unit that the harness cannot make
-effect	modifier_vengefulspirit_wave_of_terror_buff	effect	particles/units/heroes/hero_vengeful/vengeful_shard_buff.vpcf	needs a fact of the simulator
 effect	modifier_venomancer_noxious_plague_secondary	effect	particles/status_fx/status_effect_poison_venomancer.vpcf	needs a fact of the simulator
 effect	modifier_venomancer_noxious_plague_secondary	effect	particles/units/heroes/hero_venomancer/venomancer_noxious_contagion_buff_secondary.vpcf	needs a fact of the simulator
 effect	modifier_venomancer_noxious_plague_secondary	effect	particles/units/heroes/hero_venomancer/venomancer_poison_debuff_nova.vpcf	needs a fact of the simulator
