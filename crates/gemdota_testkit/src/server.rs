@@ -795,11 +795,7 @@ mod tests {
             closed: false,
         };
         let frame = [0_u8; 64];
-        for _ in 0..32 {
-            if !client.write_frame(&frame, "send client frame") {
-                break;
-            }
-        }
+        while client.write_frame(&frame, "send client frame") {}
         assert!(client.closed, "expected peer close at natural match end");
         assert!(client.server_closing.load(Ordering::Acquire));
         assert!(matches!(
@@ -837,11 +833,7 @@ mod tests {
     fn closing_connection_tolerates_peer_close_on_send_and_order() {
         let mut client = disconnected_client(true);
         let frame = [0_u8; 64];
-        for _ in 0..32 {
-            if !client.write_frame(&frame, "send client frame") {
-                break;
-            }
-        }
+        while client.write_frame(&frame, "send client frame") {}
         assert!(client.closed, "expected peer close during shutdown");
         assert!(!client.write_frame(&frame, "send client frame"));
         client.order(dotaoss_proto::Order::Move {
