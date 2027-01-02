@@ -1,9 +1,31 @@
 //! What Lion shows and sounds like.
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target, UnitView};
+use gemdota_audio::{Book, Cast};
 use gemdota_present::capture::EffectSnapshot;
-use gemdota_testkit::{Expected, expect};
-use std::collections::BTreeMap;
+use gemdota_testkit::{Expected, Install, expect};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn death_cries(script: &str) -> Vec<String> {
+    let install = Install::open();
+    let book =
+        Book::read(&mut |path: &str| install.read(path), script).expect("hero talker script");
+    let nobody = BTreeSet::new();
+    let class = book.classname.as_deref().expect("hero talker class");
+    let mut events = BTreeSet::new();
+    for line in book.candidates(Cast::Hero {
+        class,
+        targets: &nobody,
+        things: &nobody,
+    }) {
+        for event in line.events {
+            if event.contains("_death_") {
+                events.insert(event);
+            }
+        }
+    }
+    events.into_iter().collect()
+}
 
 fn against_axe(away: i32) -> Duel {
     let mut duel = Duel::against(HeroId::LION, HeroId::AXE, [away, 0]);
@@ -29,10 +51,12 @@ fn apart(point: [f32; 3], unit: &UnitView) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapshot> {
+fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> (Vec<EffectSnapshot>, u32) {
     let mut seen: BTreeMap<(i64, usize), EffectSnapshot> = BTreeMap::new();
+    let mut whole = 0;
     for _ in 0..ticks {
         duel.ticks(1);
+        whole = whole.max(duel.screen.drawn_whole(file));
         let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
         for effect in duel.screen.effects(file) {
             let turn = turns.entry(effect.started_micros).or_default();
@@ -44,7 +68,7 @@ fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapsho
             }
         }
     }
-    seen.into_values().collect()
+    (seen.into_values().collect(), whole)
 }
 
 #[test]
@@ -57,11 +81,20 @@ fn lion_is_seen_and_heard_to_hex_and_to_drain() {
 
     duel.cast("lion_voodoo", Aim::Foe);
     let mut hex_whole = 0;
+    let mut hex_on_enemy = false;
     for _ in 0..12 {
         duel.ticks(1);
         hex_whole = hex_whole.max(duel.screen.drawn_whole("/lion_spell_voodoo.vpcf"));
+        hex_on_enemy |= duel
+            .screen
+            .effects("/lion_spell_voodoo.vpcf")
+            .iter()
+            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0);
     }
-    expect(hex_whole > 0, Expected::contract("Hex renders whole", true));
+    expect(
+        (hex_whole > 0, hex_on_enemy),
+        Expected::contract("Hex renders whole on the enemy", (true, true)),
+    );
     expect(
         (
             duel.screen.peak() > 0.05,
@@ -86,7 +119,7 @@ fn lion_is_seen_and_heard_to_hex_and_to_drain() {
             .screen
             .effects("/lion_spell_mana_drain.vpcf")
             .iter()
-            .any(|fx| apart(fx.points[0], &enemy) < 120.0);
+            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0);
     }
     expect(
         (
@@ -113,7 +146,7 @@ fn lion_is_seen_and_heard_to_hex_and_to_drain() {
             .screen
             .effects("/lion_spell_finger_of_death.vpcf")
             .iter()
-            .any(|fx| apart(fx.points[0], &caster) < 120.0);
+            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &caster) < 120.0);
     }
     expect(
         (finger_whole > 0, finger_on_caster),
@@ -140,9 +173,13 @@ fn lion_is_seen_and_heard_to_hex_and_to_drain() {
         duel.screen.presenter.client().cast().active_corpse_count(),
         Expected::contract("Lion leaves a corpse on death", 1),
     );
+    let cries: usize = death_cries("scripts/talker/response_rules_lion.vrr")
+        .iter()
+        .map(|event| duel.screen.heard(event))
+        .sum();
     expect(
-        duel.screen.peak() > 0.05,
-        Expected::contract("Lion's death is heard aloud", true),
+        (duel.screen.peak() > 0.05, cries),
+        Expected::contract("Lion cries out once aloud on death", (true, 1)),
     );
 }
 
@@ -153,13 +190,17 @@ fn earth_spike_breaks_the_ground_below_whom_it_strikes() {
     let foe = duel.foe.expect("a foe");
     let enemy = duel.read(foe, |unit| unit.clone());
     duel.cast("lion_impale", Aim::Ground([500, 0]));
-    let spikes = watch_started(&mut duel, "/lion_spell_impale_hit_spikes.vpcf", 30);
+    let (spikes, spikes_whole) = watch_started(&mut duel, "/lion_spell_impale_hit_spikes.vpcf", 30);
+    let drawn_spikes: Vec<_> = spikes.into_iter().filter(|fx| drawn(fx) > 0).collect();
     duel.expect_heard(&[("Hero_Lion.ImpaleHitTarget", 1)]);
     expect(
-        spikes.len(),
-        Expected::contract("Earth Spike bursts once beneath the struck enemy", 1),
+        (drawn_spikes.len(), spikes_whole > 0),
+        Expected::contract(
+            "Earth Spike bursts whole once beneath the struck enemy",
+            (1, true),
+        ),
     );
-    let off = apart(spikes[0].points[0], &enemy);
+    let off = apart(drawn_spikes[0].points[0], &enemy);
     expect(
         (off, off < 100.0),
         Expected::contract("the spikes break the ground beneath the enemy", (off, true)),
@@ -171,15 +212,15 @@ fn earth_spike_breaks_the_ground_below_whom_it_strikes() {
 fn whoever_earth_spike_throws_up_is_heard_to_land() {
     let mut duel = against_axe(400);
     duel.cast("lion_impale", Aim::UnderFoe);
-    let spikes = watch_started(&mut duel, "/lion_spell_impale_hit_spikes.vpcf", 22);
+    let (spikes, spikes_whole) = watch_started(&mut duel, "/lion_spell_impale_hit_spikes.vpcf", 22);
+    let drawn_spikes = spikes.iter().filter(|fx| drawn(fx) > 0).count();
     duel.ticks(25);
     expect(
-        spikes.len(),
-        Expected::contract("Earth Spike hit spikes appear beneath the enemy", 1),
-    );
-    expect(
-        drawn(&spikes[0]) > 0,
-        Expected::contract("Earth Spike hit spikes are drawn", true),
+        (drawn_spikes, spikes_whole > 0),
+        Expected::contract(
+            "Earth Spike hit spikes render whole beneath the enemy",
+            (1, true),
+        ),
     );
     let hit_ticks = duel.screen.heard_at("Hero_Lion.ImpaleHitTarget");
     expect(
