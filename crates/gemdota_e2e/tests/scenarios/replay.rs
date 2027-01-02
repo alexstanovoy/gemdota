@@ -1060,14 +1060,16 @@ mod parity {
         let recorded = STORM.record();
         let looks: Vec<u32> = recorded.cast.iter().map(|tick| tick + 18).collect();
         let span = recorded.cast[0]..recorded.end - 5;
-        let mut sides = [
-            Watcher::live(&recorded),
-            Watcher::of_recording(&recorded, RADIANT),
-        ];
-        let [live, replayed] = [0, 1].map(|side| {
-            sides[side].until(recorded.cast[0] - 5);
-            sides[side].watch(&looks, recorded.end)
-        });
+        let live = {
+            let mut side = Watcher::live(&recorded);
+            side.until(recorded.cast[0] - 5);
+            side.watch(&looks, recorded.end)
+        };
+        let replayed = {
+            let mut side = Watcher::of_recording(&recorded, RADIANT);
+            side.until(recorded.cast[0] - 5);
+            side.watch(&looks, recorded.end)
+        };
         expect(
             (live.peak > 0.05, replayed.peak > 0.05),
             Expected::contract("both live and replayed playback are audible", (true, true)),
@@ -1117,12 +1119,16 @@ mod parity {
     fn a_recording_joined_amid_what_lasts_shows_and_plays_it() {
         let recorded = ORBIT.record();
         let amid = recorded.cast[1] + 45;
-        let mut straight = Watcher::of_recording(&recorded, Perspective::Spectator);
-        straight.until(recorded.cast[0] - 5);
-        let whole = straight.watch(&[amid + 15], amid + 16);
-        let mut joined = Watcher::of_recording(&recorded, Perspective::Spectator);
-        joined.seek(amid);
-        let joined = joined.watch(&[amid + 15], amid + 16);
+        let whole = {
+            let mut straight = Watcher::of_recording(&recorded, Perspective::Spectator);
+            straight.until(recorded.cast[0] - 5);
+            straight.watch(&[amid + 15], amid + 16)
+        };
+        let joined = {
+            let mut joined = Watcher::of_recording(&recorded, Perspective::Spectator);
+            joined.seek(amid);
+            joined.watch(&[amid + 15], amid + 16)
+        };
         let hums = |own: &Watched, event: &str| own.heard.iter().any(|(_, name)| name == event);
         let loops = ["Hero_Wisp.Spirits.Loop", "Hero_Wisp.Overcharge"];
         let lasting = |own: &Watched| {
