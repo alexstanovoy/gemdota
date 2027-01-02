@@ -43,6 +43,8 @@ mod scenarios {
     mod combat_feel;
     mod courier;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod creeps;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod deterministic_capture;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod device;
@@ -69,6 +71,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hero_page;
     mod hero_turn;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod heroes;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod hidden_and_forms;
     mod hosted_lobby;
@@ -101,6 +105,8 @@ mod scenarios {
     mod input;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod inspection;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod item_effects;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod journey;
     mod keys;

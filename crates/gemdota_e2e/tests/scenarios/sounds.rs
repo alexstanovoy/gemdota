@@ -2,6 +2,7 @@
 //! plays. One duel on the real server is heard live from its own seat, and again from its
 //! recording by either side and by a spectator. What only the person at the client does is
 //! played in the menu and in a local demo.
+mod bodies;
 pub(super) mod duel;
 pub(super) mod ear;
 mod fog;

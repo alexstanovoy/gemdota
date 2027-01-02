@@ -65,7 +65,12 @@ class LiveRepositoryIndex(unittest.TestCase):
         self.assertEqual(stock.resolve("skeleton_king"), "wraith_king")
 
     def test_the_areas_of_modules_name_modules_and_areas_that_there_are(self):
-        self.assertEqual(si.MODULE_AREAS.keys() - {test.top_module for test in si.build_index(ROOT).tests}, set())
+        declared = {
+            parts[1]
+            for _, mod, _ in si.rust_source.files_of(ROOT, si.SCENARIOS_ROOT_REL)
+            if len(parts := mod.split("::")) >= 2
+        }
+        self.assertEqual(si.MODULE_AREAS.keys() - declared, set())
         self.assertEqual({area for areas in si.MODULE_AREAS.values() for area in areas} - set(si.AREAS), set())
 
 

@@ -24,6 +24,7 @@ use std::{collections::BTreeMap, fs, path::Path, path::PathBuf, sync::OnceLock};
 
 mod ball;
 pub(super) mod couriers;
+mod deaths;
 mod gestures;
 mod sizes;
 
