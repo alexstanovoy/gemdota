@@ -1,9 +1,31 @@
 //! What Lina shows and sounds like.
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target, UnitView};
+use gemdota_audio::{Book, Cast};
 use gemdota_present::capture::EffectSnapshot;
-use gemdota_testkit::{Expected, expect};
-use std::collections::BTreeMap;
+use gemdota_testkit::{Expected, Install, expect};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn death_cries(script: &str) -> Vec<String> {
+    let install = Install::open();
+    let book =
+        Book::read(&mut |path: &str| install.read(path), script).expect("hero talker script");
+    let nobody = BTreeSet::new();
+    let class = book.classname.as_deref().expect("hero talker class");
+    let mut events = BTreeSet::new();
+    for line in book.candidates(Cast::Hero {
+        class,
+        targets: &nobody,
+        things: &nobody,
+    }) {
+        for event in line.events {
+            if event.contains("_death_") {
+                events.insert(event);
+            }
+        }
+    }
+    events.into_iter().collect()
+}
 
 fn drawn(effect: &EffectSnapshot) -> u32 {
     effect.draws.iter().map(|draw| draw.count).sum()
@@ -15,10 +37,12 @@ fn apart(point: [f32; 3], unit: &UnitView) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapshot> {
+fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> (Vec<EffectSnapshot>, u32) {
     let mut seen: BTreeMap<(i64, usize), EffectSnapshot> = BTreeMap::new();
+    let mut whole = 0;
     for _ in 0..ticks {
         duel.ticks(1);
+        whole = whole.max(duel.screen.drawn_whole(file));
         let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
         for effect in duel.screen.effects(file) {
             let turn = turns.entry(effect.started_micros).or_default();
@@ -30,7 +54,7 @@ fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapsho
             }
         }
     }
-    seen.into_values().collect()
+    (seen.into_values().collect(), whole)
 }
 
 #[test]
@@ -51,12 +75,15 @@ fn lina_is_seen_and_heard_to_cast_all_her_fire() {
     let enemy = duel.read(foe, |unit| unit.clone());
 
     duel.cast("lina_dragon_slave", Aim::UnderFoe);
-    let slave = watch_started(&mut duel, "/lina_spell_dragon_slave.vpcf", 30);
+    let (slave, slave_whole) = watch_started(&mut duel, "/lina_spell_dragon_slave.vpcf", 30);
     expect(
-        slave
-            .iter()
-            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &caster) < 120.0),
-        Expected::contract("Dragon Slave is drawn from Lina", true),
+        (
+            slave_whole > 0,
+            slave
+                .iter()
+                .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &caster) < 120.0),
+        ),
+        Expected::contract("Dragon Slave renders whole from Lina", (true, true)),
     );
     expect(
         (
@@ -69,12 +96,18 @@ fn lina_is_seen_and_heard_to_cast_all_her_fire() {
     duel.ticks(90);
     duel.screen.forget();
     duel.cast("lina_light_strike_array", Aim::UnderFoe);
-    let array = watch_started(&mut duel, "/lina_spell_light_strike_array.vpcf", 45);
+    let (array, array_whole) = watch_started(&mut duel, "/lina_spell_light_strike_array.vpcf", 45);
     expect(
-        array
-            .iter()
-            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
-        Expected::contract("Light Strike Array is drawn on the enemy", true),
+        (
+            array_whole > 0,
+            array
+                .iter()
+                .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
+        ),
+        Expected::contract(
+            "Light Strike Array renders whole on the enemy",
+            (true, true),
+        ),
     );
     expect(
         (
@@ -91,12 +124,15 @@ fn lina_is_seen_and_heard_to_cast_all_her_fire() {
     duel.ticks(90);
     duel.screen.forget();
     duel.cast("lina_laguna_blade", Aim::Foe);
-    let blade = watch_started(&mut duel, "/lina_spell_laguna_blade.vpcf", 30);
+    let (blade, blade_whole) = watch_started(&mut duel, "/lina_spell_laguna_blade.vpcf", 30);
     expect(
-        blade
-            .iter()
-            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &caster) < 120.0),
-        Expected::contract("Laguna Blade is drawn from Lina", true),
+        (
+            blade_whole > 0,
+            blade
+                .iter()
+                .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &caster) < 120.0),
+        ),
+        Expected::contract("Laguna Blade renders whole from Lina", (true, true)),
     );
     expect(
         (
@@ -119,9 +155,13 @@ fn lina_is_seen_and_heard_to_cast_all_her_fire() {
         duel.screen.presenter.client().cast().active_corpse_count(),
         Expected::contract("Lina leaves a corpse on death", 1),
     );
+    let cries: usize = death_cries("scripts/talker/response_rules_lina.vrr")
+        .iter()
+        .map(|event| duel.screen.heard(event))
+        .sum();
     expect(
-        duel.screen.peak() > 0.05,
-        Expected::contract("Lina's death is heard aloud", true),
+        (duel.screen.peak() > 0.05, cries),
+        Expected::contract("Lina cries out once aloud on death", (true, 1)),
     );
 }
 
@@ -152,8 +192,8 @@ fn a_hero_that_stands_up_again_is_not_given_its_scepter_anew() {
     duel.ticks(10);
     expect(revived, Expected::contract("Lina respawns alive", true));
     expect(
-        duel.screen.drawn("/lina_flame_hand_dual.vpcf") > 0,
-        Expected::contract("Lina's hand flames return on respawn", true),
+        duel.screen.drawn_whole("/lina_flame_hand_dual.vpcf") > 0,
+        Expected::contract("Lina's hand flames return whole on respawn", true),
     );
     expect(
         duel.screen.heard("hud.equip.agh_scepter"),
