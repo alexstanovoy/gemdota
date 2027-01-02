@@ -23,8 +23,10 @@ fn adaptive_strike_is_heard_cast_and_splashes_over_its_target() {
     let enemy = duel.read(foe, |unit| unit.clone());
     duel.cast("morphling_adaptive_strike_agi", Aim::Foe);
     let mut splash: Option<EffectSnapshot> = None;
+    let mut splash_whole = 0;
     for _ in 0..25 {
         duel.ticks(1);
+        splash_whole = splash_whole.max(duel.screen.drawn_whole("/morphling_adaptive_strike.vpcf"));
         if let Some(fx) = duel
             .screen
             .effects("/morphling_adaptive_strike.vpcf")
@@ -35,6 +37,10 @@ fn adaptive_strike_is_heard_cast_and_splashes_over_its_target() {
         }
     }
     duel.expect_heard(&[("Hero_Morphling.AdaptiveStrikeAgi.Cast", 1)]);
+    expect(
+        splash_whole > 0,
+        Expected::contract("Adaptive Strike splash renders whole", true),
+    );
     let points = splash.expect("Adaptive Strike splash is drawn").points;
     let on_target = points.iter().any(|point| apart(*point, &enemy) < 150.0);
     expect(
@@ -52,8 +58,10 @@ fn adaptive_strike_is_heard_where_its_splash_is_seen() {
     let mut duel = Duel::against(HeroId::MORPHLING, HeroId::AXE, [350, 0]);
     duel.cast("morphling_adaptive_strike_agi", Aim::Foe);
     let mut seen: BTreeMap<i64, u32> = BTreeMap::new();
+    let mut splash_whole = 0;
     for _ in 0..30 {
         duel.ticks(1);
+        splash_whole = splash_whole.max(duel.screen.drawn_whole("/morphling_adaptive_strike.vpcf"));
         for effect in duel.screen.effects("/morphling_adaptive_strike.vpcf") {
             let entry = seen.entry(effect.started_micros).or_default();
             *entry = (*entry).max(drawn(&effect));
@@ -61,8 +69,8 @@ fn adaptive_strike_is_heard_where_its_splash_is_seen() {
     }
     let splashes = seen.values().filter(|&&count| count > 0).count();
     expect(
-        splashes,
-        Expected::contract("one Adaptive Strike splash is drawn", 1),
+        (splashes, splash_whole > 0),
+        Expected::contract("one Adaptive Strike splash renders whole", (1, true)),
     );
     duel.expect_heard(&[
         ("Hero_Morphling.AdaptiveStrikeAgi.Cast", 1),
@@ -77,14 +85,23 @@ fn waveform_is_heard_and_its_wave_is_seen() {
     duel.ticks(10);
     duel.screen.forget();
     duel.cast("morphling_waveform", Aim::Ground([-700, 0]));
-    let mut wave_drawn = 0;
+    let mut seen: BTreeMap<(i64, usize), u32> = BTreeMap::new();
+    let mut wave_whole = 0;
     for _ in 0..30 {
         duel.ticks(1);
-        wave_drawn = wave_drawn.max(duel.screen.drawn("/morphling_waveform.vpcf"));
+        wave_whole = wave_whole.max(duel.screen.drawn_whole("/morphling_waveform.vpcf"));
+        let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
+        for effect in duel.screen.effects("/morphling_waveform.vpcf") {
+            let turn = turns.entry(effect.started_micros).or_default();
+            *turn += 1;
+            let entry = seen.entry((effect.started_micros, *turn)).or_default();
+            *entry = (*entry).max(drawn(&effect));
+        }
     }
+    let waves = seen.values().filter(|&&count| count > 0).count();
     duel.expect_heard(&[("Hero_Morphling.Waveform", 1)]);
     expect(
-        wave_drawn > 0,
-        Expected::contract("Waveform wave effect is drawn", true),
+        (waves, wave_whole > 0),
+        Expected::contract("one Waveform wave effect renders whole", (1, true)),
     );
 }
