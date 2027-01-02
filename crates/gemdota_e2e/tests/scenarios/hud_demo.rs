@@ -2359,91 +2359,62 @@ fn neutral_slot_differs(current: &[[u8; 3]], other: &[[u8; 3]]) -> bool {
     changed > other.len() * 3 / 4
 }
 
-#[test]
-fn every_artifact_of_the_first_tiers_has_a_picture_of_its_own() {
-    use super::hud_heroes::{fresh_demo, step_ticks};
-    const FIRST_TIERS: [&str; 24] = [
-        "chipped_vest",
-        "ash_legion_shield",
-        "possessed_mask",
-        "dormant_curio",
-        "red_ledger",
-        "weighted_dice",
-        "polliwog_charm",
-        "seeds_of_serenity",
-        "foragers_kit",
-        "kobold_cup",
-        "stonefeather_satchel",
-        "pogo_stick",
-        "psychic_headband",
-        "safety_bubble",
-        "metamorphic_mandible",
-        "jidi_pollen_bag",
-        "brick",
-        "crippling_crossbow",
-        "imp_claw",
-        "gunpowder_gauntlets",
-        "defiant_shell",
-        "partisans_brand",
-        "spellslinger",
-        "mana_draught",
-    ];
-    let _gpu = super::gpu_permit();
-    let mut screen = fresh_demo(HeroId::SVEN);
-    let mut pictures: Vec<(&str, Vec<[u8; 3]>)> =
-        vec![("no artifact", neutral_slot_pixels(&screen))];
-    for key in FIRST_TIERS {
-        let artifact = dotaoss_core::item_by_key(&format!("item_{key}"));
-        expect_that(key, artifact.is_some(), "stock tier 1-2 neutral artifact");
-        screen.order(Action::Setup(Cheat::EquipNeutral {
-            tier: None,
-            artifact,
-            enchantment: None,
-            curio_boost: false,
-        }));
-        step_ticks(&mut screen, 12);
-        let current = neutral_slot_pixels(&screen);
-        for (other, picture) in &pictures {
-            expect_that(
-                (key, *other),
-                neutral_slot_differs(&current, picture),
-                "each neutral artifact renders a distinct icon in the neutral slot",
-            );
-        }
-        pictures.push((key, current));
-    }
-}
+/// All 48 stock neutral artifacts across tiers 1 through 4.
+const ALL_NEUTRAL_ARTIFACTS: [(&str, Option<u8>); 48] = [
+    ("item_chipped_vest", None),
+    ("item_ash_legion_shield", None),
+    ("item_possessed_mask", None),
+    ("item_dormant_curio", None),
+    ("item_red_ledger", None),
+    ("item_weighted_dice", None),
+    ("item_polliwog_charm", None),
+    ("item_seeds_of_serenity", None),
+    ("item_foragers_kit", None),
+    ("item_kobold_cup", None),
+    ("item_stonefeather_satchel", None),
+    ("item_pogo_stick", None),
+    ("item_psychic_headband", None),
+    ("item_safety_bubble", None),
+    ("item_metamorphic_mandible", None),
+    ("item_jidi_pollen_bag", None),
+    ("item_brick", None),
+    ("item_crippling_crossbow", None),
+    ("item_imp_claw", None),
+    ("item_gunpowder_gauntlets", None),
+    ("item_defiant_shell", None),
+    ("item_partisans_brand", None),
+    ("item_spellslinger", None),
+    ("item_mana_draught", None),
+    ("item_prophets_pendulum", Some(3)),
+    ("item_dandelion_amulet", Some(3)),
+    ("item_idol_of_screeauk", Some(3)),
+    ("item_balmhook", Some(3)),
+    ("item_rattlecage", Some(3)),
+    ("item_stormcrafter", Some(3)),
+    ("item_enchanters_bauble", Some(3)),
+    ("item_ceremonial_robe", Some(3)),
+    ("item_harmonizer", Some(3)),
+    ("item_vile_phial", Some(3)),
+    ("item_serrated_shiv", Some(3)),
+    ("item_revenants_brooch", Some(3)),
+    ("item_fallen_sky", Some(4)),
+    ("item_flicker", Some(4)),
+    ("item_minotaur_horn", Some(4)),
+    ("item_mind_breaker", Some(4)),
+    ("item_divine_regalia", Some(4)),
+    ("item_heavy_blade", Some(4)),
+    ("item_helm_of_the_hivemind", Some(4)),
+    ("item_dezun_bloodrite", Some(4)),
+    ("item_conjurers_catalyst", Some(4)),
+    ("item_giants_ring", Some(4)),
+    ("item_demonicon", Some(4)),
+    ("item_riftshadow_prism", Some(4)),
+];
 
-#[test]
-fn late_neutral_items_have_their_picture_and_words() {
+fn verify_neutral_artifacts(artifacts: &[(&str, Option<u8>)]) {
     use super::hud_heroes::{fresh_demo, step_ticks};
     use dotaoss_proto::Vec2;
-    const LATE: [(&str, u8); 24] = [
-        ("item_prophets_pendulum", 3),
-        ("item_dandelion_amulet", 3),
-        ("item_idol_of_screeauk", 3),
-        ("item_balmhook", 3),
-        ("item_rattlecage", 3),
-        ("item_stormcrafter", 3),
-        ("item_enchanters_bauble", 3),
-        ("item_ceremonial_robe", 3),
-        ("item_harmonizer", 3),
-        ("item_vile_phial", 3),
-        ("item_serrated_shiv", 3),
-        ("item_revenants_brooch", 3),
-        ("item_fallen_sky", 4),
-        ("item_flicker", 4),
-        ("item_minotaur_horn", 4),
-        ("item_mind_breaker", 4),
-        ("item_divine_regalia", 4),
-        ("item_heavy_blade", 4),
-        ("item_helm_of_the_hivemind", 4),
-        ("item_dezun_bloodrite", 4),
-        ("item_conjurers_catalyst", 4),
-        ("item_giants_ring", 4),
-        ("item_demonicon", 4),
-        ("item_riftshadow_prism", 4),
-    ];
+
     let _gpu = super::gpu_permit();
     let mut screen = fresh_demo(HeroId::SVEN);
     let start = hero(&screen, HeroId::SVEN).pos;
@@ -2455,22 +2426,34 @@ fn late_neutral_items_have_their_picture_and_words() {
         screen.peak() > 0.05,
         "hero movement is audible",
     );
+    let mut pictures: Vec<(&str, Vec<[u8; 3]>)> =
+        vec![("no artifact", neutral_slot_pixels(&screen))];
     let mut wordless = Vec::new();
-    for (key, tier) in LATE {
+    for &(key, tier) in artifacts {
         let artifact = ItemId::from_key(key);
+        expect_that(key, artifact.is_some(), "stock neutral artifact");
         screen.order(Action::Setup(Cheat::EquipNeutral {
-            tier: Some(tier.try_into().expect("tier")),
+            tier: tier.map(|t| t.try_into().expect("tier")),
             artifact,
             enchantment: None,
             curio_boost: false,
         }));
-        step_ticks(&mut screen, 15);
+        step_ticks(&mut screen, 12);
         screen.hand(Gesture::Move, [900, 300]);
-        wait(&mut screen, 8);
+        wait(&mut screen, 6);
         let bare = screen.picture();
+        let current = neutral_slot_pixels(&screen);
+        for (other, picture) in &pictures {
+            expect_that(
+                (key, *other),
+                neutral_slot_differs(&current, picture),
+                "each neutral artifact renders a distinct icon in the neutral slot",
+            );
+        }
+        pictures.push((key, current));
         let slot = screen.middle_of(&["inventory_neutral_slot"]);
         screen.hand(Gesture::Move, slot);
-        wait(&mut screen, 20);
+        wait(&mut screen, 18);
         let words = texts(screen.ui(), &["Tooltips"]);
         if words.len() < 2 || screen.picture() == bare {
             wordless.push(format!("{key}: {words:?}"));
@@ -2479,10 +2462,20 @@ fn late_neutral_items_have_their_picture_and_words() {
     expect(
         wordless,
         Expected::contract(
-            "all tier 3-4 neutral items render icons and tooltips on hover",
+            "every neutral artifact renders a distinct icon and opens its tooltip with words on hover",
             Vec::<String>::new(),
         ),
     );
+}
+
+#[test]
+fn every_artifact_of_the_first_tiers_has_a_picture_of_its_own() {
+    verify_neutral_artifacts(&ALL_NEUTRAL_ARTIFACTS);
+}
+
+#[test]
+fn late_neutral_items_have_their_picture_and_words() {
+    verify_neutral_artifacts(&ALL_NEUTRAL_ARTIFACTS[24..]);
 }
 
 #[test]

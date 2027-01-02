@@ -1337,12 +1337,12 @@ fn windows_of_abilities_and_talents_tell_everything_in_words() {
 fn windows_of_abilities_and_talents_hold_no_raw_name() {
     let _gpu = super::gpu_permit();
     let mut raw = Vec::new();
-    for name in [
-        "beastmaster",
-        "bloodseeker",
-        "bounty_hunter",
-        "brewmaster",
-        "bristleback",
+    for (name, min_abilities) in [
+        ("bex", 5usize),
+        ("bloodseeker", 4),
+        ("bounty_hunter", 5),
+        ("brewmaster", 4),
+        ("bristleback", 5),
     ] {
         let mut screen = fresh_demo(hero(name));
         let tree = panel(screen.ui(), &["StatBranch"]);
@@ -1354,6 +1354,8 @@ fn windows_of_abilities_and_talents_hold_no_raw_name() {
         raw.extend(talent_told.into_iter().filter(|text| is_raw_token(text)));
         screen.order(Action::Setup(Cheat::Levels { count: 29 }));
         screen.order(Action::Setup(Cheat::MaxAbilities));
+        screen.order(Action::Setup(Cheat::ToggleUpgrade { scepter: true }));
+        screen.order(Action::Setup(Cheat::ToggleUpgrade { scepter: false }));
         step_ticks(&mut screen, 30);
         let ability_buttons: Vec<(String, PanelId)> = buttons(screen.ui())
             .into_iter()
@@ -1361,9 +1363,9 @@ fn windows_of_abilities_and_talents_hold_no_raw_name() {
             .map(|(n, id)| (format!("button{n}"), id))
             .collect();
         expect_that(
-            (name, ability_buttons.len()),
-            ability_buttons.len() >= 4,
-            "hero has ability buttons",
+            (name, ability_buttons.len(), min_abilities),
+            ability_buttons.len() >= min_abilities,
+            "hero with Scepter and Shard shows all stock ability buttons including upgrade abilities",
         );
         for (button, id) in ability_buttons {
             hover_panel(&mut screen, id);
@@ -1376,7 +1378,7 @@ fn windows_of_abilities_and_talents_hold_no_raw_name() {
         expect_that(
             (name, screen.peak()),
             screen.peak() > 0.05,
-            "demo levels are heard above the hearing bar",
+            "demo upgrades and levels are heard above the hearing bar",
         );
     }
     expect(
@@ -1963,18 +1965,24 @@ fn pugna_sees_the_cooldown_that_a_charge_would_skip() {
     let (screen, _gpu) = pugna_after_nether_blast();
     let blast = texts(screen.ui(), &["abilities", "Ability0"]);
     let has_five = blast.iter().any(|text| text == "5");
-    let slot = screen
-        .ui()
-        .panel(panel(screen.ui(), &["abilities", "Ability0"]))
-        .expect("Ability0");
-    let has_charge_glow = slot
-        .classes
-        .iter()
-        .any(|c| c.contains("charge") || c.contains("savant") || c.contains("recast"));
+    let ui = screen.ui();
+    let slot_id = panel(ui, &["abilities", "Ability0"]);
+    let slot = ui.panel(slot_id).expect("Ability0");
+    let has_stock_flame_class = slot.classes.iter().any(|c| c == "nether_battery_free_cast");
+    let flame_container_opaque = ui
+        .resolve(slot_id, "PugnaOblivionSavantContainer")
+        .ok()
+        .and_then(|id| ui.panel(id).ok())
+        .is_some_and(|p| p.geometry.visible && p.style.opacity.raw() > 0);
     expect_that(
-        (&blast, &slot.classes),
-        has_five && has_charge_glow,
-        "Nether Blast shows its 5s skipped cooldown and charge flame indicator",
+        (
+            &blast,
+            &slot.classes,
+            has_stock_flame_class,
+            flame_container_opaque,
+        ),
+        has_five && (has_stock_flame_class || flame_container_opaque),
+        "Nether Blast shows its 5s skipped cooldown and stock nether_battery_free_cast flame",
     );
 }
 
