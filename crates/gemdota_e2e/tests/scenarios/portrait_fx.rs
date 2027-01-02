@@ -183,6 +183,38 @@ fn the_beams_of_a_priest_stand_behind_him_on_his_portrait() {
     );
 }
 
+/// From its very first frame across its opening second, his portrait keeps natural lighting rather
+/// than flaring white before settling.
+#[test]
+fn the_portrait_of_a_priest_is_never_washed_out_at_first() {
+    const OPENING: [u32; 6] = [1, 4, 8, 12, 20, 30];
+    let native = native_harness();
+    let _gpu = super::gpu_permit();
+    let mut viewer = viewer(native, true);
+    let comes_up = recording().began + 10;
+    viewer.watch(CHEN);
+    let mut whites = Vec::with_capacity(OPENING.len());
+    let mut means = Vec::with_capacity(OPENING.len());
+    for age in OPENING {
+        viewer.play_to(comes_up + age, false);
+        let shot = picture(native, &viewer);
+        save(&format!("chen_open_{age:02}"), &shot);
+        whites.push(white(&shot));
+        let mean = shot.iter().map(|pixel| light(*pixel)).sum::<i32>() / shot.len() as i32;
+        means.push(mean);
+    }
+    hold(
+        "opening frames are never clipped white",
+        whites.iter().all(|share| *share < 100),
+        &whites,
+    );
+    hold(
+        "opening exposure stays near the game's natural brightness",
+        means.iter().all(|mean| (60..=135).contains(mean)),
+        &means,
+    );
+}
+
 /// Smoke rises behind him and round his horns.
 #[test]
 fn the_face_of_a_demon_can_be_seen_through_his_smoke() {
