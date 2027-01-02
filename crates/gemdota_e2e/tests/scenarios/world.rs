@@ -310,3 +310,94 @@ fn rendering_at_arbitrary_cadences_cannot_change_logic_or_a_sample() {
         );
     }
 }
+
+/// At noon the river and left-bank haze keep Radiant's teal rather than mixing Dire's tint too
+/// early.
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G21-026: the haze of Dire is mixed in too far from its side"]
+fn the_river_is_as_teal_at_noon_as_dota_has_it() {
+    use dotaoss_proto::{Cheat, CheatGameTime, HeroId, Vec2};
+    use gemdota_engine::api::{Input, Perspective};
+    use gemdota_scratch::Scratch;
+    use gemdota_testkit::{
+        Client, Server,
+        capture::world_actors::on_map,
+        stage::{settle_ticks, setup},
+    };
+
+    const RIVER: [i32; 2] = [-1500, 1250];
+    const NOON_SECONDS: u32 = 150;
+    let scratch = Scratch::new("world_river_haze");
+    let path = scratch.join("match.drp");
+    let deed_tick = {
+        let server = Server::match_cheats_recording(path.clone());
+        let mut players = server.playing([HeroId::SVEN, HeroId::AXE]);
+        let [own, other] = &mut players;
+        setup(own, Cheat::StartGame);
+        setup(own, Cheat::CreepSpawning { on: false });
+        let noon = CheatGameTime::new(NOON_SECONDS).expect("a time");
+        setup(own, Cheat::SetGameTime { seconds: noon });
+        setup(own, Cheat::Levels { count: 29 });
+        let [rx, ry] = on_map(RIVER);
+        setup(
+            own,
+            Cheat::Teleport {
+                at: Vec2::from_ints(rx, ry),
+            },
+        );
+        settle_ticks(own, other, 60);
+        let at_tick = own.frame().header().tick;
+        setup(own, Cheat::AllVision { on: true });
+        for _ in 0..60 {
+            Client::step(own, other);
+        }
+        own.act(Input::Leave);
+        other.act(Input::EndTurn);
+        own.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+        at_tick
+    };
+    let replay = std::fs::read(&path).expect("the recorded match");
+    let mut stage = super::bodies::stage::Stage::from_recording(
+        replay,
+        Perspective::Team(Team::Radiant),
+        [1280, 720],
+    );
+    for _ in 0..3000 {
+        if stage.tick() >= deed_tick {
+            break;
+        }
+        stage.ticks(1);
+    }
+    let [cx, cy] = on_map([-1800, 1500]);
+    stage.focus(Vec2::from_ints(cx, cy));
+    stage.ticks(45);
+    let sample_rb = |places: &[[usize; 2]]| -> Vec<[f64; 2]> {
+        places
+            .iter()
+            .map(|&[x, y]| {
+                let pixels = stage.screen.colours([x - 6, y - 6, 12, 12]);
+                let sums = pixels.iter().fold([0_u32, 0_u32], |[r, b], px| {
+                    [r + u32::from(px[0]), b + u32::from(px[2])]
+                });
+                let n = pixels.len() as f64;
+                [f64::from(sums[0]) / n, f64::from(sums[1]) / n]
+            })
+            .collect()
+    };
+    let deep_water = sample_rb(&[[373, 200], [453, 73], [320, 280]]);
+    let left_haze = sample_rb(&[[160, 360], [160, 560]]);
+    let in_sight = deep_water.iter().all(|[_, blue]| *blue > 65.0);
+    let water_ratio =
+        deep_water.iter().map(|[red, blue]| red / blue).sum::<f64>() / deep_water.len() as f64;
+    let left_teal = left_haze
+        .iter()
+        .all(|[red, blue]| *blue > 95.0 && red / blue < 0.85);
+    expect(
+        (in_sight, water_ratio < 0.78, left_teal),
+        Expected::contract(
+            "deep water and left-bank haze keep Radiant teal at noon",
+            (true, true, true),
+        ),
+    );
+}
