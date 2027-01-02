@@ -1,13 +1,13 @@
 //! What a spell or an item is heard to start, from an order on a real server to the samples.
 use super::sounds::ear::{Ear, times as ear_times};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Cheat, CheatNeutralTier, EffectId, EventKind, Fixed, HeroId, Inflictor,
-    ItemId, ItemSlot, SlotId, TalentSlot, Target, Team, UnitView, Vec2,
+    AbilityId, AbilitySlot, ActionPhase, Cheat, CheatNeutralTier, EffectId, EventKind, Fixed,
+    HeroId, Inflictor, ItemId, ItemSlot, SlotId, TalentSlot, Target, Team, UnitView, Vec2,
 };
 use gemdota_assets::{Cache, Pack};
 use gemdota_audio::{
     Action, Audience, AudioEngine, AudioGains, AudioTime, Bindings, Catalog, Clip, Cooker, Cue,
-    Decision, End, Epoch, Listener, Media, Perspective, Phonemes, Point, Request, Routing,
+    Decision, End, Epoch, Listener, Media, Perspective, Phonemes, Point, Rate, Request, Routing,
     SAMPLE_RATE, Sample, Seed, Sequel, SoundBank, Source, Time, Trigger,
 };
 use gemdota_engine::api::{Action as Order, Clock, Input, Phase, Soundtrack, TerrainGrid};
@@ -3299,10 +3299,13 @@ fn a_dragon_roars_with_all_that_its_script_asks_for() {
         Sample(0),
         AudioTime::default(),
     );
+    let mut absent = Vec::new();
+    let mut errors = Vec::new();
     let mut unsupported = BTreeSet::new();
     let mut at = 0u64;
     for (index, name) in names.into_iter().enumerate() {
         let Some(event) = catalog.event(name) else {
+            absent.push(name);
             continue;
         };
         let req = Request {
@@ -3315,14 +3318,16 @@ fn a_dragon_roars_with_all_that_its_script_asks_for() {
             audience: Audience::Public,
             source: Some(Source::WorldPoint(Point([0, 0, 0]))),
         };
-        engine
-            .submit(Cue {
-                request: req,
-                event,
-            })
-            .ok();
+        if let Err(err) = engine.submit(Cue {
+            request: req,
+            event,
+        }) {
+            errors.push(format!("submit {name}: {err:?}"));
+        }
         at += 480;
-        engine.advance(Sample(at), &media).ok();
+        if let Err(err) = engine.advance(Sample(at), &media) {
+            errors.push(format!("advance {name}: {err:?}"));
+        }
         for receipt in engine.drain_receipts() {
             if let Decision::Unsupported(op) = receipt.decision {
                 unsupported.insert(op.to_string());
@@ -3330,10 +3335,10 @@ fn a_dragon_roars_with_all_that_its_script_asks_for() {
         }
     }
     expect(
-        unsupported.into_iter().collect::<Vec<_>>(),
+        (absent, errors, unsupported.into_iter().collect::<Vec<_>>()),
         Expected::contract(
-            "no bound roster sound reports an unsupported stack operator",
-            Vec::<String>::new(),
+            "every bound roster sound compiles, submits, advances, and reports zero unsupported stack operators",
+            (Vec::new(), Vec::new(), Vec::<String>::new()),
         ),
     );
 }
@@ -3551,37 +3556,135 @@ fn furion_teleportation_is_heard_at_both_ends() {
         "Hero_Furion.Teleport_Appear",
     ];
     let mut duel = Duel::with_sounds(HeroId::FURION, &["furion_teleportation"], &sounds);
+    let mut caster_id = None;
+    let mut pos_by_tick = BTreeMap::new();
+    let mut windup_start = None;
+    let mut windup_end = None;
     let (track, end) = duel.follow(
         0,
         150,
         &[(1, "furion_teleportation", Aim::Ground)],
-        |_, _, _| {},
+        |tick, _, client| {
+            let frame = client.frame();
+            let hero = frame
+                .hero(SlotId::of::<0>())
+                .expect("Furion in view")
+                .observation();
+            caster_id.get_or_insert(hero.id);
+            pos_by_tick.insert(tick, [hero.pos.x.to_int(), hero.pos.y.to_int()]);
+            if hero
+                .action
+                .is_some_and(|act| act.phase == ActionPhase::CastPoint)
+            {
+                windup_start.get_or_insert(tick);
+                windup_end = Some(tick);
+            }
+        },
     );
-    let timeline = started_timeline(&duel.bank, &track);
+    let caster = caster_id.expect("Furion id");
+    let origin = *pos_by_tick.get(&1).expect("origin position");
+    let dest = *pos_by_tick.get(&150).expect("destination position");
+    let moved = origin != dest;
+    let windup_ticks = windup_start
+        .zip(windup_end)
+        .map_or(0, |(start, finish)| finish.saturating_sub(start) + 1);
+    let windup_samples = windup_ticks * u64::from(SAMPLE_RATE) / 30;
+    let caster_subject = Soundtrack::emitter(caster, 0).subject;
+    let resolve = |at: u64, source: Source| -> Option<[i32; 2]> {
+        match source {
+            Source::WorldPoint(Point([x, y, _])) => Some([x / 1000, y / 1000]),
+            Source::Follow(follow) if follow.subject == caster_subject => {
+                let tick = (at * 30 / u64::from(SAMPLE_RATE) + 1).clamp(1, 150);
+                pos_by_tick.get(&tick).copied()
+            }
+            _ => None,
+        }
+    };
+    let near = |a: [i32; 2], b: [i32; 2]| {
+        let dx = i64::from(a[0] - b[0]);
+        let dy = i64::from(a[1] - b[1]);
+        dx * dx + dy * dy <= 40 * 40
+    };
+    let mut stops = BTreeMap::new();
+    for command in track.commands() {
+        if let Action::Stop { id, .. } = command.action {
+            stops.entry(id).or_insert(command.header.at.0);
+        }
+    }
+    let mut grows = Vec::new();
+    let mut disappear = None;
+    let mut appear = None;
+    for command in track.commands() {
+        let Action::Start(start) = command.action else {
+            continue;
+        };
+        if start.parent.is_some() {
+            continue;
+        }
+        let at = command.header.at.0;
+        let place = resolve(at, start.source);
+        match duel.bank.catalog.name(start.event) {
+            "Hero_Furion.Teleport_Grow" => {
+                let stop_at = stops.get(&start.id).copied();
+                let end_at = if start.looping.is_some() {
+                    stop_at
+                } else {
+                    let natural = duel
+                        .media
+                        .get(start.clip)
+                        .and_then(|clip| start.until_end(start.cursor, Rate::NORMAL, clip.frames()))
+                        .map(|len| at.saturating_add(len));
+                    match (stop_at, natural) {
+                        (Some(s), Some(n)) => Some(s.min(n)),
+                        (Some(s), None) => Some(s),
+                        (None, n) => n,
+                    }
+                };
+                grows.push((place, end_at.map(|finish| finish.saturating_sub(at))));
+            }
+            "Hero_Furion.Teleport_Disappear" => {
+                disappear.get_or_insert(place);
+            }
+            "Hero_Furion.Teleport_Appear" => {
+                appear.get_or_insert(place);
+            }
+            _ => {}
+        }
+    }
     let ((started, loud), endless) = take(&duel.bank, &duel.media, &track, end);
     let counts = sounds.map(|event| started.iter().filter(|s| s.as_str() == event).count());
-    let grows: Vec<(u64, Source)> = timeline
-        .iter()
-        .filter(|(name, _, _)| name == "Hero_Furion.Teleport_Grow")
-        .map(|(_, at, place)| (*at, *place))
-        .collect();
-    let grow_places_distinct = grows.len() == 2 && grows[0].1 != grows[1].1;
-    let disappear = timeline
-        .iter()
-        .find(|(name, _, _)| name == "Hero_Furion.Teleport_Disappear")
-        .map(|(_, at, place)| (*at, *place));
-    let appear = timeline
-        .iter()
-        .find(|(name, _, _)| name == "Hero_Furion.Teleport_Appear")
-        .map(|(_, at, place)| (*at, *place));
-    let ends_distinct = disappear
-        .zip(appear)
-        .is_some_and(|((_, from), (_, to))| from != to);
+    let grow_at_both_ends = grows.len() == 2
+        && grows
+            .iter()
+            .any(|(place, _)| place.is_some_and(|p| near(p, origin)))
+        && grows
+            .iter()
+            .any(|(place, _)| place.is_some_and(|p| near(p, dest)));
+    let tolerance = u64::from(SAMPLE_RATE) / 2;
+    let grow_lasts_windup = windup_samples > 0
+        && grows.len() == 2
+        && grows.iter().all(|(_, duration)| {
+            duration.is_some_and(|dur| {
+                dur >= windup_samples.saturating_sub(tolerance)
+                    && dur <= windup_samples.saturating_add(tolerance)
+            })
+        });
+    let disappear_at_origin = disappear.flatten().is_some_and(|p| near(p, origin));
+    let appear_at_dest = appear.flatten().is_some_and(|p| near(p, dest));
     expect(
-        (counts, grow_places_distinct, ends_distinct, loud, endless),
+        (
+            moved,
+            counts,
+            grow_at_both_ends,
+            grow_lasts_windup,
+            disappear_at_origin,
+            appear_at_dest,
+            loud,
+            endless,
+        ),
         Expected::contract(
             "roots grow at both ends for the windup, disappear at origin, appear at destination, and stop cleanly",
-            ([2, 1, 1], true, true, true, Vec::new()),
+            (true, [2, 1, 1], true, true, true, true, true, Vec::new()),
         ),
     );
 }
@@ -3612,28 +3715,35 @@ fn fallen_sky_is_heard_to_land() {
 fn stormcrafter_lightning_is_heard() {
     let slow = EffectId::from_key("modifier_item_stormcrafter_slow").expect("stormcrafter slow");
     let mut demo = NeutralDemo::open(HeroId::SVEN);
-    let foe = demo.spawn_foe(HeroId::AXE, [150, 0]);
+    demo.cheat(Cheat::Wtf { on: false });
     demo.equip_neutral(Some(3), "item_stormcrafter");
+    // Spawn outside Stormcrafter's 700-unit range so every strike happens inside the listening window.
+    let foe = demo.spawn_foe(HeroId::AXE, [1000, 0]);
     demo.ear.forget();
+    demo.ear.order(Order::Setup(Cheat::Teleport {
+        at: foe.pos + Vec2::from_ints(-150, 0),
+    }));
     demo.ear.order(Order::Attack(Target::Unit(foe.id)));
-    let mut struck = false;
+    let mut strikes = 0usize;
+    let mut was_slowed = false;
     for _ in 0..240 {
         demo.step(1);
-        if demo
+        let slowed = demo
             .units()
             .into_iter()
             .find(|u| u.id == foe.id)
-            .is_some_and(|u| u.effects.iter().any(|e| e.id == slow))
-        {
-            struck = true;
+            .is_some_and(|u| u.effects.iter().any(|e| e.id == slow));
+        if slowed && !was_slowed {
+            strikes += 1;
         }
+        was_slowed = slowed;
     }
     let lightning = ear_times(&demo.ear.heard, "Item.Stormcrafter.Lightning");
     expect(
-        (struck, lightning > 0, demo.ear.peak > NEUTRAL_LOUD_FLOOR),
+        (strikes > 0, lightning, demo.ear.peak > NEUTRAL_LOUD_FLOOR),
         Expected::contract(
-            "Stormcrafter passive lightning strikes the foe and plays Item.Stormcrafter.Lightning aloud",
-            (true, true, true),
+            "every Stormcrafter passive lightning strike plays Item.Stormcrafter.Lightning aloud",
+            (true, strikes, true),
         ),
     );
 }
@@ -3700,17 +3810,27 @@ fn jakiro_liquid_fire_is_heard_as_it_bursts() {
         &["Hero_Jakiro.LiquidFire", "hero_jakiro.projectileImpact"],
     );
     duel.toggle_auto("jakiro_liquid_fire");
-    let ((started, loud), _) = duel.listen(0, 90, &[(1, ATTACK, Aim::Foe)]);
-    let count = |name: &str| started.iter().filter(|s| s.as_str() == name).count();
+    let (track, end) = duel.follow(0, 90, &[(1, ATTACK, Aim::Foe)], |_, _, _| {});
+    let timeline = started_timeline(&duel.bank, &track);
+    let ((_, loud), _) = take(&duel.bank, &duel.media, &track, end);
+    let first = |event: &str| {
+        timeline
+            .iter()
+            .find(|(name, _, _)| name == event)
+            .map(|(_, at, _)| *at)
+    };
+    let fire = first("Hero_Jakiro.LiquidFire");
+    let impact = first("hero_jakiro.projectileImpact");
     expect(
         (
-            count("hero_jakiro.projectileImpact") > 0,
-            count("Hero_Jakiro.LiquidFire") > 0,
+            impact.is_some(),
+            fire.is_some(),
+            fire.zip(impact).is_some_and(|(shot, hit)| shot < hit),
             loud,
         ),
         Expected::contract(
-            "auto-cast Liquid Fire plays Hero_Jakiro.LiquidFire as the shot leaves",
-            (true, true, true),
+            "auto-cast Liquid Fire plays Hero_Jakiro.LiquidFire strictly before the first impact, as the shot leaves",
+            (true, true, true, true),
         ),
     );
 }
@@ -3764,20 +3884,41 @@ fn jakiro_is_heard_to_spit_with_both_heads() {
         &["npc_dota_hero_jakiro"],
         &["hero_jakiro.attack", "hero_jakiro.projectileImpact"],
     );
-    let ((started, loud), _) = duel.listen(0, 130, &[(1, ATTACK, Aim::Foe)]);
+    let mut told = 0usize;
+    let mut missiles = 0usize;
+    let mut jakiro = None;
+    let (track, end) = duel.follow(0, 130, &[(1, ATTACK, Aim::Foe)], |_, _, client| {
+        let own = *jakiro.get_or_insert_with(|| {
+            client
+                .frame()
+                .hero(SlotId::of::<0>())
+                .expect("Jakiro in view")
+                .observation()
+                .id
+        });
+        for event in &client.events()[told..] {
+            if matches!(
+                event,
+                EventKind::ProjectileLaunched {
+                    source: Some(source),
+                    ..
+                } if **source == own
+            ) {
+                missiles += 1;
+            }
+        }
+        told = client.events().len();
+    });
+    let ((started, loud), _) = take(&duel.bank, &duel.media, &track, end);
     let spat = started
         .iter()
         .filter(|s| s.as_str() == "hero_jakiro.attack")
         .count();
-    let struck = started
-        .iter()
-        .filter(|s| s.as_str() == "hero_jakiro.projectileImpact")
-        .count();
     expect(
-        (struck > 3, loud, spat + 1 >= struck),
+        (missiles > 3, loud, spat),
         Expected::contract(
-            "both heads of Jakiro are heard to launch every missile that strikes",
-            (true, true, true),
+            "both heads of Jakiro play hero_jakiro.attack for every missile launched",
+            (true, true, missiles),
         ),
     );
 }
