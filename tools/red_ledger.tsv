@@ -1,1 +1,7 @@
 id	status	area	path	test	line	reason
+GD-G05-001	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/crystal_maiden.rs	scenarios::heroes::crystal_maiden::freezing_field_explodes_around_her_with_nobody_there	29	the server tells of no explosion that hurts nobody
+GD-G05-002	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/crystal_maiden.rs	scenarios::heroes::crystal_maiden::freezing_field_explosions_are_spread_and_heard_around_a_foe	54	an explosion is drawn on whom it hurts
+GD-G05-031	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dazzle.rs	scenarios::heroes::dazzle::the_number_over_a_foe_under_weave_is_the_armor_it_lost	66	the number over a foe under Weave counts layers
+GD-G05-032	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dazzle.rs	scenarios::heroes::dazzle::weave_is_heard_as_poison_touch_lays_it	74	Weave is silent as Poison Touch lays it
+GD-G05-033	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dazzle.rs	scenarios::heroes::dazzle::his_soul_goes_in_a_dark_cloud	83	the soul of Dazzle looks like his body
+GD-G05-034	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dazzle.rs	scenarios::heroes::dazzle::the_lights_of_a_leaving_soul_go_with_the_soul	89	the lights of a leaving soul stay on the body
