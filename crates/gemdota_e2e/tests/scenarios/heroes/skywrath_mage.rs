@@ -92,6 +92,11 @@ fn skywrath_mage_casts_all_four_spells_with_their_effects_and_sounds() {
 #[test]
 #[ignore = "red: GD-G20-009: Mystic Flare neither lights up nor sounds on each blow against its victim"]
 fn mystic_flare_lights_and_sounds_on_whom_it_burns() {
+    let data =
+        dotaoss_core::ability_data("skywrath_mage_mystic_flare").expect("mystic flare script");
+    let duration_ticks = data.value("duration").at(3).secs().ticks() as usize;
+    let interval_ticks = data.value("damage_interval").at(3).secs().ticks() as usize;
+    let expected_blows = duration_ticks / interval_ticks;
     let mut duel = against_axe();
     let foe = duel.foe.expect("a foe");
     let before_hp = duel.read(foe, |unit| unit.hp);
@@ -105,7 +110,7 @@ fn mystic_flare_lights_and_sounds_on_whom_it_burns() {
         }
     }
     let mut glows = false;
-    for _ in 0..40 {
+    for _ in 0..duration_ticks + 10 {
         duel.ticks(1);
         glows |= duel.screen.drawn("skywrath_mage_mystic_flare_hit_ambient") > 0;
     }
@@ -119,10 +124,10 @@ fn mystic_flare_lights_and_sounds_on_whom_it_burns() {
     );
     let target_sounds = duel.screen.heard("Hero_SkywrathMage.MysticFlare.Target");
     expect(
-        (glows, target_sounds, target_sounds >= 8),
+        (glows, target_sounds),
         Expected::contract(
             "Mystic Flare lights up and sounds at each blow on the victim",
-            (true, target_sounds, true),
+            (true, expected_blows),
         ),
     );
 }
@@ -130,6 +135,11 @@ fn mystic_flare_lights_and_sounds_on_whom_it_burns() {
 #[test]
 #[ignore = "red: GD-G20-020: the beams of Mystic Flare strike once and never repeat"]
 fn a_mystic_flare_strikes_again_and_again() {
+    let data =
+        dotaoss_core::ability_data("skywrath_mage_mystic_flare").expect("mystic flare script");
+    let duration_ticks = i64::from(data.value("duration").at(3).secs().ticks());
+    let interval_ticks = i64::from(data.value("damage_interval").at(3).secs().ticks());
+    let intervals = duration_ticks / interval_ticks;
     let mut duel = against_axe();
     duel.cast("skywrath_mage_mystic_flare", Aim::UnderFoe);
     let mut seen = false;
@@ -156,7 +166,7 @@ fn a_mystic_flare_strikes_again_and_again() {
     {
         let mut replay =
             CpuParticleSim::new(effect.tree.definition.clone(), effect.start, &effect.points);
-        for frame in 1..=60 {
+        for frame in 1..=duration_ticks {
             let to = GameTime(effect.start.at.micros() + frame * 33_333);
             replay.advance(to, &effect.points).expect("time goes on");
             if has_active_part(replay.root(), "skywrath_mage_mystic_flare_beam") {
@@ -164,12 +174,18 @@ fn a_mystic_flare_strikes_again_and_again() {
             }
         }
     }
-    let repeats = struck.iter().any(|frame| *frame > 30) && struck.iter().any(|frame| *frame > 45);
+    let quiet_intervals: Vec<i64> = (0..intervals)
+        .filter(|&slot| {
+            let start = slot * interval_ticks + 1;
+            let end = (slot + 1) * interval_ticks;
+            !struck.iter().any(|&frame| (start..=end).contains(&frame))
+        })
+        .collect();
     expect(
-        (struck.clone(), repeats),
+        quiet_intervals,
         Expected::contract(
-            "Mystic Flare beams strike repeatedly across its two-second duration",
-            (struck, true),
+            "Mystic Flare draws a beam in every damage interval across its two-second duration",
+            Vec::<i64>::new(),
         ),
     );
 }
