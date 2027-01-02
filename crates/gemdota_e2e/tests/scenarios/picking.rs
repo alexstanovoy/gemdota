@@ -1560,3 +1560,51 @@ fn live_server_right_click_picks_up_rune_and_loot_and_a_click_denies_rune() {
         ),
     );
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G25-021: what is dropped is not drawn, as nothing asks for its model"]
+fn a_rapier_and_a_gem_are_seen_where_their_bearer_fell_and_heard_to_drop() {
+    use super::{
+        duel::Duel,
+        hud_heroes::{expect_that, hero},
+        screen::at,
+    };
+    use dotaoss_proto::Cheat;
+    let mut duel = Duel::alone(hero("windrunner"));
+    duel.friend = Some(duel.summon(HeroId::SVEN, false, [-250, 0]));
+    duel.give("item_rapier");
+    duel.give("item_gem");
+    duel.ticks(15);
+    duel.screen.forget();
+    duel.cheat(Cheat::Suicide);
+    duel.ticks(45);
+    for event in ["Item.DropWorld", "Item.DropGemWorld"] {
+        expect_that(
+            (event, duel.screen.heard(event)),
+            duel.screen.heard(event) > 0,
+            "dropped loot sound is heard",
+        );
+    }
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "item drop audio is audible",
+    );
+    let snap = duel.screen.presenter.match_snapshot(at(duel.screen.now));
+    let frame = snap.frame.as_ref().expect("frame");
+    let cast = duel.screen.presenter.client().cast();
+    let mut lie: Vec<_> = frame
+        .loot()
+        .iter()
+        .map(|loot| (loot.item.key(), cast.loot_prop_key(loot.item).is_some()))
+        .collect();
+    lie.sort_unstable();
+    expect(
+        lie,
+        Expected::contract(
+            "items.txt provides a ground model for both dropped Gem and Divine Rapier",
+            vec![(Some("item_gem"), true), (Some("item_rapier"), true)],
+        ),
+    );
+}
