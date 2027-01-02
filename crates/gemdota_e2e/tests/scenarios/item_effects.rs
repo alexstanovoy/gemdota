@@ -1,7 +1,8 @@
 //! What items show and sound like when used or triggered, plus channel and toggle cleanup.
-use super::bodies::stage::{Film, Stage};
+use super::bodies::stage::{DirectStage, Film, Stage};
 use dotaoss_proto::{
-    AbilityView, Aim, Cheat, DamageKind, EntityId, HeroId, ItemId, ItemSlot, Target, Vec2,
+    AbilityView, Aim, AttackTarget, Cheat, CheatNeutralTier, DamageKind, EntityId, EventKind,
+    HeroId, Inflictor, ItemId, ItemSlot, Order, RulePreset, Target, Team, Vec2,
 };
 use gemdota_engine::api::Action;
 use gemdota_testkit::{Expected, expect};
@@ -1235,26 +1236,115 @@ fn fallen_sky_sets_those_on_fire_whom_it_hits() {
 #[test]
 #[ignore = "red: GD-G08-025: Serrated Shiv procs without playing item_serrated_shiv"]
 fn serrated_shiv_shows_its_cut() {
-    let mut stage = Stage::against(HeroId::SVEN, HeroId::AXE, [150, 0]);
-    stage.equip_neutral("item_serrated_shiv", Some(3));
-    stage.forget();
-    let foe = stage.foe().id;
-    stage.order(Action::Attack(Target::Unit(foe)));
-    let film = stage.film_ticks(300);
-    stage.expect_aloud(0.05);
-    let blows = stage.heard("Hero_Sven.Attack.Impact");
+    let shiv = ItemId::from_key("item_serrated_shiv").expect("stock item_serrated_shiv");
+    let mut direct = DirectStage::new(
+        dotaoss_core::DEMO_ID,
+        RulePreset::HeroDemo,
+        true,
+        &[HeroId::SVEN],
+    );
+    direct.cheat(0, None, Cheat::CreepSpawning { on: false });
+    direct.step_ticks(4, None);
+    let sven = direct.stage.own();
+    let (sven_id, sven_pos) = (sven.id, sven.pos);
+    direct.cheat(0, Some(sven_id), Cheat::Levels { count: 29 });
+    direct.cheat(0, Some(sven_id), Cheat::MaxAbilities);
+    let foe_at = Vec2::from_ints(sven_pos.x.to_int() + 150, sven_pos.y.to_int());
+    direct.cheat(
+        0,
+        None,
+        Cheat::CreateHero {
+            hero: HeroId::AXE,
+            enemy: true,
+            at: foe_at,
+        },
+    );
+    direct.step_ticks(6, None);
+    direct.cheat(0, None, Cheat::LevelBots { count: 29 });
+    let tier_num = dotaoss_core::neutral_artifact_tier(shiv).expect("Serrated Shiv tier");
+    let tier = CheatNeutralTier::new(tier_num);
+    let hyperstone = ItemId::from_key("item_hyperstone").expect("stock item_hyperstone");
+    direct.cheat(0, Some(sven_id), Cheat::Item { item: hyperstone });
+    direct.cheat(0, Some(sven_id), Cheat::Item { item: hyperstone });
+    direct.cheat(
+        0,
+        Some(sven_id),
+        Cheat::EquipNeutral {
+            tier,
+            artifact: Some(shiv),
+            enchantment: None,
+            curio_boost: false,
+        },
+    );
+    direct.step_ticks(12, None);
+    let held_neutral = direct.stage.unit(sven_id).neutral.and_then(|n| n.artifact);
     expect(
-        blows >= 8,
-        Expected::contract("Sven lands at least eight blows with Serrated Shiv", true),
+        held_neutral,
+        Expected::contract("Sven has item_serrated_shiv equipped", Some(shiv)),
+    );
+    let foe_id = direct
+        .stage
+        .units()
+        .into_iter()
+        .find(|u| u.hero == Some(HeroId::AXE) && u.team == Team::Dire)
+        .expect("spawned Axe near Sven")
+        .id;
+    direct.stage.focus(sven_pos);
+    direct.stage.forget();
+    direct.events.clear();
+    direct.order(
+        0,
+        Some(sven_id),
+        Order::Attack {
+            target: AttackTarget::Unit(foe_id),
+        },
+    );
+    let mut film = Film::default();
+    let mut seen_cuts = BTreeSet::new();
+    for step in 0..300 {
+        if step % 60 == 30 {
+            direct.cheat(0, None, Cheat::Refresh);
+        }
+        direct.step_ticks(1, Some(&mut film));
+        if direct.stage.screen.drawn_whole("serrated_shiv_hit") > 0 {
+            for fx in direct.stage.effects("serrated_shiv_hit") {
+                if fx.draws.iter().any(|draw| draw.count > 0) {
+                    seen_cuts.insert(fx.started_micros);
+                }
+            }
+        }
+    }
+    direct.stage.expect_aloud(0.05);
+    let blows = direct.stage.heard("Hero_Sven.Attack.Impact");
+    let cuts = direct
+        .events
+        .iter()
+        .filter(|ev| {
+            matches!(
+                ev,
+                EventKind::Proc {
+                    inflictor: Inflictor::Item(id),
+                    ..
+                } if *id == shiv
+            )
+        })
+        .count();
+    expect(
+        (blows >= 8, cuts > 0, blows, cuts),
+        Expected::contract(
+            "Sven lands at least eight blows and triggers Serrated Shiv procs in the match",
+            (true, true, blows, cuts),
+        ),
     );
     expect(
         (
-            film.saw("serrated_shiv_hit"),
-            stage.heard("item_serrated_shiv") > 0,
+            seen_cuts.len(),
+            film.drawn_whole("serrated_shiv_hit") > 0,
+            direct.stage.heard("item_serrated_shiv"),
         ),
         Expected::contract(
-            "Serrated Shiv cut draws serrated_shiv_hit and plays item_serrated_shiv",
-            (true, true),
+            "every match-reported Serrated Shiv cut draws serrated_shiv_hit whole and plays item_serrated_shiv",
+            (cuts, true, cuts),
         ),
     );
 }
@@ -1313,10 +1403,10 @@ fn a_refresher_shard_is_seen_and_heard_to_go_off() {
             (
                 item,
                 stage.heard("DOTA_Item.Refresher.Activate") > 0,
-                film.saw("particles/items2_fx/refresher.vpcf"),
+                film.drawn_whole("particles/items2_fx/refresher.vpcf") > 0,
             ),
             Expected::contract(
-                "both Refresher Orb and Refresher Shard draw refresher.vpcf and sound",
+                "both Refresher Orb and Refresher Shard draw refresher.vpcf whole and sound",
                 (item, true, true),
             ),
         );
@@ -1421,15 +1511,21 @@ fn capes_shields_and_blades_are_seen_and_heard() {
 #[ignore = "red: GD-G16-038: Parasma splash ignores its colour gradient and draws pink on the victim"]
 fn parasma_splashes_in_green() {
     let mut stage = Stage::against(hero("npc_dota_hero_phoenix"), HeroId::AXE, [500, 0]);
+    stage.cheat(Cheat::Wtf { on: false });
+    stage.order(Action::Hold);
     stage.give("item_devastator");
     stage.ticks(30);
     stage.forget();
     let pink = |[red, green, blue]: [u8; 3]| {
         red > 190 && blue > 150 && red > green.saturating_add(20) && blue > green.saturating_add(5)
     };
+    let green_splash = |[red, green, blue]: [u8; 3]| {
+        green > 140 && green > red.saturating_add(30) && green > blue.saturating_add(30)
+    };
     let foe = stage.foe().id;
     let stands = stage.foe().pos;
-    let before = stage.colored_above(stands, 90, 60, pink);
+    let before_pink = stage.colored_above(stands, 90, 60, pink);
+    let before_green = stage.colored_above(stands, 90, 60, green_splash);
     stage.order(Action::Attack(Target::Unit(foe)));
     let mut film = Film::default();
     let mut poisoned = false;
@@ -1440,29 +1536,45 @@ fn parasma_splashes_in_green() {
             break;
         }
     }
-    stage.order(Action::Hold);
-    let mut most = 0;
+    let mut most_pink = 0;
+    let mut most_green = 0;
     for _ in 0..16 {
         stage.record_ticks(1, &mut film);
-        most = most.max(stage.colored_above(stands, 90, 60, pink));
+        most_pink = most_pink.max(stage.colored_above(stands, 90, 60, pink));
+        most_green = most_green.max(stage.colored_above(stands, 90, 60, green_splash));
     }
+    // Let Phoenix finish a follow-up attack so Hero_Phoenix.ProjectileImpact is verified too.
+    for _ in 0..70 {
+        if stage.heard("Hero_Phoenix.ProjectileImpact") > 0 {
+            break;
+        }
+        stage.record_ticks(1, &mut film);
+    }
+    stage.order(Action::Hold);
     stage.expect_aloud(0.05);
     expect(
         (
             poisoned,
             film.saw("parasma_base.vpcf"),
-            stage.heard("Hero_Phoenix.Attack") > 0,
+            stage.heard("Hero_Phoenix.ProjectileImpact") > 0,
         ),
         Expected::contract(
-            "Parasma hits Axe with its projectile and applies modifier_item_witch_blade_slow",
+            "Parasma hits Axe with its projectile, plays Hero_Phoenix.ProjectileImpact, and applies modifier_item_witch_blade_slow",
             (true, true, true),
         ),
     );
     expect(
-        (most < before + 60, most, before),
+        (
+            most_green > before_green + 60,
+            most_pink < before_pink + 60,
+            most_green,
+            before_green,
+            most_pink,
+            before_pink,
+        ),
         Expected::contract(
-            "Parasma splash colours green from its gradient rather than flashing pink",
-            (true, most, before),
+            "Parasma splash actually draws green drops from its gradient rather than flashing pink or drawing nothing",
+            (true, true, most_green, before_green, most_pink, before_pink),
         ),
     );
 }

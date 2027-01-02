@@ -1383,10 +1383,10 @@ fn the_dead_that_a_troll_raises_are_heard() {
     let call = stage.heard("n_creep_TrollWarlord.RaiseDead");
     let bones = stage.heard("n_creep_Skeleton.Spawn");
     expect(
-        (call > 0, bones >= skeletons, call, bones, skeletons),
+        (call, bones >= skeletons, bones, skeletons),
         Expected::contract(
-            "RaiseDead plays and n_creep_Skeleton.Spawn plays once per raised skeleton",
-            (true, true, call, bones, skeletons),
+            "RaiseDead and n_creep_Skeleton.Spawn play once per raised skeleton",
+            (skeletons, true, bones, skeletons),
         ),
     );
 }

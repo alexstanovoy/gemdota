@@ -1111,14 +1111,11 @@ fn marksmanship_shoots_an_arrow_of_its_own() {
     let foe = stage.foe().id;
     stage.order(Action::Attack(Target::Unit(foe)));
     let mut shots = BTreeSet::new();
-    let mut own_frames = 0_usize;
+    let mut film = super::bodies::stage::Film::default();
     for tick in 1..=360 {
-        stage.ticks(1);
+        stage.record_ticks(1, &mut film);
         for effect in stage.effects("drow_base_attack") {
             shots.insert(effect.started_micros);
-        }
-        if !stage.effects("drow_marksmanship_attack").is_empty() {
-            own_frames += 1;
         }
         if tick % 90 == 0 {
             stage.cheat(Cheat::Refresh);
@@ -1128,11 +1125,11 @@ fn marksmanship_shoots_an_arrow_of_its_own() {
     expect(
         (
             shots.len() > 5,
-            own_frames > 0,
+            film.drawn_whole("drow_marksmanship_attack") > 0,
             stage.heard("Hero_DrowRanger.Attack") > 5,
         ),
         Expected::contract(
-            "many shots fly, some with drow_marksmanship_attack, all heard",
+            "many shots fly, some with drow_marksmanship_attack drawn whole, all heard",
             (true, true, true),
         ),
     );
@@ -1164,27 +1161,27 @@ fn a_glaive_is_seen_and_heard_to_go_on_to_another() {
         (
             hurt,
             stage.heard("Hero_Luna.Attack") > 0,
-            film.saw("luna_base_attack.vpcf"),
+            film.drawn_whole("luna_base_attack.vpcf") > 0,
         ),
         Expected::contract(
-            "Luna's base glaive is thrown, heard, and bounces damage to the nearby enemy",
+            "Luna's base glaive is thrown whole, heard, and bounces damage to the nearby enemy",
             (true, true, true),
         ),
     );
     expect(
         (
             stage.heard("Hero_Luna.MoonGlaive.Impact") > 0,
-            film.saw("luna_moon_glaive_bounce.vpcf"),
+            film.drawn_whole("luna_moon_glaive_bounce.vpcf") > 0,
         ),
         Expected::contract(
-            "the bouncing glaive is seen and heard on impact",
+            "the bouncing glaive draws whole and is heard on impact",
             (true, true),
         ),
     );
 }
 
 #[test]
-#[ignore = "red: GD-G14-015: Pierce the Veil ultimate flames are refused and do not draw"]
+#[ignore = "red: GD-G14-015: muerta_ultimate_form_ethereal is not drawn whole because child parts are refused"]
 fn pierce_the_veil_is_heard_and_its_bullets_are_seen() {
     use super::bodies::stage::Stage;
     use dotaoss_proto::{HeroId, Target};
@@ -1200,22 +1197,20 @@ fn pierce_the_veil_is_heard_and_its_bullets_are_seen() {
     expect(
         (
             stage.heard("Hero_Muerta.PierceTheVeil.Attack") > 0,
-            attack_film.saw("muerta_ultimate_projectile.vpcf"),
+            attack_film.drawn_whole("muerta_ultimate_projectile.vpcf") > 0,
         ),
         Expected::contract(
-            "Pierce the Veil shots are heard and draw muerta_ultimate_projectile",
+            "Pierce the Veil shots are heard and draw muerta_ultimate_projectile whole",
             (true, true),
         ),
     );
-    let flames = cast_film.saw("muerta_ultimate_form_flames")
-        || attack_film.saw("muerta_ultimate_form_flames");
-    let linger = cast_film.saw("muerta_ultimate_form_linger")
-        || attack_film.saw("muerta_ultimate_form_linger");
+    let ethereal_whole = cast_film.drawn_whole("muerta_ultimate_form_ethereal") > 0
+        || attack_film.drawn_whole("muerta_ultimate_form_ethereal") > 0;
     expect(
-        (flames, linger),
+        ethereal_whole,
         Expected::contract(
-            "Pierce the Veil also draws her ultimate form flames and linger",
-            (true, true),
+            "Pierce the Veil draws muerta_ultimate_form_ethereal whole without refused parts",
+            true,
         ),
     );
 }

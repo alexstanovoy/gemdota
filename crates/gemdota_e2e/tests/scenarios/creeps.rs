@@ -20,9 +20,16 @@ fn a_stomp_of_a_centaur_shows_where_nobody_stands() {
     let film = stage.film_ticks(30);
     stage.expect_heard(&[("n_creep_Centaur.Stomp", 1)]);
     let ring = film.drawn("neutral_centaur_khan_war_stomp");
+    let radius_250 = film
+        .points_of("neutral_centaur_khan_war_stomp")
+        .iter()
+        .any(|pts| (pts[1][0] - 250.0).abs() < 1.0);
     expect(
-        (ring, ring > 0),
-        Expected::contract("the ring of the stomp draws particles", (ring, true)),
+        (ring, ring > 0, radius_250),
+        Expected::contract(
+            "the ring of the stomp draws particles with CP1 radius 250",
+            (ring, true, true),
+        ),
     );
 }
 
@@ -79,7 +86,7 @@ fn an_ogre_who_wears_no_arcana_shows_the_plain_multicast_alone() {
         stage.forget();
         stage.cast("ogre_magi_fireblast", foe);
         let film = stage.film_ticks(70);
-        plain |= film.saw("ogre_magi_multicast.vpcf");
+        plain |= film.drawn_whole("ogre_magi_multicast.vpcf") > 0;
         arcana |= film.saw("ogre_magi_arcana_multicast.vpcf");
         if stage.heard("Hero_OgreMagi.Fireblast.Target") > 1
             || film.saw("ogre_magi_multicast_counter.vpcf")
@@ -100,7 +107,7 @@ fn an_ogre_who_wears_no_arcana_shows_the_plain_multicast_alone() {
     expect(
         (plain, arcana),
         Expected::contract(
-            "plain Multicast is drawn without the Arcana overlay",
+            "plain Multicast is drawn whole without the Arcana overlay",
             (true, false),
         ),
     );
@@ -117,13 +124,18 @@ fn a_fel_beast_throws_a_ghost_that_is_seen_to_fly() {
     stage.cast_by(beast, "fel_beast_haunt", foe);
     let film = stage.film_ticks(40);
     stage.expect_aloud(0.05);
-    let ghost = film.saw("fell_spirit_proj_enemy.vpcf");
-    let burst = film.saw_child("fell_spirit_proj_enemy", "fell_spirit_proj_enemy_explosion");
+    let ghost = film.drawn_whole("fell_spirit_proj_enemy.vpcf") > 0;
+    let burst = film.saw_child_whole(
+        "fell_spirit_proj_enemy.vpcf",
+        "fell_spirit_proj_enemy_explosion.vpcf",
+    );
+    let standalone_burst = film.saw("fell_spirit_proj_enemy_explosion.vpcf")
+        || film.was_live("fell_spirit_proj_enemy_explosion.vpcf");
     expect(
-        (ghost, burst),
+        (ghost, burst, standalone_burst),
         Expected::contract(
-            "the thrown ghost flies and its explosion draws inside the ghost's system",
-            (true, true),
+            "the thrown ghost flies whole with its explosion inside its own system and no standalone explosion row",
+            (true, true, false),
         ),
     );
 }
