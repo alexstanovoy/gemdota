@@ -3,16 +3,20 @@
 //! side that it will be back.
 use super::sounds::{
     duel::{DIRE, Play, RADIANT, beside, middle, set},
-    ear::Ear,
+    ear::{Ear, names, times},
 };
 use dotaoss_proto::{
     Cheat, CheatHp, CheatVitals, EventKind, HeroId, ItemId, Target, Team, UnitView,
 };
-use gemdota_audio::{Book, Cast};
+use gemdota_assets::Cache;
+use gemdota_audio::{AudioGains, Book, Cast};
 use gemdota_engine::api::{Action, Duration, Perspective, Phase};
 use gemdota_scratch::Scratch;
-use gemdota_testkit::{Expected, Install, ScriptedNetwork, Server, expect};
-use std::{collections::BTreeSet, sync::OnceLock};
+use gemdota_testkit::{Expected, Install, ScriptedNetwork, Server, expect, resolve_dota_dir};
+use std::{
+    collections::BTreeSet,
+    sync::{Arc, OnceLock},
+};
 
 /// The rule in the script of the Shadow Fiend for a fall that he stands up from by himself.
 const WILL_BE_BACK: &str = "nevermore_DeathIsReincarnating";
@@ -150,5 +154,125 @@ fn a_hero_that_the_aegis_brings_back_has_other_last_words_and_only_for_who_is_to
     expect(
         last_words(live),
         Expected::contract("his player hears both in the match itself", both),
+    );
+}
+
+fn roster_pack() -> (Cache, Arc<gemdota_assets::Pack>) {
+    static ROSTER: OnceLock<gemdota_cooker::pack_cache::Roster> = OnceLock::new();
+    let roster = ROSTER.get_or_init(|| {
+        gemdota_cooker::pack_cache::roster(resolve_dota_dir()).expect("the pack of all heroes")
+    });
+    let cache = Cache::new(&roster.directory);
+    let pack = Arc::new(cache.open_current().expect("open the roster pack"));
+    (cache, pack)
+}
+
+fn step_fetching(ear: &mut Ear, cache: &Cache, pack: &gemdota_assets::Pack, ticks: usize) {
+    for _ in 0..ticks {
+        let at = ear.now();
+        let (screen, background) = ear.client.desired_shard_requests_prioritized();
+        if !screen.is_empty() || !background.is_empty() {
+            for request in screen.into_iter().chain(background) {
+                let loaded = cache.load(pack, request).expect("load a bundle");
+                ear.client
+                    .on_pack_ready(at, loaded)
+                    .expect("publish a bundle");
+            }
+            ear.client.hydrate_pack(at);
+        }
+        ear.frame();
+    }
+}
+
+fn roster_demo(hero: HeroId, music: u32) -> (Ear, Cache, Arc<gemdota_assets::Pack>) {
+    let (cache, pack) = roster_pack();
+    let mut ear = Ear::before(Arc::clone(&pack));
+    ear.client.set_audio_gains(AudioGains {
+        music,
+        ..AudioGains::UNITY
+    });
+    let at = ear.now();
+    ear.client.launch_demo(at, hero).expect("launch the demo");
+    ear.fetch(&cache, &pack);
+    step_fetching(&mut ear, &cache, &pack, 180);
+    ear.forget();
+    (ear, cache, pack)
+}
+
+#[test]
+fn a_hero_falls_with_a_cry_and_gets_up_with_a_word() {
+    let (mut ear, cache, pack) = roster_demo(HeroId::RAZOR, 0);
+    let mut cries = Vec::new();
+    let mut returns = 0usize;
+    let mut up_every_time = true;
+    for _ in 0..4 {
+        ear.forget();
+        ear.cheat(Cheat::Suicide);
+        step_fetching(&mut ear, &cache, &pack, 40);
+        let death_lines = names(&ear.heard)
+            .into_iter()
+            .filter(|line| line.contains("_death_"))
+            .count();
+        cries.push((death_lines, ear.peak > 0.05));
+        let mut spoke_return = false;
+        for _ in 0..170 {
+            step_fetching(&mut ear, &cache, &pack, 1);
+            if names(&ear.heard)
+                .into_iter()
+                .any(|line| line.contains("_respawn_"))
+            {
+                spoke_return = true;
+                break;
+            }
+        }
+        if spoke_return {
+            returns += 1;
+        }
+        while ear.hero().hp == 0 {
+            step_fetching(&mut ear, &cache, &pack, 1);
+        }
+        up_every_time &= ear.hero().hp > 0;
+    }
+    expect(
+        (cries, returns > 0, up_every_time),
+        Expected::contract(
+            "a cry aloud on every fall, and a word on return when the last line leaves room",
+            (vec![(1, true); 4], true, true),
+        ),
+    );
+}
+
+#[test]
+fn each_of_the_five_heroes_dies_aloud() {
+    let heroes = [
+        (HeroId::SHADOW_DEMON, "shadow_demon_"),
+        (HeroId::SHADOW_FIEND, "nevermore_nev_death"),
+        (HeroId::SHADOW_SHAMAN, "shadowshaman_shad_death"),
+        (HeroId::SHREDDER, "shredder_timb_death"),
+        (HeroId::SILENCER, "silencer_silen_death"),
+    ];
+    let results: Vec<_> = heroes
+        .into_iter()
+        .map(|(hero, voice)| {
+            let (mut ear, cache, pack) = roster_demo(hero, 1000);
+            ear.cheat(Cheat::Suicide);
+            step_fetching(&mut ear, &cache, &pack, 75);
+            let voiced = names(&ear.heard)
+                .into_iter()
+                .any(|line| line.starts_with(voice));
+            let music = times(&ear.heard, "valve_dota_001.music.killed");
+            (hero, voiced, music, ear.peak > 0.05)
+        })
+        .collect();
+    let expected: Vec<_> = heroes
+        .into_iter()
+        .map(|(hero, _)| (hero, true, 1usize, true))
+        .collect();
+    expect(
+        results,
+        Expected::contract(
+            "each hero falls with last words, the death stinger, and audible output",
+            expected,
+        ),
     );
 }
