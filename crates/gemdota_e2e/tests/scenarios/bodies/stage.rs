@@ -27,6 +27,7 @@ use std::{
 };
 
 pub(in super::super) const VIEW: [u32; 2] = [1920, 1080];
+pub(in super::super) type EvaluatedParticles = (String, Vec<[f32; 3]>, Vec<f32>);
 
 /// The pack of all heroes, units, and both maps.
 pub(in super::super) fn roster_pack() -> &'static Path {
@@ -982,8 +983,8 @@ impl Stage {
         &self,
         root_part: &str,
         frames: usize,
-    ) -> Vec<(String, Vec<[f32; 3]>, Vec<f32>)> {
-        fn collect(node: &SystemInstance, out: &mut Vec<(String, Vec<[f32; 3]>, Vec<f32>)>) {
+    ) -> Vec<EvaluatedParticles> {
+        fn collect(node: &SystemInstance, out: &mut Vec<EvaluatedParticles>) {
             let pool = node.particles();
             if !pool.is_empty() {
                 let positions = pool.pos().iter().map(|p| [p.x, p.y, p.z]).collect();
@@ -1005,7 +1006,9 @@ impl Stage {
             let mut t = live.start.at.micros();
             for _ in 0..frames {
                 t += 16_667;
-                let _ = sim.advance(GameTime::from_micros(t), &live.points);
+                if sim.advance(GameTime::from_micros(t), &live.points).is_err() {
+                    break;
+                }
             }
             collect(sim.root(), &mut out);
         }
