@@ -2,9 +2,11 @@
 //! and to whoever only looks on.
 use super::sounds::{
     duel::{DIRE, RADIANT},
-    ear::Ear,
+    ear::{Ear, names},
+    places::{Stage, killed},
 };
-use dotaoss_proto::{Cheat, HeroId, WorldView};
+use dotaoss_proto::{Cheat, HeroId, SlotId, UnitKind, WorldView};
+use gemdota_audio::AudioGains;
 use gemdota_engine::api::{Action, Duration, Input, Perspective, Phase};
 use gemdota_scratch::Scratch;
 use gemdota_testkit::{Client as Seat, Expected, ScriptedNetwork, Server, expect};
@@ -160,6 +162,133 @@ fn every_use_of_a_glyph_is_called_out_at_once_to_both_sides_and_to_a_spectator()
         Expected::contract(
             "the call of each use, the second of the Radiant too, though their buildings were covered all the while",
             vec![each; 4],
+        ),
+    );
+}
+
+fn spree_calls(ear: &Ear) -> Vec<String> {
+    names(&ear.heard)
+        .into_iter()
+        .filter_map(|name| {
+            let line = name.strip_prefix("announcer_killing_spree_announcer_")?;
+            let take = line.rsplit_once('_');
+            let numbered = take.filter(|(_, number)| number.parse::<u8>().is_ok());
+            Some(numbered.map_or(line, |(line, _)| line).to_owned())
+        })
+        .collect()
+}
+
+fn stage_with_enemy() -> (Stage, dotaoss_proto::EntityId) {
+    let mut stage = Stage::open();
+    stage.ear.client.set_audio_gains(AudioGains {
+        music: 0,
+        ..AudioGains::UNITY
+    });
+    let victim = stage.stand(0, stage.enemy.clone(), UnitKind::Hero);
+    let mut players = stage.view().players.iter_mut();
+    let enemy = players.find(|player| player.slot == SlotId::of::<1>());
+    enemy.expect("the enemy's row").unit = Some(victim);
+    stage.raised([], 1);
+    (stage, victim)
+}
+
+#[test]
+fn five_quick_kills_are_told_by_the_announcer_and_by_the_score() {
+    let (mut stage, victim) = stage_with_enemy();
+    let hero = stage.hero.id;
+    let mut called = Vec::new();
+    let mut audible = Vec::new();
+    for _ in 0..5 {
+        stage.raised([killed(victim, hero)], 90);
+        called.extend(spree_calls(&stage.ear));
+        audible.push(stage.ear.peak > 0.05);
+    }
+    let streaks: Vec<u8> = stage
+        .ear
+        .client
+        .session()
+        .app()
+        .kills()
+        .iter()
+        .map(|kill| kill.streak)
+        .collect();
+    expect(
+        (called, streaks, audible),
+        Expected::contract(
+            "every one of five quick kills is announced aloud and recorded by the feed",
+            (
+                [
+                    "1stblood",
+                    "kill_double",
+                    "kill_triple",
+                    "kill_ultra",
+                    "kill_rampage",
+                ]
+                .map(str::to_owned)
+                .into(),
+                vec![1, 2, 3, 4, 5],
+                vec![true; 5],
+            ),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G18-036: announcer uses a 6 s multikill window instead of matching the feed's 18 s window"]
+fn two_kills_eight_seconds_apart_are_announced_as_a_double_kill() {
+    let (mut stage, victim) = stage_with_enemy();
+    let hero = stage.hero.id;
+    stage.raised([killed(victim, hero)], 240);
+    stage.raised([killed(victim, hero)], 90);
+    let eight_sec = (
+        stage
+            .ear
+            .client
+            .session()
+            .app()
+            .kills()
+            .back()
+            .map(|kill| kill.streak),
+        spree_calls(&stage.ear),
+        stage.ear.peak > 0.05,
+    );
+    // Still within the 18 s window (510 ticks = 17 s after the second kill).
+    stage.raised([], 420);
+    stage.raised([killed(victim, hero)], 90);
+    let seventeen_sec = (
+        stage
+            .ear
+            .client
+            .session()
+            .app()
+            .kills()
+            .back()
+            .map(|kill| kill.streak),
+        spree_calls(&stage.ear),
+    );
+    // Past the 18 s window (570 ticks = 19 s after the third kill): streak resets, no ultra kill.
+    stage.raised([], 480);
+    stage.raised([killed(victim, hero)], 90);
+    let nineteen_sec = (
+        stage
+            .ear
+            .client
+            .session()
+            .app()
+            .kills()
+            .back()
+            .map(|kill| kill.streak),
+        spree_calls(&stage.ear),
+    );
+    expect(
+        (eight_sec, seventeen_sec, nineteen_sec),
+        Expected::contract(
+            "announcer and feed agree on the 18 s multikill window",
+            (
+                (Some(2), vec!["kill_double".to_owned()], true),
+                (Some(3), vec!["kill_triple".to_owned()]),
+                (Some(1), vec!["kill_dominate".to_owned()]),
+            ),
         ),
     );
 }
