@@ -1120,3 +1120,417 @@ mod chromium {
         );
     }
 }
+
+const WARD_SPECS: [(&str, &str, &str); 2] = [
+    (
+        "item_ward_observer",
+        "npc_dota_observer_wards",
+        "DOTA_Item.ObserverWard.Activate",
+    ),
+    (
+        "item_ward_sentry",
+        "npc_dota_sentry_wards",
+        "DOTA_Item.SentryWard.Activate",
+    ),
+];
+
+fn changed_around_spot(
+    screen: &super::screen::Screen,
+    before: &[u8],
+    spot: Vec2,
+    radius: u32,
+) -> usize {
+    use super::screen::at;
+    let Some([cx, cy]) = screen.presenter.client().pixel_of(at(screen.now), spot, 40) else {
+        return 0;
+    };
+    let after = screen.picture();
+    let [w, h] = screen.size;
+    let x0 = cx.saturating_sub(radius);
+    let x1 = (cx + radius).min(w);
+    let y0 = cy.saturating_sub(radius);
+    let y1 = (cy + radius).min(h);
+    let mut changed = 0usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let off = ((y * w + x) * 4) as usize;
+            if (0..3).any(|c| before[off + c].abs_diff(after[off + c]) > 16) {
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+fn find_ward_unit(
+    duel: &super::duel::Duel,
+    template_part: &str,
+) -> Option<dotaoss_proto::UnitView> {
+    duel.units(|u| {
+        u.template
+            .and_then(|t| t.key())
+            .is_some_and(|k| k.contains(template_part))
+            .then(|| u.clone())
+    })
+    .into_iter()
+    .next()
+}
+
+fn count_visible_dials(screen: &super::screen::Screen) -> usize {
+    let bars = screen
+        .presenter
+        .client()
+        .world_overlay()
+        .bars()
+        .expect("world bars");
+    bars.ui()
+        .panels()
+        .iter()
+        .filter(|p| p.geometry.visible && p.classes.iter().any(|c| c == "HasDial"))
+        .count()
+}
+
+#[test]
+fn wards_stand_where_they_are_heard_to_be_planted() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::expect_that,
+    };
+    for (item, template, sound) in WARD_SPECS {
+        let mut duel = Duel::alone(dotaoss_proto::HeroId::AXE);
+        let before = duel.screen.picture();
+        let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(250, 0);
+        duel.give(item);
+        duel.ticks(10);
+        duel.screen.forget();
+        duel.cast(item, Aim::Ground([250, 0]));
+        duel.ticks(60);
+        duel.expect_heard(&[(sound, 1)]);
+        let ward = find_ward_unit(&duel, template).unwrap_or_else(|| panic!("no {template}"));
+        expect(
+            ward.pos,
+            Expected::contract("planted ward stands at the targeted ground spot", spot),
+        );
+        let body = changed_around_spot(&duel.screen, &before, spot, 40);
+        expect_that(
+            (template, body),
+            body > 150,
+            "planted ward is visibly drawn on screen",
+        );
+    }
+}
+
+#[test]
+#[ignore = "red: GD-G08-020: the burst has a row for item_ward_dispenser only, on whoever carries it"]
+fn wards_burst_out_of_the_ground_as_they_are_planted() {
+    use super::duel::{Aim, Duel};
+    let mut lacking = Vec::new();
+    for (item, _template, sound) in WARD_SPECS {
+        let mut duel = Duel::alone(dotaoss_proto::HeroId::AXE);
+        let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(250, 0);
+        duel.give(item);
+        duel.ticks(10);
+        duel.screen.forget();
+        duel.cast(item, Aim::Ground([250, 0]));
+        let mut gap = None;
+        for _ in 0..40 {
+            duel.ticks(1);
+            if gap.is_none()
+                && let Some(burst) = duel.screen.effects("ward_spawn_generic").into_iter().next()
+            {
+                let [x, y, _] = burst.points[0];
+                gap = Some((x - spot.x.to_f32()).hypot(y - spot.y.to_f32()));
+            }
+        }
+        duel.expect_heard(&[(sound, 1)]);
+        if gap.is_none_or(|d| d > 50.0) {
+            lacking.push(format!("{item}: {gap:?} away from the ward"));
+        }
+    }
+    expect(
+        lacking,
+        Expected::contract(
+            "both observer and sentry wards play ward_spawn_generic at the planted spot",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+fn wards_fall_apart_when_they_are_destroyed() {
+    use super::duel::{Aim, Duel};
+    let mut lacking = Vec::new();
+    for (item, template, sound) in WARD_SPECS {
+        let mut duel = Duel::alone(dotaoss_proto::HeroId::AXE);
+        duel.give(item);
+        duel.ticks(10);
+        duel.screen.forget();
+        duel.cast(item, Aim::Ground([250, 0]));
+        duel.ticks(60);
+        duel.expect_heard(&[(sound, 1)]);
+        let ward = find_ward_unit(&duel, template).unwrap_or_else(|| panic!("no {template}"));
+        duel.cheat(Cheat::Destroy {
+            target: Target::Unit(ward.id),
+        });
+        let mut max_debris = 0;
+        for _ in 0..25 {
+            duel.ticks(1);
+            max_debris = max_debris.max(duel.screen.drawn("ward_die_generic"));
+        }
+        expect(
+            find_ward_unit(&duel, template).is_none(),
+            Expected::contract("destroyed ward leaves the match", true),
+        );
+        if max_debris == 0 {
+            lacking.push(template);
+        }
+    }
+    expect(
+        lacking,
+        Expected::contract(
+            "destroyed observer and sentry wards draw ward_die_generic debris",
+            Vec::<&str>::new(),
+        ),
+    );
+}
+
+#[test]
+fn an_enemy_ward_shows_in_true_sight_only() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::expect_that,
+    };
+    let mut duel = Duel::alone(dotaoss_proto::HeroId::AXE);
+    let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(250, 0);
+    duel.give("item_ward_observer");
+    duel.ticks(10);
+    duel.cast("item_ward_observer", Aim::Ground([250, 0]));
+    duel.ticks(50);
+    expect(
+        find_ward_unit(&duel, "observer_wards").is_some(),
+        Expected::contract("observer ward is planted", true),
+    );
+    duel.cheat(Cheat::DemoSwapTeam);
+    duel.ticks(40);
+    let hidden_pic = duel.screen.picture();
+    let is_hidden = find_ward_unit(&duel, "observer_wards").is_none();
+    duel.give("item_ward_sentry");
+    duel.ticks(10);
+    duel.screen.forget();
+    duel.cast("item_ward_sentry", Aim::Ground([250, 250]));
+    let mut revealed_unit = false;
+    let mut max_visual_change = 0usize;
+    for _ in 0..60 {
+        duel.ticks(1);
+        if find_ward_unit(&duel, "observer_wards").is_some() {
+            revealed_unit = true;
+            max_visual_change =
+                max_visual_change.max(changed_around_spot(&duel.screen, &hidden_pic, spot, 40));
+        }
+    }
+    duel.expect_heard(&[("DOTA_Item.SentryWard.Activate", 1)]);
+    expect(
+        (is_hidden, revealed_unit),
+        Expected::contract(
+            "enemy ward is hidden without true sight and revealed by sentry",
+            (true, true),
+        ),
+    );
+    expect_that(
+        max_visual_change,
+        max_visual_change > 80,
+        "revealed enemy ward visibly appears in the rendered scene",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G10-016: only wards from a dispenser have the burst of leaves and light"]
+fn a_ward_from_the_hand_rises_as_one_from_a_dispenser_does() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::hero,
+    };
+    for (item, sound) in [
+        ("item_ward_observer", "DOTA_Item.ObserverWard.Activate"),
+        ("item_ward_sentry", "DOTA_Item.SentryWard.Activate"),
+    ] {
+        let mut duel = Duel::alone(hero("legion_commander"));
+        duel.give(item);
+        duel.ticks(15);
+        duel.screen.forget();
+        duel.cast(item, Aim::Ground([200, 0]));
+        let mut bursts = 0usize;
+        for _ in 0..40 {
+            duel.ticks(1);
+            bursts = bursts.max(duel.screen.effects("ward_spawn_generic").len());
+        }
+        duel.expect_heard(&[(sound, 1)]);
+        expect(
+            (item, bursts),
+            Expected::contract(
+                "single ward planted from inventory spawns ward_spawn_generic",
+                (item, 1),
+            ),
+        );
+    }
+}
+
+#[test]
+#[ignore = "red: GD-G23-012: no clock tells how long a summoned unit has left"]
+fn wards_that_live_for_a_time_have_a_clock_at_their_bars() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+    };
+    // Case 1: Shadow Shaman Serpent Wards.
+    let mut shaman = Duel::against(hero("shadow_shaman"), dotaoss_proto::HeroId::AXE, [450, 0]);
+    shaman.screen.forget();
+    shaman.cast("shadow_shaman_mass_serpent_ward", Aim::Ground([250, 0]));
+    shaman.ticks(45);
+    shaman.expect_heard(&[("Hero_ShadowShaman.SerpentWard", 1)]);
+    let wards = shaman.units(|u| {
+        u.template
+            .and_then(|t| t.key())
+            .is_some_and(|k| k.contains("shadow_shaman_ward"))
+            .then_some(u.id)
+    });
+    expect_that(wards.len(), !wards.is_empty(), "Serpent Wards are alive");
+    let ward_dials = count_visible_dials(&shaman.screen);
+    expect(
+        ward_dials,
+        Expected::contract(
+            "every Serpent Ward overhead plate carries a lifetime clock dial",
+            wards.len(),
+        ),
+    );
+    drop(shaman);
+
+    // Case 2: Broodmother Spiderlings also show a lifetime clock dial beside their overhead bar.
+    let mut brood = Duel::against(hero("broodmother"), dotaoss_proto::HeroId::AXE, [450, 0]);
+    let foe = brood.foe.expect("enemy Axe");
+    brood.cast("broodmother_spawn_spiderlings", Aim::Foe);
+    brood.ticks(40);
+    brood.screen.forget();
+    brood.cheat(Cheat::Destroy {
+        target: Target::Unit(foe),
+    });
+    brood.ticks(30);
+    let spiderlings = brood.units(|u| {
+        u.template
+            .and_then(|t| t.key())
+            .is_some_and(|k| k.ends_with("_spiderling"))
+            .then_some(u.id)
+    });
+    expect_that(
+        spiderlings.len(),
+        !spiderlings.is_empty(),
+        "Broodmother Spiderlings hatched",
+    );
+    let spider_dials = count_visible_dials(&brood.screen);
+    expect(
+        spider_dials,
+        Expected::contract(
+            "every hatched Spiderling carries a lifetime clock dial",
+            spiderlings.len(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-012: a familiar of stone loses its bar"]
+fn a_familiar_keeps_its_health_bar_while_it_is_stone() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+        screen::at,
+    };
+    let mut duel = Duel::alone(hero("visage"));
+    let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(350, -40);
+    duel.cheat(Cheat::Teleport { at: spot });
+    duel.ticks(20);
+    duel.cast("visage_summon_familiars", Aim::Nobody);
+    duel.ticks(25);
+    let familiars = duel.units(|u| {
+        u.template
+            .and_then(|t| t.key())
+            .is_some_and(|k| k == "npc_dota_visage_familiar3")
+            .then_some(u.id)
+    });
+    expect_that(
+        familiars.len(),
+        familiars.len() >= 2,
+        "two familiars summoned",
+    );
+    let familiar = familiars[0];
+    duel.cheat(Cheat::Destroy {
+        target: Target::Unit(familiars[1]),
+    });
+    let away = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(-350, 200);
+    duel.cheat(Cheat::Teleport { at: away });
+    duel.ticks(40);
+    let familiar_plates = |screen: &super::screen::Screen| {
+        screen
+            .presenter
+            .client()
+            .world_overlay()
+            .bars()
+            .expect("world bars")
+            .shown_plates()
+            .filter(|plate| matches!(plate.kind, gemdota_ui::hud::PlateKind::HeroUnitAlly))
+            .count()
+    };
+    let flying_bars = familiar_plates(&duel.screen);
+    let stone_slot = duel
+        .read(familiar, |u| {
+            u.abilities.iter().position(|a| {
+                dotaoss_core::ability_def(a.id)
+                    .is_some_and(|d| d.key == "visage_summon_familiars_stone_form")
+            })
+        })
+        .expect("Stone Form slot");
+    duel.screen.forget();
+    let now = at(duel.screen.now);
+    let stamp = duel
+        .screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, familiar))
+        .expect("select familiar");
+    duel.ticks(2);
+    duel.screen.order(Action::Cast(
+        dotaoss_proto::AbilitySlot::new(stone_slot as u8).expect("slot"),
+        Target::None,
+    ));
+    let mut saw_stone_fx = false;
+    for _ in 0..45 {
+        duel.ticks(1);
+        if duel.screen.drawn("visage_stone_form") > 0 {
+            saw_stone_fx = true;
+        }
+    }
+    let in_stone = duel.read(familiar, |u| {
+        u.effects
+            .iter()
+            .any(|e| e.id.key() == Some("modifier_visage_summon_familiars_stone_form_buff"))
+    });
+    let stone_bars = familiar_plates(&duel.screen);
+    expect(
+        (in_stone, saw_stone_fx, duel.screen.peak() > 0.05),
+        Expected::contract(
+            "Familiar enters Stone Form with visible FX and audible sound",
+            (true, true, true),
+        ),
+    );
+    expect(
+        (flying_bars >= 1, stone_bars >= 1),
+        Expected::contract(
+            "Familiar shows an overhead healthbar both in flight and while in Stone Form",
+            (true, true),
+        ),
+    );
+}
