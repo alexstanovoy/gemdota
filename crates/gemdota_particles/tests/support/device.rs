@@ -10,15 +10,7 @@ pub fn device() -> (Device, Queue) {
     static GPU: OnceLock<(Device, Queue)> = OnceLock::new();
     GPU.get_or_init(|| {
         pollster::block_on(async {
-            let instance =
-                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let adapter = instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    power_preference: wgpu::PowerPreference::HighPerformance,
-                    ..Default::default()
-                })
-                .await
-                .expect("headless adapter");
+            let adapter = super::adapter();
             eprintln!("particle device {:?}", adapter.get_info());
             adapter
                 .request_device(&wgpu::DeviceDescriptor {

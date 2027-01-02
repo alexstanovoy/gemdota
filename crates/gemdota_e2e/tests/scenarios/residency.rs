@@ -257,8 +257,7 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
     let pack = Arc::new(pack);
 
     let _gpu = super::gpu_permit();
-    let ctx1 = pollster::block_on(gpu::request_headless(Some("residency-dev1"), true))
-        .expect("headless GPU 1");
+    let ctx1 = super::device::own_device("residency-dev1", gpu::limits(), true);
 
     let session = Match::recording(
         fix.replay_bytes.clone(),
@@ -307,8 +306,7 @@ fn post_device_loss_re_admission_produces_identical_digest_and_pixels() {
     let digest1 = presenter.last_frame_digest().expect("digest 1");
 
     // Simulate GPU device loss by attaching a completely fresh wgpu::Device + wgpu::Queue.
-    let ctx2 = pollster::block_on(gpu::request_headless(Some("residency-dev2"), true))
-        .expect("headless GPU 2");
+    let ctx2 = super::device::own_device("residency-dev2", gpu::limits(), true);
     presenter
         .attach_gpu(
             ctx2.device.clone(),
@@ -370,7 +368,7 @@ fn a_missile_in_flight_looks_the_same_on_a_new_device_after_the_first_is_lost() 
     let now = at(200_000_000);
     let [x, y] = recording.focus();
     let mut show_on_new_device = |label| {
-        let gpu = pollster::block_on(gpu::request_headless(Some(label), true)).expect("a device");
+        let gpu = super::device::own_device(label, gpu::limits(), true);
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
         presenter
             .attach_gpu(device, queue, FORMAT, VIEWPORT, Batching::Indirect)
@@ -432,7 +430,7 @@ fn hud_pictures_are_whole_on_a_new_device_however_late_they_load() {
     presenter.input(at(1_000_000), seek).expect("seek");
     let now = at(200_000_000);
     let mut show_on_new_device = |label, frames_before_files: usize| {
-        let gpu = pollster::block_on(gpu::request_headless(Some(label), true)).expect("a device");
+        let gpu = super::device::own_device(label, gpu::limits(), true);
         let (device, queue) = (gpu.device.clone(), gpu.queue.clone());
         presenter
             .attach_gpu(device, queue, FORMAT, SCREEN, Batching::Indirect)

@@ -76,6 +76,7 @@ async fn open_device(
     adapter: wgpu::Adapter,
     label: Option<&str>,
     required_limits: wgpu::Limits,
+    memory_hints: wgpu::MemoryHints,
     require_compression: bool,
 ) -> Result<GpuContext, GpuError> {
     let info = adapter.get_info();
@@ -90,6 +91,7 @@ async fn open_device(
             label,
             required_features,
             required_limits,
+            memory_hints,
             ..Default::default()
         })
         .await
@@ -101,6 +103,18 @@ async fn open_device(
         info,
         tier,
     })
+}
+
+/// The adapter of every headless device of the process. A driver fills tables of the process while
+/// adapters are looked for, and two threads that do so at once crash in it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn headless_adapter() -> Result<wgpu::Adapter, GpuError> {
+    static FOUND: std::sync::OnceLock<Result<wgpu::Adapter, String>> = std::sync::OnceLock::new();
+    let found = FOUND.get_or_init(|| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        pollster::block_on(request_adapter_inner(&instance, None)).map_err(|err| err.to_string())
+    });
+    found.clone().map_err(GpuError::Adapter)
 }
 
 /// Request a headless WebGPU device using the shared portable limits contract.
@@ -118,19 +132,15 @@ pub async fn request_headless_with_limits(
     require_compression: bool,
 ) -> Result<GpuContext, GpuError> {
     #[cfg(not(target_arch = "wasm32"))]
-    let adapter = {
-        static HEADLESS_INSTANCE: std::sync::OnceLock<wgpu::Instance> = std::sync::OnceLock::new();
-        let instance = HEADLESS_INSTANCE.get_or_init(|| {
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle())
-        });
-        request_adapter_inner(instance, None).await?
-    };
+    let adapter = headless_adapter()?;
     #[cfg(target_arch = "wasm32")]
     let adapter = {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         request_adapter_inner(&instance, None).await?
     };
-    open_device(adapter, label, required_limits, require_compression).await
+    // Many of them stand side by side in a test process, most of them small.
+    let hints = wgpu::MemoryHints::MemoryUsage;
+    open_device(adapter, label, required_limits, hints, require_compression).await
 }
 
 /// Request a WebGPU adapter and device compatible with `surface`.
@@ -140,7 +150,8 @@ pub async fn request_for_surface(
     label: Option<&str>,
 ) -> Result<GpuContext, GpuError> {
     let adapter = request_adapter_inner(instance, Some(surface)).await?;
-    open_device(adapter, label, limits(), false).await
+    let hints = wgpu::MemoryHints::default();
+    open_device(adapter, label, limits(), hints, false).await
 }
 
 /// Configured swapchain surface owned by native or web hosts, with validated

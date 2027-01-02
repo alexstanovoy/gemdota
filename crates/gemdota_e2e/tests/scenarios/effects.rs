@@ -10,6 +10,10 @@ use gemdota_testkit::{Expected, Manual, expect, particles::install};
 #[path = "../../../gemdota_particles/tests/support/device.rs"]
 pub(super) mod device;
 
+fn adapter() -> wgpu::Adapter {
+    gemdota_present::gpu::headless_adapter().expect("headless adapter")
+}
+
 #[test]
 fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
     let _gpu = super::gpu_permit();
@@ -125,16 +129,12 @@ fn a_signed_pregame_release_survives_the_horn_on_cpu_and_compute() {
 fn the_channel_evaluator_declines_a_five_storage_buffer_device_before_allocating() {
     let _gpu = super::gpu_permit();
     use fx::gpu::compute::Error;
-    let ctx = pollster::block_on(gemdota_present::gpu::request_headless_with_limits(
-        Some("e2e-effects-5-storage"),
-        wgpu::Limits {
-            max_storage_buffers_per_shader_stage: 5,
-            ..Default::default()
-        },
-        false,
-    ))
-    .unwrap();
-    let (device, queue) = (ctx.device, ctx.queue);
+    let limits = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: 5,
+        ..Default::default()
+    };
+    let ctx = super::device::own_device("e2e-effects-5-storage", limits, false);
+    let (device, queue) = (ctx.device.clone(), ctx.queue.clone());
     expect(
         Evaluator::new(&device, &queue, &[]).err(),
         Expected::contract(

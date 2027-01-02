@@ -2,8 +2,20 @@
 use super::appearance::mount;
 use dotaoss_proto::{HeroId, SlotId, Vec2};
 use gemdota_engine::api::{Action, Input};
+use gemdota_present::gpu::{GpuContext, request_headless_with_limits};
 use gemdota_render::{self as gpu, Projection, Renderer, Sample};
 use gemdota_testkit::{Client, Expected, Server, expect};
+
+/// A device of a test's own. It stays until the process ends: the driver hangs now and then where a
+/// device goes while another thread has one come or go.
+pub(super) fn own_device(
+    label: &str,
+    limits: wgpu::Limits,
+    has_compression: bool,
+) -> &'static GpuContext {
+    let opened = request_headless_with_limits(Some(label), limits, has_compression);
+    Box::leak(Box::new(pollster::block_on(opened).expect("a device")))
+}
 
 fn device() -> (wgpu::Device, wgpu::Queue) {
     let native = super::deterministic_capture::native_harness();

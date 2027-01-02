@@ -1,24 +1,38 @@
 use gemdota_render::{Batching, Config, PageFormat, Tier, to_wgpu_format};
+use std::sync::OnceLock;
+
+/// The only adapter of the process. Two threads looking for one at once crash in the driver.
+fn adapter() -> wgpu::Adapter {
+    static FOUND: OnceLock<wgpu::Adapter> = OnceLock::new();
+    FOUND
+        .get_or_init(|| {
+            let instance =
+                wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let options = wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                ..Default::default()
+            };
+            pollster::block_on(instance.request_adapter(&options)).expect("WebGPU adapter")
+        })
+        .clone()
+}
 
 pub async fn device() -> (wgpu::Device, wgpu::Queue) {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            ..Default::default()
-        })
-        .await
-        .expect("WebGPU adapter");
+    let adapter = adapter();
     let available = adapter.features();
     let tier = Tier::choose(available).expect("compressed texture tier");
     eprintln!("adapter {:?}, tier {tier:?}", adapter.get_info());
-    adapter
+    let (device, queue) = adapter
         .request_device(&wgpu::DeviceDescriptor {
             required_features: tier.feature() | (available & wgpu::Features::TIMESTAMP_QUERY),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             ..Default::default()
         })
         .await
-        .expect("core limits")
+        .expect("core limits");
+    // Keep each device until the process ends: destroying one while another thread ends hangs the driver.
+    Box::leak(Box::new((device.clone(), queue.clone())));
+    (device, queue)
 }
 
 pub fn config(size: [u32; 2], batching: Batching) -> Config {

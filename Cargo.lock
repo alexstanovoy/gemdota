@@ -1329,6 +1329,7 @@ dependencies = [
  "gemdota_render",
  "gemdota_ui",
  "libm",
+ "pollster",
  "serde",
  "serde_json",
  "tracing",

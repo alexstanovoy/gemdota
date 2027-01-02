@@ -93,7 +93,7 @@ fn resize_preserves_hud_and_scene() {
         .abilities
         .len();
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-resize"), true)).unwrap();
+    let ctx = super::device::own_device("gpu-scene-resize", gpu::limits(), true);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let initial = [640, 360];
     let resized = [960, 540];
@@ -256,7 +256,7 @@ fn entity_id_keyed_actors_do_not_clobber() {
     })
     .unwrap();
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-actors"), true)).unwrap();
+    let ctx = super::device::own_device("gpu-scene-actors", gpu::limits(), true);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     presenter
         .attach_gpu(
@@ -267,7 +267,7 @@ fn entity_id_keyed_actors_do_not_clobber() {
             Batching::Direct,
         )
         .unwrap();
-    show_match(&ctx, &mut presenter, at(3_000_000), format);
+    show_match(ctx, &mut presenter, at(3_000_000), format);
 
     let palette_a = presenter
         .actor_pose_palette(id_a)
@@ -305,7 +305,7 @@ fn rebase_clears_instances_and_fog_without_rebuilding_gpu_scene() {
         .abilities
         .len();
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-rebase"), true)).unwrap();
+    let ctx = super::device::own_device("gpu-scene-rebase", gpu::limits(), true);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let size = [640, 360];
 
@@ -513,7 +513,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         last_at = stamp;
     }
 
-    let ctx = pollster::block_on(gpu::request_headless(Some("gpu-scene-clones"), true)).unwrap();
+    let ctx = super::device::own_device("gpu-scene-clones", gpu::limits(), true);
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     presenter
         .attach_gpu(
@@ -525,7 +525,7 @@ fn more_than_eight_same_model_clones_cap_deterministically_without_error() {
         )
         .unwrap();
     let present_at = last_at.after(Duration::from_nanos(16_666_667)).unwrap();
-    let pixels = show_match(&ctx, &mut presenter, present_at, format);
+    let pixels = show_match(ctx, &mut presenter, present_at, format);
 
     let base_actor_draws = presenter
         .client_mut()

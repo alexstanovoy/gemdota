@@ -2,6 +2,16 @@
 //! effects from one opposing pair of creep waves. The camera does not cull.
 #[path = "../tests/support/device.rs"]
 mod device;
+
+/// The only adapter of the process.
+fn adapter() -> wgpu::Adapter {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let options = wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    };
+    pollster::block_on(instance.request_adapter(&options)).expect("headless adapter")
+}
 #[path = "../tests/support/mod.rs"]
 mod support;
 

@@ -4,6 +4,17 @@ mod support;
 #[path = "support/device.rs"]
 mod device;
 
+/// The only adapter of the process.
+#[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
+fn adapter() -> wgpu::Adapter {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let options = wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        ..Default::default()
+    };
+    pollster::block_on(instance.request_adapter(&options)).expect("headless adapter")
+}
+
 #[cfg(all(feature = "deterministic-render", not(target_arch = "wasm32")))]
 pub(crate) struct GpuPermit {
     state: &'static (std::sync::Mutex<usize>, std::sync::Condvar),
