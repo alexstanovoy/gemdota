@@ -15,8 +15,8 @@ fn the_beams_of_an_eclipse_are_seen_and_heard_to_strike() {
     for _ in 0..110 {
         duel.ticks(1);
         cast_whole = cast_whole.max(duel.screen.drawn_whole("/luna_eclipse_cast.vpcf"));
-        beam_whole = beam_whole.max(duel.screen.drawn_whole("/luna_lucent_beam.vpcf"));
-        for effect in duel.screen.effects("/luna_lucent_beam.vpcf") {
+        beam_whole = beam_whole.max(duel.screen.drawn_whole("/luna_eclipse_impact.vpcf"));
+        for effect in duel.screen.effects("/luna_eclipse_impact.vpcf") {
             let drawn: u32 = effect.draws.iter().map(|draw| draw.count).sum();
             if drawn > 0 {
                 beams.insert(effect.started_micros);
