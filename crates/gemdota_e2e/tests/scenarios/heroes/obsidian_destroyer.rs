@@ -54,9 +54,27 @@ fn mana_that_comes_back_to_outworld_destroyer_swirls_around_him() {
         vitals: CheatVitals::Mana(mana),
     });
     // Deterministic Hero Demo seed + fixed cast tick so Essence Flux procs on the single cast.
-    while duel.screen.tick() < 127 {
+    let setup_tick = duel.screen.tick();
+    expect(
+        (setup_tick, setup_tick < 127),
+        Expected::contract(
+            "setup finishes before the fixed Essence Flux cast tick",
+            (setup_tick, true),
+        ),
+    );
+    for _ in 0..(127 - setup_tick + 5) {
+        if duel.screen.tick() >= 127 {
+            break;
+        }
         duel.ticks(1);
     }
+    expect(
+        duel.screen.tick(),
+        Expected::contract(
+            "Outworld Destroyer reaches the exact fixed Essence Flux cast tick",
+            127,
+        ),
+    );
     duel.screen.forget();
     duel.cast("obsidian_destroyer_objurgation", Aim::Nobody);
     let mut before = duel.read(own, |unit| unit.mana);
