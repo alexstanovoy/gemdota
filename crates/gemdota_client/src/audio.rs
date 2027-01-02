@@ -575,7 +575,8 @@ impl AudioStage {
     }
 
     /// Decode what [`Soundtrack::needed_clips`] asks for, in its order, while the budget lasts.
-    /// Returns `true` if at least one clip was decoded or failed so waiting cues can progress.
+    /// Returns `true` if at least one clip was decoded, or failed for the first time, so waiting
+    /// cues can progress.
     fn decode_needed(
         &mut self,
         guess: bool,
@@ -583,7 +584,21 @@ impl AudioStage {
         assets: Option<&Assets>,
         budget: &mut LazyDecodeBudget,
     ) -> bool {
-        let (Some(track), Some(pack), Some(assets)) = (&mut self.soundtrack, pack, assets) else {
+        let (Some(pack), Some(assets)) = (pack, assets) else {
+            return false;
+        };
+        let stored = |path: &str| hydrate::audio_clip_bytes(pack, assets, path);
+        self.decode_stored(guess, stored, budget)
+    }
+
+    /// Like [`Self::decode_needed`], with the bytes that `stored` has for the path of a clip.
+    fn decode_stored<'a>(
+        &mut self,
+        guess: bool,
+        stored: impl Fn(&str) -> Result<Option<&'a [u8]>, hydrate::AudioClipError>,
+        budget: &mut LazyDecodeBudget,
+    ) -> bool {
+        let Some(track) = &mut self.soundtrack else {
             return false;
         };
         let mut progressed = false;
@@ -593,9 +608,9 @@ impl AudioStage {
                 self.library.touch(clip);
                 continue;
             }
-            if !self.library.failed(clip) {
-                let stored = hydrate::audio_clip_bytes(pack, assets, track.catalog().path(clip));
-                let measured = match stored {
+            let has_failed = self.library.failed(clip);
+            if !has_failed {
+                let measured = match stored(track.catalog().path(clip)) {
                     Ok(None) => continue,
                     Ok(Some(bytes)) => self.media.footprint(bytes).ok().zip(Some(bytes)),
                     Err(_) => None,
@@ -620,7 +635,7 @@ impl AudioStage {
                 self.library.fail(clip);
                 self.clip_decode_errors = self.clip_decode_errors.saturating_add(1);
             }
-            progressed = true;
+            progressed |= !has_failed;
             if track.decode_failed(clip).is_err() {
                 self.commit_errors = self.commit_errors.saturating_add(1);
             }
@@ -761,6 +776,58 @@ mod tests {
         library::tests::{clips, sound},
         *,
     };
+    use gemdota_audio::{Audience, Key, Source};
+    use gemdota_engine::api::Marker;
+
+    /// The clip of one cue is still on its way, and the pack has none for the other.
+    #[test]
+    fn a_clip_that_has_failed_is_no_progress_for_a_cue_that_waits_for_another() {
+        let catalog = Arc::new(library::tests::catalog(&[
+            "sounds/on_its_way.vsnd",
+            "sounds/absent.vsnd",
+        ]));
+        let now = gemdota_engine::api::Manual::instant(0);
+        let mut stage = AudioStage::silent(now);
+        let seed = Seed {
+            match_id: 1,
+            perspective: 1,
+        };
+        let mut track = Soundtrack::new(
+            Arc::clone(&catalog),
+            AudioEpoch::default(),
+            AudioPerspective::Player { seat: 0, team: 0 },
+            seed,
+            TickRate::new(30).unwrap(),
+            0,
+        );
+        for (number, tick) in [(0, 30), (1, 60)] {
+            let marker = Marker {
+                event: catalog.event(&format!("sound_{number}")).expect("an event"),
+                key: Key {
+                    occurrence: number,
+                    ..Key::default()
+                },
+                audience: Audience::Public,
+                source: Some(Source::Listener),
+            };
+            track.schedule(tick, 0, marker).expect("a cue");
+        }
+        stage.soundtrack = Some(track);
+        let mut budget = LazyDecodeBudget::of(&stage.media);
+        let stored = |path: &str| match path {
+            "sounds/on_its_way.vsnd_c" => Ok(None),
+            _ => Err(hydrate::AudioClipError::MissingLink {
+                path: path.to_owned(),
+            }),
+        };
+        let mut pass = |stage: &mut AudioStage| stage.decode_stored(false, stored, &mut budget);
+        pass(&mut stage);
+        assert!(
+            !pass(&mut stage),
+            "nothing has changed since the last pass, and a frame that goes on for it never ends"
+        );
+        assert_eq!(stage.clip_decode_errors, 1);
+    }
 
     #[test]
     fn a_sound_too_large_for_any_frame_gets_one_in_which_nothing_else_was_unpacked() {

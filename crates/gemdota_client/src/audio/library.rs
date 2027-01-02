@@ -324,6 +324,34 @@ pub(crate) mod tests {
         head.chain(data.iter().chain(audio).copied()).collect()
     }
 
+    /// A catalogue in which `sound_0` plays the first clip alone, `sound_1` the second, and so on.
+    pub fn catalog(paths: &[&str]) -> Catalog {
+        let event = |(number, path)| {
+            format!("sound_{number} = {{ type = \"any\" vsnd_files = [\"{path}\"] }}")
+        };
+        let events: Vec<String> = paths.iter().enumerate().map(event).collect();
+        let events = format!("<!-- kv3 -->{{ {} }}", events.join(" "));
+        let mut cook = Cooker::default();
+        let mut read = |path: &str| {
+            Ok::<_, String>(match path {
+                "a.vsndstck_c" => resource(b"<!-- kv3 -->{ any = {} }", &[]),
+                _ => resource(events.as_bytes(), &[]),
+            })
+        };
+        for path in ["a.vsndstck", "a.vsndevts"] {
+            cook.load(&mut read, path).unwrap();
+        }
+        let names: Vec<String> = (0..paths.len())
+            .map(|number| format!("sound_{number}"))
+            .collect();
+        Catalog::compile(
+            &cook.graph,
+            Routing::default(),
+            names.iter().map(String::as_str),
+        )
+        .unwrap()
+    }
+
     /// Names for three clips. Only a catalogue gives them out.
     pub fn clips() -> [ClipId; 3] {
         let mut cook = Cooker::default();
