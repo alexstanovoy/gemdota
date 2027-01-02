@@ -1,6 +1,7 @@
 //! What Chaos Knight shows and sounds like.
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{HeroId, Vec2};
+use gemdota_engine::api::Action;
 use gemdota_particles::CpIndex;
 use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
@@ -22,21 +23,18 @@ fn a_reality_rift_opens_with_its_sound() {
     let foe_pos = duel.read(duel.foe.expect("a foe"), |unit| unit.pos);
     duel.cast("chaos_knight_reality_rift", Aim::Foe);
 
-    let mut opened = None;
-    let mut rift_at_caster = false;
-    let mut rift_at_target = false;
+    let mut opened_caster = None;
+    let mut opened_target = None;
     for _ in 0..30 {
         duel.ticks(1);
-        for effect in duel.screen.effects("chaos_knight_reality_rift") {
+        let tick = duel.screen.tick();
+        for effect in duel.screen.effects("chaos_knight_reality_rift.vpcf") {
             if effect_drawn(&effect) > 0 {
-                if opened.is_none() {
-                    opened = Some(duel.screen.tick());
+                if opened_caster.is_none() && distance(effect.points[0], own_pos) < 120.0 {
+                    opened_caster = Some(tick);
                 }
-                if distance(effect.points[0], own_pos) < 120.0 {
-                    rift_at_caster = true;
-                }
-                if distance(effect.points[0], foe_pos) < 120.0 {
-                    rift_at_target = true;
+                if opened_target.is_none() && distance(effect.points[0], foe_pos) < 120.0 {
+                    opened_target = Some(tick);
                 }
             }
         }
@@ -50,13 +48,15 @@ fn a_reality_rift_opens_with_its_sound() {
     let sound_tick = *cast_ticks
         .first()
         .expect("Hero_ChaosKnight.RealityRift.Cast was heard");
-    let open_tick = opened.expect("a Reality Rift was drawn");
-    let late = open_tick.saturating_sub(sound_tick);
+    let caster_on_time =
+        opened_caster.is_some_and(|tick| tick >= sound_tick && tick - sound_tick <= 2);
+    let target_on_time =
+        opened_target.is_some_and(|tick| tick >= sound_tick && tick - sound_tick <= 2);
     expect(
-        (late <= 2, rift_at_caster, rift_at_target),
+        (caster_on_time, target_on_time),
         Expected::contract(
             "both rifts (at Chaos Knight and at his victim) open within two ticks of RealityRift.Cast",
-            (true, true, true),
+            (true, true),
         ),
     );
 }
@@ -70,7 +70,7 @@ fn a_reality_rift_is_heard_once() {
     let mut drew_rift = false;
     for _ in 0..30 {
         duel.ticks(1);
-        drew_rift |= duel.screen.drawn("chaos_knight_reality_rift") > 0;
+        drew_rift |= duel.screen.drawn("chaos_knight_reality_rift.vpcf") > 0;
     }
 
     expect(drew_rift, Expected::contract("Reality Rift is drawn", true));
@@ -84,6 +84,31 @@ fn a_reality_rift_is_heard_once() {
 #[ignore = "red: GD-G04-024: Chaos Bolt shows no rolled damage/stun digits over its victim"]
 fn a_chaos_bolt_shows_what_it_rolled_over_its_victim() {
     let mut duel = Duel::against(HeroId::CHAOS_KNIGHT, HeroId::AXE, [500, 0]);
+    let own = duel.own();
+    let foe = duel.foe.expect("a foe");
+    duel.screen.order(Action::Hold);
+
+    let rank = duel
+        .read(own, |unit| {
+            unit.abilities
+                .iter()
+                .find(|ability| ability.id.key() == Some("chaos_knight_chaos_bolt"))
+                .and_then(|ability| ability.level)
+        })
+        .expect("Chaos Bolt is learned");
+    let bolt_data =
+        dotaoss_core::ability_data("chaos_knight_chaos_bolt").expect("Chaos Bolt ability data");
+    let level_at = |name: &str| {
+        let val = bolt_data.value(name);
+        val.levels[(rank as usize).saturating_sub(1).min(val.levels.len() - 1)].raw() as f32
+            / 1000.0
+    };
+    let (stun_min, stun_max) = (level_at("stun_min"), level_at("stun_max"));
+    let (dmg_min, dmg_max) = (level_at("damage_min"), level_at("damage_max"));
+
+    let mut prev_hp = duel.read(foe, |unit| unit.hp);
+    let mut hp_lost = None;
+    let mut stun_ticks = None;
     duel.cast("chaos_knight_chaos_bolt", Aim::Foe);
 
     let mut bolt_drawn = false;
@@ -97,6 +122,21 @@ fn a_chaos_bolt_shows_what_it_rolled_over_its_victim() {
         duel.ticks(1);
         bolt_drawn |= duel.screen.drawn("chaos_knight_chaos_bolt") > 0;
         msg_drawn = msg_drawn.max(duel.screen.drawn("chaos_knight_bolt_msg"));
+        let (hp, stunned) = duel.read(foe, |unit| {
+            let st = unit.effects.iter().find_map(|effect| {
+                dotaoss_core::effect_def(effect.id)
+                    .filter(|def| def.key == "modifier_stunned")
+                    .and_then(|_| effect.time.map(|time| time.total.count()))
+            });
+            (unit.hp, st)
+        });
+        if stun_ticks.is_none()
+            && let Some(ticks) = stunned
+        {
+            stun_ticks = Some(ticks);
+            hp_lost = Some(prev_hp.saturating_sub(hp));
+        }
+        prev_hp = hp;
         for effect in duel.screen.presenter.client().live_effects() {
             if effect
                 .tree
@@ -117,11 +157,21 @@ fn a_chaos_bolt_shows_what_it_rolled_over_its_victim() {
         Expected::contract("Chaos Bolt flies visually", true),
     );
     duel.expect_heard(&[("Hero_ChaosKnight.ChaosBolt.Impact", 1)]);
-    let has_digits = rolled_digits.is_some_and(|(dmg, s3, s4)| dmg > 0.0 && s3 > 0.0 && s4 > 0.0);
+    let stun_ticks = stun_ticks.expect("Chaos Bolt stunned Axe");
+    let hp_lost = hp_lost.expect("Chaos Bolt damaged Axe") as f32;
+    let rolled_stun_secs = stun_ticks as f32 / 30.0;
+    let roll = ((rolled_stun_secs - stun_min) / (stun_max - stun_min)).clamp(0.0, 1.0);
+    let rolled_raw_damage = dmg_max - (dmg_max - dmg_min) * roll;
+    let digits_match_roll = rolled_digits.is_some_and(|(dmg, s3, s4)| {
+        let dmg_ok = (dmg - rolled_raw_damage).abs() <= 5.0 || (dmg - hp_lost).abs() <= 5.0;
+        let stun_ok =
+            (s3 - rolled_stun_secs).abs() <= 0.15 && (s4 - rolled_stun_secs).abs() <= 0.15;
+        dmg_ok && stun_ok
+    });
     expect(
-        (msg_drawn > 0, has_digits, rolled_digits),
+        (msg_drawn > 0, digits_match_roll, rolled_digits),
         Expected::contract(
-            "chaos_knight_bolt_msg draws rolled damage (CP1) and stun seconds (CP3 and CP4)",
+            "chaos_knight_bolt_msg draws the actual rolled damage (CP1) and stun seconds (CP3 and CP4)",
             (true, true, rolled_digits),
         ),
     );
@@ -140,7 +190,7 @@ fn armageddon_is_heard_as_it_sets_off() {
     let mut trail = 0;
     for _ in 0..75 {
         duel.ticks(1);
-        trail = trail.max(duel.screen.drawn("chaos_knight_armageddon_charge"));
+        trail = trail.max(duel.screen.drawn("chaos_knight_armageddon_charge.vpcf"));
     }
 
     expect(

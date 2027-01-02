@@ -15,12 +15,18 @@ fn each_spray_of_a_barrage_is_drawn_and_heard() {
     duel.screen.order(Action::Hold);
     duel.screen.forget();
 
+    let expected_sprays = dotaoss_core::ability_data("bristleback_bristleback")
+        .expect("Bristleback ability data")
+        .value("activation_num_quill_sprays")
+        .levels[0]
+        .int() as usize;
+
     duel.cast("bristleback_bristleback", Aim::UnderFoe);
     let mut cones = BTreeSet::new();
     let mut aligned_cones = BTreeSet::new();
     let own = duel.own();
 
-    for _ in 0..90 {
+    for _ in 0..100 {
         duel.ticks(1);
         let facing_rad = f32::from(duel.read(own, |unit| unit.facing).brads())
             * std::f32::consts::TAU
@@ -44,7 +50,8 @@ fn each_spray_of_a_barrage_is_drawn_and_heard() {
             {
                 cones.insert(started);
                 let fwd = effect.points[CpIndex::ORIGIN].forward;
-                if fwd.x * cos + fwd.y * sin > 0.5 {
+                let norm = fwd.x.hypot(fwd.y).max(1e-3);
+                if (fwd.x * cos + fwd.y * sin) / norm > 0.98 {
                     aligned_cones.insert(started);
                 }
             }
@@ -53,17 +60,17 @@ fn each_spray_of_a_barrage_is_drawn_and_heard() {
 
     let struck = duel.screen.heard("Hero_Bristleback.QuillSpray.Target");
     expect(
-        (struck >= 3, duel.screen.peak() > 0.05),
+        (struck, duel.screen.peak() > 0.05),
         Expected::contract(
-            "the barrage strikes repeatedly and is heard aloud",
-            (true, true),
+            "the barrage strikes all five times and is heard aloud",
+            (expected_sprays, true),
         ),
     );
     expect(
-        (cones.len() >= 3, aligned_cones.len() == cones.len()),
+        (cones.len(), aligned_cones.len()),
         Expected::contract(
-            "at least three conical sprays draw, each turned as Bristleback faces",
-            (true, true),
+            "one conical spray draws for each of the five sprays, each facing Bristleback's actual direction",
+            (expected_sprays, expected_sprays),
         ),
     );
 }

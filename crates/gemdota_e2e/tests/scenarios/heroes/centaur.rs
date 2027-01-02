@@ -52,18 +52,45 @@ fn a_work_horse_is_harnessed_to_a_cart_and_heard() {
     let mut dust = 0;
     for _ in 0..30 {
         duel.ticks(1);
-        rush = rush.max(duel.screen.drawn("centaur_stampede"));
+        rush = rush.max(duel.screen.drawn("centaur_stampede.vpcf"));
         dust = dust.max(duel.screen.drawn("centaur_scepter_mount_spawn"));
     }
 
+    let own = duel.own();
+    let heading_of = |duel: &Duel| {
+        let rad = f32::from(duel.read(own, |unit| unit.facing).brads()) * std::f32::consts::TAU
+            / 65_536.0;
+        let (sin, cos) = rad.sin_cos();
+        (cos, sin)
+    };
+    let trails_behind = |centaur: Vec2, fwd: (f32, f32), rider: Vec2| {
+        let dx = rider.x.to_f32() - centaur.x.to_f32();
+        let dy = rider.y.to_f32() - centaur.y.to_f32();
+        let dist = dx.hypot(dy);
+        (120.0..=300.0).contains(&dist) && (dx * fwd.0 + dy * fwd.1) / dist < -0.7
+    };
+
     duel.cast("centaur_mount", Aim::Friend);
     duel.ticks(10);
-    let move_to = duel.read(duel.own(), |unit| unit.pos) + Vec2::from_ints(300, -250);
-    duel.screen.order(Action::Move(move_to));
+    let move_east = duel.read(own, |unit| unit.pos) + Vec2::from_ints(400, 0);
+    duel.screen.order(Action::Move(move_east));
     for _ in 0..35 {
         duel.ticks(1);
         dust = dust.max(duel.screen.drawn("centaur_scepter_mount_spawn"));
     }
+    let centaur_a = duel.read(own, |unit| unit.pos);
+    let heading_a = heading_of(&duel);
+    let lina_a = duel.read(friend, |unit| unit.pos);
+
+    let move_north = centaur_a + Vec2::from_ints(0, 400);
+    duel.screen.order(Action::Move(move_north));
+    for _ in 0..45 {
+        duel.ticks(1);
+        dust = dust.max(duel.screen.drawn("centaur_scepter_mount_spawn"));
+    }
+    let centaur_b = duel.read(own, |unit| unit.pos);
+    let heading_b = heading_of(&duel);
+    let lina_b = duel.read(friend, |unit| unit.pos);
 
     expect(
         (rush, rush > 0),
@@ -76,14 +103,12 @@ fn a_work_horse_is_harnessed_to_a_cart_and_heard() {
                 .filter(|key| key.contains("cart"))
         })
         .len();
-    let lina_now = duel.read(friend, |unit| unit.pos);
-    let centaur_now = duel.read(duel.own(), |unit| unit.pos);
-    let lina_moved = (lina_now.x.to_f32() - lina_start.x.to_f32())
-        .hypot(lina_now.y.to_f32() - lina_start.y.to_f32())
+    let lina_moved = (lina_b.x.to_f32() - lina_start.x.to_f32())
+        .hypot(lina_b.y.to_f32() - lina_start.y.to_f32())
         > 100.0;
-    let lina_trails = (lina_now.x.to_f32() - centaur_now.x.to_f32())
-        .hypot(lina_now.y.to_f32() - centaur_now.y.to_f32())
-        < 350.0;
+    let centaur_turned = heading_a.0 * heading_b.0 + heading_a.1 * heading_b.1 < 0.2;
+    let follows_turn =
+        trails_behind(centaur_a, heading_a, lina_a) && trails_behind(centaur_b, heading_b, lina_b);
     let heard = duel.screen.heard("Hero_Centaur.Stampede.Movement");
     expect(
         (
@@ -91,10 +116,10 @@ fn a_work_horse_is_harnessed_to_a_cart_and_heard() {
             dust > 0,
             heard > 0,
             duel.screen.peak() > 0.05,
-            lina_moved && lina_trails,
+            lina_moved && centaur_turned && follows_turn,
         ),
         Expected::contract(
-            "a cart unit spawns with mount dust, Stampede sound plays, and the mounted ally rides behind Centaur",
+            "a cart unit spawns with mount dust, Stampede sound plays, and the mounted ally trails behind Centaur as he turns",
             (true, true, true, true, true),
         ),
     );

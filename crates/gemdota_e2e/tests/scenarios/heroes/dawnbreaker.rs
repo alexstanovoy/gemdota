@@ -110,6 +110,56 @@ fn solar_guardian_is_seen_and_heard_from_its_channel_to_its_landing() {
 }
 
 #[test]
+#[ignore = "red: GD-G06-040: Solar Guardian channel pulses damage foes without playing Hero_Dawnbreaker.Solar_Guardian.Damage"]
+fn solar_guardian_channel_pulses_are_heard_on_foes() {
+    let mut duel = Duel::against(HeroId::DAWNBREAKER, HeroId::AXE, [700, 0]);
+    let foe = duel.foe.expect("a foe");
+    let friend = duel.summon(HeroId::CRYSTAL_MAIDEN, false, [600, 200]);
+    duel.friend = Some(friend);
+    duel.ticks(60);
+    duel.screen.forget();
+
+    let own_pos = duel.read(duel.own(), |unit| unit.pos);
+    let friend_pos = duel.read(friend, |unit| unit.pos);
+    let delta = [
+        friend_pos.x.to_int() - own_pos.x.to_int(),
+        friend_pos.y.to_int() - own_pos.y.to_int(),
+    ];
+    let start_hp = duel.read(foe, |unit| unit.hp);
+    let mut prev_hp = start_hp;
+    let mut pulse_drops = 0usize;
+    duel.cast("dawnbreaker_solar_guardian", Aim::Ground(delta));
+
+    let mut channel = 0;
+    for _ in 0..50 {
+        duel.ticks(1);
+        channel = channel.max(duel.screen.drawn("dawnbreaker_solar_guardian"));
+        let hp = duel.read(foe, |unit| unit.hp);
+        if hp < prev_hp {
+            pulse_drops += 1;
+        }
+        prev_hp = hp;
+    }
+
+    expect(
+        (channel > 0, start_hp - prev_hp > 0, pulse_drops > 0),
+        Expected::contract(
+            "Solar Guardian channels visibly and deals pulse damage to Axe",
+            (true, true, true),
+        ),
+    );
+    duel.expect_heard(&[("Hero_Dawnbreaker.Solar_Guardian.Channel", 1)]);
+    let blows = duel.screen.heard("Hero_Dawnbreaker.Solar_Guardian.Damage");
+    expect(
+        (blows, pulse_drops, blows >= pulse_drops),
+        Expected::contract(
+            "Hero_Dawnbreaker.Solar_Guardian.Damage sounds during the channel for each pulse that damages Axe",
+            (blows, pulse_drops, true),
+        ),
+    );
+}
+
+#[test]
 #[ignore = "red: GD-G05-024: Starbreaker sweeps draw no fire arcs from cast animation events"]
 fn the_sweeps_of_fire_wreath_draw_arcs_of_fire() {
     let (mut arcs, mut slam) = (0, 0);

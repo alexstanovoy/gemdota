@@ -4,6 +4,7 @@ use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target, Vec2};
 use gemdota_engine::api::Action;
 use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
+use std::collections::BTreeMap;
 
 fn effect_drawn(effect: &EffectSnapshot) -> u32 {
     effect.draws.iter().map(|draw| draw.count).sum()
@@ -96,10 +97,12 @@ fn no_brewling_bursts_while_it_still_fights() {
         "brewmaster_storm_death.vpcf",
     ];
 
+    let mut split_end_tick = None;
     for _ in 0..800 {
         duel.ticks(1);
         let live = brewlings(&duel);
         if live.is_empty() {
+            split_end_tick = Some(duel.screen.tick());
             break;
         }
         for (key, pos) in &live {
@@ -109,34 +112,47 @@ fn no_brewling_bursts_while_it_still_fights() {
                 }
             }
         }
-        if duel.screen.drawn("brewmaster_storm_death.vpcf") > 0 {
-            early_bursts += 1;
+        for fx in &burst_fx {
+            if duel.screen.drawn(fx) > 0 {
+                early_bursts += 1;
+            }
         }
     }
 
-    expect(
-        brewlings(&duel).is_empty(),
-        Expected::contract("Primal Split finishes", true),
-    );
+    let split_end_tick = split_end_tick.expect("Primal Split finishes");
 
-    let mut end_bursts = [false; 3];
-    for _ in 0..35 {
+    let mut bursts: [BTreeMap<i64, (u32, [f32; 3])>; 3] =
+        [BTreeMap::new(), BTreeMap::new(), BTreeMap::new()];
+    for _ in 0..45 {
         duel.ticks(1);
+        let tick = duel.screen.tick();
         for (index, fx) in burst_fx.iter().enumerate() {
-            if let Some(pos) = last_pos[index] {
-                for effect in duel.screen.effects(fx) {
-                    if effect_drawn(&effect) > 0 && distance(effect.points[0], pos) < 150.0 {
-                        end_bursts[index] = true;
-                    }
+            for effect in duel.screen.effects(fx) {
+                if effect_drawn(&effect) > 0 {
+                    bursts[index]
+                        .entry(effect.started_micros)
+                        .or_insert((tick, effect.points[0]));
                 }
             }
         }
     }
 
+    let end_bursts: [bool; 3] = std::array::from_fn(|index| {
+        if bursts[index].len() != 1 {
+            return false;
+        }
+        let Some(pos) = last_pos[index] else {
+            return false;
+        };
+        let &(tick, spot) = bursts[index].values().next().expect("single burst");
+        // Each brewling bursts ~0.6 s (18 ticks) after the split ends, at its own place.
+        tick.saturating_sub(split_end_tick).abs_diff(18) <= 6 && distance(spot, pos) < 150.0
+    });
+
     expect(
         (early_bursts, end_bursts),
         Expected::contract(
-            "no brewling bursts while fighting, and each of the three bursts at its own place after the split ends",
+            "no brewling bursts while fighting, and each of the three bursts once ~0.6 s after the split ends at its own place",
             (0, [true; 3]),
         ),
     );
