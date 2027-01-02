@@ -68,6 +68,7 @@ pub(in super::super) struct Film {
     pub points: BTreeMap<String, Vec<[[f32; 3]; 5]>>,
     pub sequences: BTreeMap<EntityId, BTreeSet<String>>,
     pub gestures: BTreeMap<EntityId, BTreeSet<String>>,
+    pub overlay_sequences: BTreeMap<EntityId, BTreeSet<String>>,
 }
 
 impl Film {
@@ -157,6 +158,15 @@ impl Film {
 
     pub fn gestures_of(&self, unit: EntityId) -> BTreeSet<String> {
         self.gestures.get(&unit).cloned().unwrap_or_default()
+    }
+
+    /// Overlay animator slot sequences (`Slot::Overlay`, excluding `Slot::Base` and distinct from
+    /// `cast.gesture(unit)`).
+    pub fn overlays_of(&self, unit: EntityId) -> BTreeSet<String> {
+        self.overlay_sequences
+            .get(&unit)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn points_of(&self, part: &str) -> Vec<[[f32; 3]; 5]> {
@@ -431,6 +441,28 @@ impl Stage {
                     .entry(unit.id)
                     .or_default()
                     .insert(gesture.to_owned());
+            }
+        }
+        for actor in cast.animated_actors() {
+            let key = actor.instance_key;
+            let Some(unit) = units
+                .iter()
+                .find(|unit| unit.id.index() == key.slot && unit.id.generation() == key.generation)
+            else {
+                continue;
+            };
+            let entry = film.overlay_sequences.entry(unit.id).or_default();
+            for slot in gemdota_anim::Slot::all() {
+                if slot == gemdota_anim::Slot::Base {
+                    continue;
+                }
+                if let Some(seq) = actor
+                    .animator
+                    .current(slot)
+                    .and_then(|layer| actor.rig.graph.sequence(layer.sequence))
+                {
+                    entry.insert(seq.name.to_string());
+                }
             }
         }
     }

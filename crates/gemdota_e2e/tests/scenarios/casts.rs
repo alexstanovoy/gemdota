@@ -575,6 +575,7 @@ fn verify_sheet_casts(hero: HeroId, foe: Option<[i32; 2]>, casts: &[(&str, Sheet
         );
         let mut seqs = film.sequences_of(own);
         seqs.extend(film.gestures_of(own));
+        seqs.extend(film.overlays_of(own));
         if !seqs.iter().any(|seq| seq.starts_with(sequence_prefix)) {
             missed.push(format!("{ability}: wanted {sequence_prefix}, saw {seqs:?}"));
         }
