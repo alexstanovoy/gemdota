@@ -1055,3 +1055,580 @@ mod chromium {
         );
     }
 }
+
+#[derive(Clone, Copy)]
+enum CampAim {
+    Nothing,
+    Itself,
+    Foe,
+    Ahead(i32),
+}
+
+fn camp_stage(
+    kind: &str,
+) -> (
+    super::bodies::stage::Stage,
+    dotaoss_proto::EntityId,
+    dotaoss_proto::Vec2,
+) {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, Team, Vec2};
+
+    let ck = dotaoss_core::hero_by_key("npc_dota_hero_chaos_knight").expect("Chaos Knight");
+    let mut stage = Stage::alone(ck);
+    stage.cheat(Cheat::AllVision { on: true });
+    let middle = stage.own().pos;
+    let away = middle + Vec2::from_ints(-700, -500);
+    stage.cheat(Cheat::Teleport { at: away });
+    stage.ticks(4);
+    stage.focus(middle);
+    let foe = stage.summon(dotaoss_proto::HeroId::AXE, true, [1000, 500]);
+    stage.foe = Some(foe);
+    stage.cheat(Cheat::LevelBots { count: 29 });
+    stage.order(gemdota_engine::api::Action::Hold);
+    let key = format!("npc_dota_neutral_{kind}");
+    let creep = stage.summon_unit(&key, Team::Radiant, [700, 500]);
+    stage.ticks(30);
+    stage.forget();
+    (stage, creep, middle)
+}
+
+fn cast_camp_spell(
+    stage: &mut super::bodies::stage::Stage,
+    creep: dotaoss_proto::EntityId,
+    middle: dotaoss_proto::Vec2,
+    ability: &str,
+    aim: CampAim,
+    ticks: usize,
+) -> super::bodies::stage::Film {
+    use dotaoss_proto::{Target, Vec2};
+
+    let target = match aim {
+        CampAim::Nothing => Target::None,
+        CampAim::Itself => Target::Unit(creep),
+        CampAim::Foe => Target::Unit(stage.foe().id),
+        CampAim::Ahead(reach) => Target::Pos(middle + Vec2::from_ints(reach, 0)),
+    };
+    stage.cast_by(creep, ability, target);
+    stage.film_ticks(ticks)
+}
+
+fn camp_seen_and_heard(
+    [kind, ability]: [&str; 2],
+    aim: CampAim,
+    ticks: usize,
+    [system, sound]: [&str; 2],
+) -> (u32, usize) {
+    let (mut stage, creep, middle) = camp_stage(kind);
+    let film = cast_camp_spell(&mut stage, creep, middle, ability, aim, ticks);
+    stage.expect_aloud(0.05);
+    (film.drawn(system), stage.heard(sound))
+}
+
+fn run_ancient_creep(
+    kind: dotaoss_core::NeutralKind,
+) -> (super::bodies::stage::Stage, super::bodies::stage::Film) {
+    use super::bodies::stage::{Film, Stage};
+    use dotaoss_proto::{AbilitySlot, Aim, Cheat, DemoUnit, HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::SVEN, HeroId::AXE, [1000, 0]);
+    let own = stage.own().id;
+    let foe = stage.foe().id;
+    stage.order(Action::Hold);
+    stage.select(foe);
+    stage.order(Action::Hold);
+    stage.select(own);
+    stage.cheat(Cheat::DemoSpawnUnit {
+        unit: DemoUnit::Neutral { id: kind.id() },
+    });
+    stage.ticks(20);
+    let creep = stage
+        .unit_by_key(kind.neutral().unit)
+        .expect("spawned ancient creep");
+    let foe_view = stage.foe();
+    let slot = AbilitySlot::new(0).expect("first ability slot");
+    let active = creep.abilities.first().filter(|ab| !ab.passive);
+    let action = match active.map(|ab| ab.aim) {
+        Some(Aim::Point) => Action::Cast(slot, Target::Pos(foe_view.pos)),
+        Some(Aim::Unit) => Action::Cast(slot, Target::Unit(foe_view.id)),
+        Some(Aim::Own) => Action::Cast(slot, Target::None),
+        _ => Action::Attack(Target::Unit(foe_view.id)),
+    };
+    stage.forget();
+    let mut film = Film::default();
+    stage.select(creep.id);
+    stage.order(action);
+    stage.record_ticks(80, &mut film);
+    stage.order(Action::Attack(Target::Unit(foe_view.id)));
+    stage.record_ticks(80, &mut film);
+    stage.select(own);
+    (stage, film)
+}
+
+#[test]
+fn a_hurricane_of_a_wildkin_is_seen_and_heard() {
+    let (drawn, heard) = camp_seen_and_heard(
+        ["enraged_wildkin", "enraged_wildkin_hurricane"],
+        CampAim::Foe,
+        30,
+        [
+            "wildkin_ripper_hurricane_cast",
+            "n_creep_Wildkin.SummonTornado",
+        ],
+    );
+    expect(
+        (drawn > 0, heard),
+        Expected::contract(
+            "Wildkin Hurricane draws wind and plays its sound once",
+            (true, 1),
+        ),
+    );
+}
+
+#[test]
+fn a_shockwave_of_a_satyr_is_seen_and_heard() {
+    let (drawn, heard) = camp_seen_and_heard(
+        ["satyr_hellcaller", "satyr_hellcaller_shockwave"],
+        CampAim::Ahead(300),
+        40,
+        ["satyr_hellcaller", "n_creep_SatyrHellcaller.Shockwave"],
+    );
+    expect(
+        (drawn > 0, heard),
+        Expected::contract(
+            "Satyr Hellcaller Shockwave draws and sounds once",
+            (true, 1),
+        ),
+    );
+}
+
+#[test]
+fn a_purge_of_a_satyr_is_seen_and_heard() {
+    let (drawn, heard) = camp_seen_and_heard(
+        ["satyr_trickster", "satyr_trickster_purge"],
+        CampAim::Foe,
+        30,
+        ["generic_purge", "n_creep_SatyrTrickster.Cast"],
+    );
+    expect(
+        (drawn > 0, heard),
+        Expected::contract("Satyr Trickster Purge draws and sounds once", (true, 1)),
+    );
+}
+
+#[test]
+fn a_heal_of_a_troll_priest_is_seen_and_heard() {
+    let (drawn, heard) = camp_seen_and_heard(
+        ["forest_troll_high_priest", "forest_troll_high_priest_heal"],
+        CampAim::Itself,
+        40,
+        ["troll_heal", "n_creep_ForestTrollHighPriest.Heal"],
+    );
+    expect(
+        (drawn > 0, heard),
+        Expected::contract(
+            "Hill Troll Priest Heal draws light and sounds once",
+            (true, 1),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-011: Dark Troll Ensnare leaves no net drawn on its victim"]
+fn a_net_of_a_troll_lies_on_whom_it_holds() {
+    let (net, heard) = camp_seen_and_heard(
+        ["dark_troll", "dark_troll_warlord_ensnare"],
+        CampAim::Foe,
+        45,
+        ["dark_troll_ensnare", "n_creep_TrollWarlord.Ensnare"],
+    );
+    expect(heard, Expected::contract("Ensnare throw is heard once", 1));
+    expect(
+        net > 0,
+        Expected::contract("dark_troll_ensnare draws on the netted victim", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-012: Giant Wolf Intimidate howl is not seen, only its debuff mark"]
+fn a_howl_of_a_giant_wolf_rolls_out_from_it() {
+    let (mut stage, creep, middle) = camp_stage("giant_wolf");
+    let film = cast_camp_spell(
+        &mut stage,
+        creep,
+        middle,
+        "giant_wolf_intimidate",
+        CampAim::Nothing,
+        30,
+    );
+    expect(
+        film.saw("wolf_intimidate_howl_cast_dmg_debuff"),
+        Expected::contract("the damage debuff mark draws over the foe", true),
+    );
+    expect(
+        film.saw("wolf_intimidate_howl_cast.vpcf"),
+        Expected::contract("wolf_intimidate_howl_cast draws the howl wave", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-013: Ogre Frostmage frost armour is heard but not drawn"]
+fn a_frost_armour_of_an_ogre_covers_its_bearer() {
+    let (ice, heard) = camp_seen_and_heard(
+        ["ogre_magi", "ogre_magi_frost_armor"],
+        CampAim::Itself,
+        45,
+        ["ogre_magi_frost_armor", "n_creep_OgreMagi.FrostArmor"],
+    );
+    expect(
+        heard,
+        Expected::contract("Frost Armor cast sound is heard once", 1),
+    );
+    expect(
+        ice > 0,
+        Expected::contract("ogre_magi_frost_armor draws over its bearer", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-014: Ogre Bruiser smash lands unseen and unheard"]
+fn a_smash_of_an_ogre_breaks_the_ground_and_is_heard() {
+    use dotaoss_proto::Vec2;
+
+    let (mut stage, creep, middle) = camp_stage("ogre_mauler");
+    let whole = stage.foe().hp;
+    let aim_pos = middle + Vec2::from_ints(250, 0);
+    let film = cast_camp_spell(
+        &mut stage,
+        creep,
+        middle,
+        "ogre_bruiser_ogre_smash",
+        CampAim::Ahead(250),
+        100,
+    );
+    let lost = whole - stage.foe().hp;
+    stage.expect_aloud(0.05);
+    expect(
+        (lost > 150, stage.heard("n_creep_OgreBruiser.Smash.Charge")),
+        Expected::contract(
+            "Ogre Smash winds up aloud and deals heavy damage",
+            (true, 1),
+        ),
+    );
+    let [ax, ay] = [aim_pos.x.to_f32(), aim_pos.y.to_f32()];
+    let placed = film.points_of("ogre_bruiser_smash").iter().any(|pts| {
+        (pts[0][0] - ax).hypot(pts[0][1] - ay) < 60.0 && (pts[1][0] - 300.0).abs() < 1.0
+    });
+    expect(
+        (
+            film.saw("ogre_bruiser_smash"),
+            placed,
+            stage.heard("n_creep_OgreBruiser.Smash.Stun") > 0,
+        ),
+        Expected::contract(
+            "ogre_bruiser_smash draws at the aim spot with CP1 300 and Smash.Stun plays",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-015: Satyr Mindstealer mana burn is heard but draws no flare"]
+fn a_mana_burn_of_a_satyr_flares_on_its_victim() {
+    let (flare, heard) = camp_seen_and_heard(
+        ["satyr_soulstealer", "satyr_soulstealer_mana_burn"],
+        CampAim::Foe,
+        30,
+        ["generic_manaburn", "n_creep_SatyrSoulstealer.ManaBurn"],
+    );
+    expect(
+        heard,
+        Expected::contract("Mana Burn cast sound is heard once", 1),
+    );
+    expect(
+        flare > 0,
+        Expected::contract("generic_manaburn flares on the victim", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-016a: Dark Troll Summoner Raise Dead plays no cast or per-skeleton spawn sound"]
+fn the_dead_that_a_troll_raises_are_heard() {
+    let (mut stage, creep, middle) = camp_stage("dark_troll_warlord");
+    let film = cast_camp_spell(
+        &mut stage,
+        creep,
+        middle,
+        "dark_troll_warlord_raise_dead",
+        CampAim::Nothing,
+        30,
+    );
+    let skeletons = stage
+        .units()
+        .into_iter()
+        .filter(|unit| {
+            unit.template
+                .and_then(|template| template.key())
+                .is_some_and(|key| key.contains("skeleton"))
+        })
+        .count();
+    expect(
+        (film.copies("skeleton_spawn") > 0, skeletons >= 2),
+        Expected::contract(
+            "Raise Dead summons skeletons with spawn effects",
+            (true, true),
+        ),
+    );
+    let call = stage.heard("n_creep_TrollWarlord.RaiseDead");
+    let bones = stage.heard("n_creep_Skeleton.Spawn");
+    expect(
+        (call > 0, bones >= skeletons, call, bones, skeletons),
+        Expected::contract(
+            "RaiseDead plays and n_creep_Skeleton.Spawn plays once per raised skeleton",
+            (true, true, call, bones, skeletons),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-016b: Wildkin Tornado plays no howl sound as it stands"]
+fn a_tornado_of_a_wildkin_howls_as_it_stands() {
+    let (wind, howl) = camp_seen_and_heard(
+        ["wildkin", "enraged_wildkin_tornado"],
+        CampAim::Ahead(250),
+        40,
+        ["tornado_ambient", "n_creep_Wildkin.Tornado"],
+    );
+    expect(wind > 0, Expected::contract("tornado_ambient draws", true));
+    expect(
+        howl,
+        Expected::contract("Wildkin Tornado howl plays once", 1),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-017: Wildkin Tornado wears the golden shell of a Black King Bar"]
+fn a_tornado_of_a_wildkin_wears_no_golden_shell() {
+    let (shell, summoned) = camp_seen_and_heard(
+        ["wildkin", "enraged_wildkin_tornado"],
+        CampAim::Ahead(250),
+        40,
+        ["black_king_bar_avatar", "n_creep_Wildkin.SummonTornado"],
+    );
+    expect(
+        summoned,
+        Expected::contract("SummonTornado sound plays once", 1),
+    );
+    expect(
+        shell,
+        Expected::contract("the tornado draws no black_king_bar_avatar shell", 0),
+    );
+}
+
+#[test]
+fn black_dragon_breathes_fire() {
+    let (stage, film) = run_ancient_creep(dotaoss_core::NeutralKind::BlackDragon);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("black_dragon_fireball"),
+            stage.heard("n_black_dragon.Fireball.Cast") > 0,
+        ),
+        Expected::contract(
+            "Black Dragon Fireball draws flames and plays its cast roar",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn ice_shaman_throws_its_bomb() {
+    let (stage, film) = run_ancient_creep(dotaoss_core::NeutralKind::IceShaman);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("icefire_bomb"),
+            film.saw("icefire_bomb_debuff"),
+            stage.heard("n_creep_ice_shaman.IceBomb.Cast"),
+            stage.heard("n_creep_ice_shaman.IceBomb.Target"),
+        ),
+        Expected::contract(
+            "Ice Shaman throws its bomb with cast and target sounds and burning debuff",
+            (true, true, 1, 1),
+        ),
+    );
+}
+
+#[test]
+fn thunderhide_slams_the_ground() {
+    let (stage, film) = run_ancient_creep(dotaoss_core::NeutralKind::BigThunderLizard);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("ursa_thunderclap"),
+            stage.heard("n_creep_Thunderlizard_Big.Stomp") > 0,
+        ),
+        Expected::contract(
+            "Thunderhide Slam draws its shockwave and plays Stomp",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn thunderhide_goes_into_a_frenzy() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{AbilitySlot, Cheat, DemoUnit, HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::against(HeroId::SVEN, HeroId::AXE, [1000, 0]);
+    let own = stage.own().id;
+    let foe = stage.foe().id;
+    stage.order(Action::Hold);
+    stage.select(foe);
+    stage.order(Action::Hold);
+    stage.select(own);
+    let kind = dotaoss_core::NeutralKind::BigThunderLizard;
+    stage.cheat(Cheat::DemoSpawnUnit {
+        unit: DemoUnit::Neutral { id: kind.id() },
+    });
+    stage.ticks(20);
+    let creep = stage
+        .unit_by_key(kind.neutral().unit)
+        .expect("spawned Thunderhide")
+        .id;
+    let second = AbilitySlot::new(1).expect("Frenzy slot");
+    stage.forget();
+    stage.select(creep);
+    stage.order(Action::Cast(second, Target::Unit(creep)));
+    let film = stage.film_ticks(32);
+    stage.select(own);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("n_creep_Thunderlizard_Big.Roar") > 0,
+            film.saw("thunder_lizard_frenzy"),
+        ),
+        Expected::contract("Thunderhide roars and glows with Frenzy", (true, true)),
+    );
+}
+
+#[test]
+fn golems_strike_and_are_heard() {
+    for kind in [
+        dotaoss_core::NeutralKind::GraniteGolem,
+        dotaoss_core::NeutralKind::FrostbittenGolem,
+    ] {
+        let (stage, _) = run_ancient_creep(kind);
+        stage.expect_aloud(0.05);
+        expect(
+            (
+                stage.heard("n_creep_Melee.PreAttack") > 0,
+                stage.heard("n_creep_Melee.Attack") > 0,
+            ),
+            Expected::contract("ancient golems swing and strike aloud", (true, true)),
+        );
+    }
+}
+
+#[test]
+#[ignore = "red: GD-G24-029: Mud Golem boulder wind-up plays without its warning glow"]
+fn the_weapon_of_a_creep_glows_while_it_winds_up_a_spell() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target, Team};
+
+    let mut stage = Stage::alone(HeroId::SVEN);
+    let golem = stage.summon_unit("npc_dota_neutral_mud_golem", Team::Radiant, [0, -150]);
+    stage.ticks(20);
+    stage.forget();
+    let spot = stage.spot([450, -100]);
+    stage.cast_by(golem, "mud_golem_hurl_big_boulder", Target::Pos(spot));
+    let film = stage.film_ticks(18);
+    stage.expect_heard(&[("n_creep_OgreBruiser.Smash.Charge", 1)]);
+    expect(
+        film.played(golem, "cast1_hurl_boulder_copy"),
+        Expected::contract("Mud Golem plays its boulder wind-up animation", true),
+    );
+    expect(
+        film.saw("bloodseeker_bloodrage.vpcf"),
+        Expected::contract(
+            "red warning glow draws at the golem's fist during wind-up",
+            true,
+        ),
+    );
+}
+
+#[test]
+fn creeps_of_small_camps_stand_and_die_with_their_own_cries() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId, Target, Team};
+
+    let mut stage = Stage::alone(HeroId::SVEN);
+    let creeps = [
+        ("npc_dota_neutral_ghost", [350, 0]),
+        ("npc_dota_neutral_fel_beast", [350, 150]),
+        ("npc_dota_neutral_kobold", [450, -120]),
+        ("npc_dota_neutral_harpy_storm", [500, 60]),
+    ];
+    let units: Vec<_> = creeps
+        .into_iter()
+        .map(|(key, at)| stage.summon_unit(key, Team::Neutral, at))
+        .collect();
+    let idle = stage.film_ticks(20);
+    let silent_models: Vec<_> = units
+        .iter()
+        .filter(|&&id| idle.sequences_of(id).is_empty())
+        .copied()
+        .collect();
+    expect(
+        silent_models,
+        Expected::contract(
+            "every small-camp neutral plays an animation sequence",
+            Vec::new(),
+        ),
+    );
+    stage.forget();
+    for unit in units {
+        stage.cheat(Cheat::Destroy {
+            target: Target::Unit(unit),
+        });
+    }
+    stage.ticks(20);
+    stage.expect_heard(&[("n_creep_ghost.Death", 1), ("n_creep_fellbeast.Death", 1)]);
+}
+
+#[test]
+fn a_harpy_and_a_priest_cast_what_is_seen_and_heard() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target, Team};
+
+    let mut stage = Stage::against(HeroId::SVEN, HeroId::AXE, [500, 0]);
+    let harpy = stage.summon_unit("npc_dota_neutral_harpy_storm", Team::Radiant, [100, 150]);
+    let priest = stage.summon_unit(
+        "npc_dota_neutral_forest_troll_high_priest",
+        Team::Radiant,
+        [0, 250],
+    );
+    let axe = stage.foe().id;
+    let own = stage.own().id;
+    stage.ticks(20);
+    stage.forget();
+    stage.cast_by(harpy, "harpy_storm_chain_lightning", Target::Unit(axe));
+    let lightning = stage.film_ticks(16);
+    stage.cast_by(priest, "forest_troll_high_priest_heal", Target::Unit(own));
+    let heal = stage.film_ticks(30);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            lightning.saw("harpy_chain_lightning_head.vpcf"),
+            heal.saw("troll_heal.vpcf"),
+            stage.heard("n_creep_HarpyStorm.ChainLighting") > 0,
+            stage.heard("n_creep_ForestTrollHighPriest.Heal") > 0,
+        ),
+        Expected::contract(
+            "Harpy Chain Lightning and Hill Troll Priest Heal draw and play their sounds",
+            (true, true, true, true),
+        ),
+    );
+}
