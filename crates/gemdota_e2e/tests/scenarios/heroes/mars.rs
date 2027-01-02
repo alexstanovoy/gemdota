@@ -20,7 +20,7 @@ fn mars_arena_of_blood_roars_while_it_stands_and_is_heard_to_end() {
     let mut stood = false;
     for _ in 0..90 {
         duel.ticks(1);
-        stood |= !duel.screen.effects("/mars_arena_of_blood.vpcf").is_empty();
+        stood |= duel.screen.drawn_whole("/mars_arena_of_blood.vpcf") > 0;
     }
     let mut is_gone = false;
     for _ in 0..600 {
