@@ -532,3 +532,274 @@ mod chromium {
         );
     }
 }
+
+#[derive(Clone, Copy)]
+enum SheetAim {
+    Nothing,
+    Own,
+    Foe,
+    Offset([i32; 2]),
+}
+
+fn verify_sheet_casts(hero: HeroId, foe: Option<[i32; 2]>, casts: &[(&str, SheetAim, &str, &str)]) {
+    use super::bodies::stage::Stage;
+
+    let mut stage = match foe {
+        Some(away) => Stage::against(hero, HeroId::AXE, away),
+        None => Stage::alone(hero),
+    };
+    let own = stage.own().id;
+    stage.order(Action::Hold);
+    if foe.is_some() {
+        let foe_id = stage.foe().id;
+        stage.select(foe_id);
+        stage.order(Action::Hold);
+        stage.select(own);
+    }
+    stage.ticks(10);
+    let mut missed = Vec::new();
+    for &(ability, aim, sequence_prefix, sound) in casts {
+        stage.forget();
+        let target = match aim {
+            SheetAim::Nothing => Target::None,
+            SheetAim::Own => Target::Unit(own),
+            SheetAim::Foe => Target::Unit(stage.foe().id),
+            SheetAim::Offset(off) => Target::Pos(stage.spot(off)),
+        };
+        stage.cast(ability, target);
+        let film = stage.film_ticks(40);
+        stage.expect_aloud(0.05);
+        expect(
+            (ability, stage.heard(sound) > 0),
+            Expected::contract("cast sound is heard", (ability, true)),
+        );
+        let mut seqs = film.sequences_of(own);
+        seqs.extend(film.gestures_of(own));
+        if !seqs.iter().any(|seq| seq.starts_with(sequence_prefix)) {
+            missed.push(format!("{ability}: wanted {sequence_prefix}, saw {seqs:?}"));
+        }
+        stage.ticks(120);
+        stage.order(Action::Hold);
+        stage.ticks(4);
+    }
+    expect(
+        missed,
+        Expected::contract(
+            "each cast plays the gesture sequence named on its sheet",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G03-006: Bex stands idle while her spirit shrieks"]
+fn bex_holds_her_spirit_open_mouthed_for_the_whole_shriek() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::BEX, HeroId::AXE, [500, 0]);
+    let own = stage.own().id;
+    let dest = stage.spot([350, -60]);
+    stage.cast("bex_shriek", Target::Pos(dest));
+    stage.ticks(24);
+    let film = stage.film_ticks(72);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("bex_shriek.vpcf"),
+            stage.heard("Hero_Bex.Shriek.Cast") > 0,
+        ),
+        Expected::contract("Shriek effect draws and cast sound is heard", (true, true)),
+    );
+    let seqs = film.sequences_of(own);
+    let holds = seqs.len() == 1 && seqs.contains("shriek_shuffle");
+    let impact = stage.heard("Hero_Bex.Shriek.Impact") > 0;
+    expect(
+        (holds, impact, &seqs),
+        Expected::contract(
+            "Bex holds shriek_shuffle throughout Shriek and impact sound is heard",
+            (true, true, &seqs),
+        ),
+    );
+}
+
+/// Each spell of Sven that has a gesture of its own is seen and heard.
+#[test]
+fn sven_cries_out_and_raises_his_sword() {
+    verify_sheet_casts(
+        HeroId::SVEN,
+        None,
+        &[
+            (
+                "sven_warcry",
+                SheetAim::Nothing,
+                "warcry",
+                "Hero_Sven.WarCry",
+            ),
+            (
+                "sven_gods_strength",
+                SheetAim::Nothing,
+                "gods_strength",
+                "Hero_Sven.GodsStrength",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn spectre_casts_with_the_gestures_of_her_sheet() {
+    verify_sheet_casts(
+        HeroId::SPECTRE,
+        Some([900, 0]),
+        &[
+            (
+                "spectre_spectral_dagger",
+                SheetAim::Offset([800, 200]),
+                "cast_dagger_ani",
+                "Hero_Spectre.DaggerCast",
+            ),
+            (
+                "spectre_shadow_step",
+                SheetAim::Foe,
+                "cast_shadow_step",
+                "Hero_Spectre.ShadowStep",
+            ),
+            (
+                "spectre_haunt",
+                SheetAim::Nothing,
+                "cast_haunt_anim",
+                "Hero_Spectre.Haunt",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn spirit_breaker_casts_with_the_gestures_of_his_sheet() {
+    verify_sheet_casts(
+        HeroId::SPIRIT_BREAKER,
+        Some([600, 0]),
+        &[(
+            "spirit_breaker_nether_strike",
+            SheetAim::Foe,
+            "ultimate_anim",
+            "Hero_Spirit_Breaker.NetherStrike.Begin",
+        )],
+    );
+}
+
+#[test]
+fn storm_spirit_casts_with_the_gestures_of_his_sheet() {
+    verify_sheet_casts(
+        HeroId::STORM_SPIRIT,
+        Some([400, 0]),
+        &[
+            (
+                "storm_spirit_static_remnant",
+                SheetAim::Nothing,
+                "static_remnant",
+                "Hero_StormSpirit.StaticRemnantPlant",
+            ),
+            (
+                "storm_spirit_electric_vortex",
+                SheetAim::Foe,
+                "vortex_anim",
+                "Hero_StormSpirit.ElectricVortexCast",
+            ),
+            (
+                "storm_spirit_ball_lightning",
+                SheetAim::Offset([-900, 0]),
+                "Roll_pre",
+                "Hero_StormSpirit.BallLightning",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn techies_cast_with_the_gestures_of_their_sheet() {
+    verify_sheet_casts(
+        HeroId::TECHIES,
+        Some([1500, 600]),
+        &[
+            (
+                "techies_reactive_tazer",
+                SheetAim::Own,
+                "cast_reactive_tazer",
+                "Hero_Techies.ReactiveTazer.Cast",
+            ),
+            (
+                "techies_land_mines",
+                SheetAim::Offset([-300, 0]),
+                "landmines_anim",
+                "Hero_Techies.RemoteMine.Plant",
+            ),
+            (
+                "techies_suicide",
+                SheetAim::Offset([500, 0]),
+                "cast_blast_off",
+                "Hero_Techies.BlastOff.Cast",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn spirit_breaker_stamps_the_ground_as_he_casts_bulldoze_from_rest() {
+    verify_sheet_casts(
+        HeroId::SPIRIT_BREAKER,
+        None,
+        &[(
+            "spirit_breaker_bulldoze",
+            SheetAim::Nothing,
+            "cast_bulldoze",
+            "Hero_Spirit_Breaker.Bulldoze.Cast",
+        )],
+    );
+}
+
+/// While channelling Psionic Projection she stays crouched in meld_anim rather than standing up.
+#[test]
+#[ignore = "red: GD-G22-028: she stands up from her crouch while she channels Psionic Projection"]
+fn projection_is_channelled_in_the_crouch_of_its_cast() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::TEMPLAR_ASSASSIN, HeroId::AXE, [700, 0]);
+    stage.upgrade(true);
+    let own = stage.own().id;
+    let spot = stage.foe().pos + Vec2::from_ints(0, 150);
+    stage.cast("templar_assassin_psionic_trap", Target::Pos(spot));
+    stage.ticks(60);
+    stage.forget();
+    stage.cast("templar_assassin_trap_teleport", Target::Pos(spot));
+    let mut poses = Vec::new();
+    for _ in 0..4 {
+        stage.ticks(11);
+        let pose = stage
+            .screen
+            .presenter
+            .client()
+            .cast()
+            .sequence(own)
+            .unwrap_or("")
+            .to_owned();
+        poses.push(pose);
+    }
+    let channel_bar_visible = stage
+        .screen
+        .presenter
+        .client()
+        .match_hud()
+        .and_then(|hud| hud.ui().panel(hud.hud().channel_bar_panel()).ok())
+        .is_some_and(|panel| panel.geometry.visible);
+    expect(
+        (!stage.heard_events().is_empty(), channel_bar_visible),
+        Expected::contract("Psionic Projection is heard and channels", (true, true)),
+    );
+    expect(
+        poses[3].as_str(),
+        Expected::contract(
+            "Templar Assassin remains crouched in meld_anim while channelling Psionic Projection",
+            "meld_anim",
+        ),
+    );
+}
