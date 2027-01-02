@@ -27,6 +27,7 @@ pub(super) mod couriers;
 mod deaths;
 mod gestures;
 mod sizes;
+pub(super) mod stage;
 
 const VIEWPORT: [u32; 2] = [1280, 720];
 /// An open spot on the middle lane before the base of Radiant, out of reach of its towers.
