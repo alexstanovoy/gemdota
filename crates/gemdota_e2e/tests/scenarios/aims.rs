@@ -7,7 +7,7 @@ use super::{
     looks::looks_pack_dir,
     screen::{Screen, at},
 };
-use dotaoss_proto::{Cheat, HeroId, ItemSlot, Vec2};
+use dotaoss_proto::{AbilityId, Cheat, HeroId, ItemSlot, Vec2};
 use gemdota_engine::api::{Action, Gesture};
 use gemdota_present::Modifiers;
 use gemdota_testkit::{
@@ -722,11 +722,17 @@ fn an_ability_under_the_pointer_draws_how_far_it_reaches() {
         said.contains("fireblast"),
         "Fireblast tooltip is open",
     );
+    let fireblast = dotaoss_core::ability_def(AbilityId::FIREBLAST).expect("Fireblast");
+    let expected_range = fireblast.range as f32;
     let rings = duel.screen.effects("range_display");
-    let has_fireblast_radius = rings.iter().any(|ring| ring.points[1][0] >= 400.0);
+    let drawn = duel.screen.drawn("range_display");
+    let radii: Vec<f32> = rings.iter().map(|ring| ring.points[1][0]).collect();
+    let matches_fireblast_range = radii
+        .iter()
+        .any(|&radius| (radius - expected_range).abs() <= 1.0);
     expect_that(
-        (rings.len(), has_fireblast_radius),
-        has_fireblast_radius,
-        "hovering Fireblast draws range_display with Fireblast's cast range",
+        (drawn, expected_range, &radii),
+        drawn > 0 && matches_fireblast_range,
+        "hovering Fireblast draws range_display at Fireblast's cast range from ability data",
     );
 }

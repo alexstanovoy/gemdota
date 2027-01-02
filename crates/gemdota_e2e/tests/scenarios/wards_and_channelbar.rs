@@ -1382,30 +1382,81 @@ fn wards_that_live_for_a_time_have_a_clock_at_their_bars() {
         duel::{Aim, Duel},
         hud_heroes::{expect_that, hero},
     };
+    let mut results = Vec::new();
+
     // Case 1: Shadow Shaman Serpent Wards.
     let mut shaman = Duel::against(hero("shadow_shaman"), dotaoss_proto::HeroId::AXE, [450, 0]);
     shaman.screen.forget();
     shaman.cast("shadow_shaman_mass_serpent_ward", Aim::Ground([250, 0]));
     shaman.ticks(45);
     shaman.expect_heard(&[("Hero_ShadowShaman.SerpentWard", 1)]);
-    let wards = shaman.units(|u| {
+    let serpent_wards = shaman.units(|u| {
         u.template
             .and_then(|t| t.key())
             .is_some_and(|k| k.contains("shadow_shaman_ward"))
             .then_some(u.id)
     });
-    expect_that(wards.len(), !wards.is_empty(), "Serpent Wards are alive");
-    let ward_dials = count_visible_dials(&shaman.screen);
-    expect(
-        ward_dials,
-        Expected::contract(
-            "every Serpent Ward overhead plate carries a lifetime clock dial",
-            wards.len(),
-        ),
+    expect_that(
+        serpent_wards.len(),
+        !serpent_wards.is_empty(),
+        "Serpent Wards are alive",
     );
+    results.push((
+        "Serpent Ward",
+        count_visible_dials(&shaman.screen),
+        serpent_wards.len(),
+    ));
     drop(shaman);
 
-    // Case 2: Broodmother Spiderlings also show a lifetime clock dial beside their overhead bar.
+    // Case 2: Venomancer Plague Ward.
+    let mut veno = Duel::against(hero("venomancer"), dotaoss_proto::HeroId::AXE, [550, 0]);
+    veno.screen.forget();
+    veno.cast("venomancer_plague_ward", Aim::Ground([250, 0]));
+    veno.ticks(45);
+    veno.expect_heard(&[("Hero_Venomancer.Plague_Ward", 1)]);
+    let plague_wards = veno.units(|u| {
+        u.template
+            .and_then(|t| t.key())
+            .is_some_and(|k| k.contains("plague_ward"))
+            .then_some(u.id)
+    });
+    expect_that(
+        plague_wards.len(),
+        !plague_wards.is_empty(),
+        "Plague Ward is alive",
+    );
+    results.push((
+        "Plague Ward",
+        count_visible_dials(&veno.screen),
+        plague_wards.len(),
+    ));
+    drop(veno);
+
+    // Case 3: Juggernaut Healing Ward.
+    let mut jugg = Duel::against(hero("juggernaut"), dotaoss_proto::HeroId::AXE, [700, 0]);
+    jugg.screen.forget();
+    jugg.cast("juggernaut_healing_ward", Aim::Ground([150, -150]));
+    jugg.ticks(45);
+    jugg.expect_heard(&[("Hero_Juggernaut.HealingWard.Cast", 1)]);
+    let healing_wards = jugg.units(|u| {
+        u.template
+            .and_then(|t| t.key())
+            .is_some_and(|k| k.contains("healing_ward"))
+            .then_some(u.id)
+    });
+    expect_that(
+        healing_wards.len(),
+        !healing_wards.is_empty(),
+        "Healing Ward is alive",
+    );
+    results.push((
+        "Healing Ward",
+        count_visible_dials(&jugg.screen),
+        healing_wards.len(),
+    ));
+    drop(jugg);
+
+    // Case 4: Broodmother Spiderlings also show a lifetime clock dial beside their overhead bar.
     let mut brood = Duel::against(hero("broodmother"), dotaoss_proto::HeroId::AXE, [450, 0]);
     let foe = brood.foe.expect("enemy Axe");
     brood.cast("broodmother_spawn_spiderlings", Aim::Foe);
@@ -1415,6 +1466,11 @@ fn wards_that_live_for_a_time_have_a_clock_at_their_bars() {
         target: Target::Unit(foe),
     });
     brood.ticks(30);
+    expect_that(
+        brood.screen.peak(),
+        brood.screen.peak() > 0.05,
+        "Spiderling hatch is audible",
+    );
     let spiderlings = brood.units(|u| {
         u.template
             .and_then(|t| t.key())
@@ -1426,12 +1482,21 @@ fn wards_that_live_for_a_time_have_a_clock_at_their_bars() {
         !spiderlings.is_empty(),
         "Broodmother Spiderlings hatched",
     );
-    let spider_dials = count_visible_dials(&brood.screen);
+    results.push((
+        "Spiderling",
+        count_visible_dials(&brood.screen),
+        spiderlings.len(),
+    ));
+
+    let expected: Vec<(&str, usize, usize)> = results
+        .iter()
+        .map(|&(kind, _, count)| (kind, count, count))
+        .collect();
     expect(
-        spider_dials,
+        results,
         Expected::contract(
-            "every hatched Spiderling carries a lifetime clock dial",
-            spiderlings.len(),
+            "Serpent Ward, Plague Ward, Healing Ward, and Spiderling each carry a lifetime clock dial",
+            expected,
         ),
     );
 }
