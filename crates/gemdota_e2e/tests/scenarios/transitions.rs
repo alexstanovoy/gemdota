@@ -339,10 +339,13 @@ fn the_fog_turns_the_same_way_again_after_a_jump_back_and_at_any_frame_rate() {
 /// recorded tick to the next, in 65536ths of a unit, if only every `stride`-th tick is recorded.
 fn quarters_followed(stride: u32) -> [i32; 4] {
     let mut spec = Moment::Walk(0).spec("follow", pack_dir(native_harness()));
-    let replay = transitions::leave_out(transitions::replay(), |tick| tick % stride != 0);
+    let start = spec.tick;
+    let replay = transitions::leave_out(transitions::replay(), |tick| {
+        tick.abs_diff(start) % stride != 0
+    });
     spec.replay_bytes = Some(replay);
     let mut watcher = Watcher::of(&spec);
-    watcher.seek(spec.tick.next_multiple_of(stride));
+    watcher.seek(start);
     watcher.send(Input::Focus(Some(SlotId::of::<0>())));
     let now = at(watcher.nanos);
     watcher.presenter.camera_mut().set_follow(now, true, None);
