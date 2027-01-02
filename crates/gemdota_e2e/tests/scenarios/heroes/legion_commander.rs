@@ -2,6 +2,7 @@
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, CheatHealthPct, CheatManaPct, EffectId, HeroId, Vec2};
 use gemdota_engine::api::Action;
+use gemdota_particles::CpIndex;
 use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
 
@@ -193,21 +194,39 @@ fn a_blood_grenade_bursts_where_it_is_heard_to_and_is_gone() {
     let aim = own + Vec2::from_ints(400, -100);
     let [ax, ay] = [aim.x.to_f32(), aim.y.to_f32()];
     duel.cast("item_blood_grenade", Aim::Ground([400, -100]));
+    let cp5 = CpIndex::new(5).expect("cp5");
     let (mut thrown, mut burst_at_aim) = (0, false);
     for _ in 0..90 {
         duel.ticks(1);
         let live = duel.screen.effects("/blood_grenade_projectile.vpcf");
         thrown = thrown.max(live.iter().filter(|effect| drawn(effect) > 0).count());
+        let burst_spots: Vec<(i64, [f32; 3])> = duel
+            .screen
+            .presenter
+            .client()
+            .live_effects()
+            .filter(|fx| {
+                fx.tree
+                    .definition
+                    .path
+                    .contains("/blood_grenade_projectile.vpcf")
+            })
+            .map(|fx| (fx.start.at.micros(), fx.points[cp5].pos.to_array()))
+            .collect();
         for effect in &live {
             let has_burst = effect
                 .draws
                 .iter()
                 .any(|draw| draw.count > 0 && draw.system.contains("endcap"));
             if has_burst {
-                // Check the burst's actual origin (CP0) rather than the target CP5.
-                let [x, y, _] = effect.points[0];
-                let (dx, dy) = (x - ax, y - ay);
-                burst_at_aim |= (dx * dx + dy * dy).sqrt() < 150.0;
+                // Endcap burst systems anchor at CP5 (the landing spot), while CP0 is the throw hand.
+                burst_at_aim |= burst_spots
+                    .iter()
+                    .filter(|(started, _)| *started == effect.started_micros)
+                    .any(|(_, [x, y, _])| {
+                        let (dx, dy) = (x - ax, y - ay);
+                        (dx * dx + dy * dy).sqrt() < 150.0
+                    });
             }
         }
     }
