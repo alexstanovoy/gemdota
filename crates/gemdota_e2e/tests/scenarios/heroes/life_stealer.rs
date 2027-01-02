@@ -1,9 +1,36 @@
 //! What Lifestealer shows and sounds like.
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target, UnitKind, UnitView, Vec2};
+use gemdota_audio::{Book, Cast};
 use gemdota_engine::api::Action;
-use gemdota_testkit::{Expected, expect};
-use std::collections::BTreeMap;
+use gemdota_present::capture::EffectSnapshot;
+use gemdota_testkit::{Expected, Install, expect};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn drawn(effect: &EffectSnapshot) -> u32 {
+    effect.draws.iter().map(|draw| draw.count).sum()
+}
+
+fn death_cries(script: &str) -> Vec<String> {
+    let install = Install::open();
+    let book =
+        Book::read(&mut |path: &str| install.read(path), script).expect("hero talker script");
+    let nobody = BTreeSet::new();
+    let class = book.classname.as_deref().expect("hero talker class");
+    let mut events = BTreeSet::new();
+    for line in book.candidates(Cast::Hero {
+        class,
+        targets: &nobody,
+        things: &nobody,
+    }) {
+        for event in line.events {
+            if event.contains("_death_") {
+                events.insert(event);
+            }
+        }
+    }
+    events.into_iter().collect()
+}
 
 fn apart(point: [f32; 3], unit: &UnitView) -> f32 {
     let dx = point[0] - unit.pos.x.to_f32();
@@ -35,7 +62,7 @@ fn lifestealer_is_seen_and_heard_to_rage_and_to_open_wounds() {
             .screen
             .effects("/life_stealer_rage.vpcf")
             .iter()
-            .any(|fx| apart(fx.points[0], &caster) < 120.0);
+            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &caster) < 120.0);
     }
     expect(
         (rage_whole > 0, rage_on_caster),
@@ -63,7 +90,7 @@ fn lifestealer_is_seen_and_heard_to_rage_and_to_open_wounds() {
             .screen
             .effects("/life_stealer_open_wounds.vpcf")
             .iter()
-            .any(|fx| apart(fx.points[0], &enemy) < 120.0);
+            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0);
     }
     expect(
         (
@@ -90,9 +117,13 @@ fn lifestealer_is_seen_and_heard_to_rage_and_to_open_wounds() {
         duel.screen.presenter.client().cast().active_corpse_count(),
         Expected::contract("Lifestealer leaves a corpse on death", 1),
     );
+    let cries: usize = death_cries("scripts/talker/response_rules_life_stealer.vrr")
+        .iter()
+        .map(|event| duel.screen.heard(event))
+        .sum();
     expect(
-        duel.screen.peak() > 0.05,
-        Expected::contract("Lifestealer's death is heard aloud", true),
+        (duel.screen.peak() > 0.05, cries),
+        Expected::contract("Lifestealer cries out once aloud on death", (true, 1)),
     );
 }
 
@@ -123,25 +154,30 @@ fn lifestealer_bursts_out_of_a_creep_once() {
     duel.screen.forget();
 
     duel.cast("life_stealer_consume", Aim::Nobody);
-    let mut drawn = 0;
+    let mut drawn_whole = 0;
     let mut most_at_once = 0;
     for _ in 0..20 {
         duel.ticks(1);
-        drawn = drawn.max(duel.screen.drawn("/life_stealer_infest_emerge_bloody.vpcf"));
+        drawn_whole = drawn_whole.max(
+            duel.screen
+                .drawn_whole("/life_stealer_infest_emerge_bloody.vpcf"),
+        );
         let mut in_place: BTreeMap<[i32; 3], usize> = BTreeMap::new();
         for effect in duel
             .screen
             .effects("/life_stealer_infest_emerge_bloody.vpcf")
         {
-            let place = effect.points[0].map(|axis| axis as i32);
-            *in_place.entry(place).or_default() += 1;
+            if drawn(&effect) > 0 {
+                let place = effect.points[0].map(|axis| axis as i32);
+                *in_place.entry(place).or_default() += 1;
+            }
         }
         most_at_once = most_at_once.max(in_place.into_values().max().unwrap_or(0));
     }
     duel.expect_heard(&[("Hero_LifeStealer.Consume", 1)]);
     expect(
-        drawn > 0,
-        Expected::contract("the emerge burst is drawn", true),
+        drawn_whole > 0,
+        Expected::contract("the emerge burst renders whole", true),
     );
     expect(
         most_at_once,
