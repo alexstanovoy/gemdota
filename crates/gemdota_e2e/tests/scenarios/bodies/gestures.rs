@@ -194,7 +194,10 @@ fn he_swings_at_a_stone_and_leaves_rubble() {
     stage.cast("earth_spirit_boulder_smash", Target::Pos(smash_to));
     let film = stage.film_ticks(25);
     stage.expect_aloud(0.05);
-    let swings = !film.gestures_of(own).is_empty();
+    let gestures = film.gestures_of(own);
+    let swings = gestures.iter().any(|name| {
+        name.contains("boulder_smash") || name.contains("smash") || name.contains("cast1")
+    });
     let rubble_near_stone = film
         .points_of("espirit_bouldersmash_caster")
         .iter()
@@ -205,15 +208,15 @@ fn he_swings_at_a_stone_and_leaves_rubble() {
             (x - sx).hypot(y - sy) < 120.0
         });
     expect(
-        (swings, rubble_near_stone),
+        (swings, rubble_near_stone, &gestures),
         Expected::contract(
-            "Earth Spirit swings at the stone and spawns smash rubble at the stone",
-            (true, true),
+            "Earth Spirit plays his Boulder Smash gesture and spawns smash rubble at the stone",
+            (true, true, &gestures),
         ),
     );
 }
 
-/// The spirit does whatever its titan does, and both are heard.
+/// The spirit does whatever its titan does, and both are heard where each stands.
 #[test]
 #[ignore = "red: GD-G07-006: the spirit stands idle while it stomps, and neither stomp is heard"]
 fn the_ancestral_spirit_stomps_along_with_its_titan() {
@@ -230,6 +233,7 @@ fn the_ancestral_spirit_stomps_along_with_its_titan() {
     }
     let spirit_id = spirit_id.expect("the Ancestral Spirit comes out");
     stage.ticks(40);
+    let spirit_pos = stage.unit(spirit_id).pos;
     expect(
         stage.heard("Hero_ElderTitan.AncestralSpirit.Cast"),
         Expected::contract("Ancestral Spirit cast is heard once", 1),
@@ -239,13 +243,14 @@ fn the_ancestral_spirit_stomps_along_with_its_titan() {
     stage.expect_aloud(0.05);
     let stomp_drawn = film.saw("hero_elder_titan/elder_titan_echo_stomp_physical.vpcf");
     expect(stomp_drawn, Expected::contract("Echo Stomp is drawn", true));
-    let moves = !film.gestures_of(spirit_id).is_empty();
-    let heard = stage.heard("Hero_ElderTitan.EchoStomp") > 0;
+    let gestures = film.gestures_of(spirit_id);
+    let moves = gestures.iter().any(|name| name.contains("stomp"));
+    let heard_at_spirit = stage.heard_near("Hero_ElderTitan.EchoStomp", spirit_pos, 150.0);
     expect(
-        (moves, heard),
+        (moves, heard_at_spirit, &gestures),
         Expected::contract(
-            "the Ancestral Spirit gestures along with Echo Stomp and the stomp is heard",
-            (true, true),
+            "the Ancestral Spirit plays its stomp gesture by name and Echo Stomp is heard where the spirit stands",
+            (true, true, &gestures),
         ),
     );
 }
@@ -285,10 +290,11 @@ fn lifestealer_leaps_out_of_his_host() {
     );
 }
 
-/// He holds one pose from the start of the charge to its end, and strikes nobody on the way.
-#[test]
-#[ignore = "red: GD-G12-009: Magnus stands in a swing while he charges, and it is heard on every tick"]
-fn magnus_charges_in_the_pose_of_a_skewer_and_is_not_heard_to_swing() {
+fn run_magnus_skewer() -> (
+    super::stage::Stage,
+    super::stage::Film,
+    dotaoss_proto::EntityId,
+) {
     let mut stage = super::stage::Stage::against(HeroId::MAGNATAUR, HeroId::AXE, [300, 0]);
     let own = stage.own().id;
     let dest = stage.spot([900, 0]);
@@ -297,48 +303,88 @@ fn magnus_charges_in_the_pose_of_a_skewer_and_is_not_heard_to_swing() {
     stage.expect_aloud(0.05);
     expect(
         (
-            film.saw("magnataur_skewer.vpcf"),
+            film.drawn_whole("magnataur_skewer.vpcf") > 0,
             stage.heard("Hero_Magnataur.Skewer.Cast") > 0,
         ),
-        Expected::contract("Skewer is drawn and heard", (true, true)),
+        Expected::contract("Skewer is drawn whole and heard", (true, true)),
     );
+    (stage, film, own)
+}
+
+/// Client half: Magnus's Skewer does not repeat PreAttack whooshes on every tick.
+#[test]
+#[ignore = "red: GD-G12-009a: client repeats Hero_Magnataur.PreAttack on every tick while Magnus skewers"]
+fn magnus_charges_in_the_pose_of_a_skewer_and_is_not_heard_to_swing() {
+    let (stage, _film, _own) = run_magnus_skewer();
     let whooshes = stage.heard("Hero_Magnataur.PreAttack");
-    let swings = film.played(own, "attack");
     expect(
-        (whooshes, swings),
+        (whooshes <= 1, whooshes),
         Expected::contract(
-            "Magnus neither swings nor plays PreAttack whooshes during Skewer",
-            (0, false),
+            "client sound scene does not repeat PreAttack whooshes during Skewer",
+            (true, whooshes),
         ),
     );
 }
 
-/// His model has a sequence of its own for it.
+/// Server half: Magnus cancels any attack and holds his Skewer pose for the entire charge.
 #[test]
-#[ignore = "red: GD-G12-006: Lycan stands stunned while he becomes a wolf"]
+#[ignore = "red: GD-G12-009b: server leaves attack action on during Skewer instead of clearing it for the Skewer pose"]
+fn magnus_holds_the_skewer_pose_with_no_attack_during_charge() {
+    let (stage, film, own) = run_magnus_skewer();
+    let whooshes = stage.heard("Hero_Magnataur.PreAttack");
+    let swings = film.played(own, "attack");
+    let skewered = film.played(own, "skewer")
+        || film
+            .gestures_of(own)
+            .iter()
+            .any(|name| name.contains("skewer"));
+    expect(
+        (whooshes, swings, skewered),
+        Expected::contract(
+            "Magnus plays zero PreAttack sounds, does not attack, and holds his Skewer pose",
+            (0, false, true),
+        ),
+    );
+}
+
+/// His model has a sequence of its own for it, and a crimson ring stands around him at 0.9 s.
+#[test]
+#[ignore = "red: GD-G12-006: Lycan stands stunned while he becomes a wolf and has no crimson ring at 0.9 s"]
 fn lycan_becomes_a_wolf_by_his_own_gesture() {
     let mut stage = super::stage::Stage::against(HeroId::LYCAN, HeroId::AXE, [500, 0]);
     let own = stage.own().id;
     stage.cast("lycan_shapeshift", Target::None);
-    let film = stage.film_ticks(115);
+    let mut film = stage.film_ticks(4);
+    let zero_width_at_0_9s: Vec<String> = stage
+        .evaluate_live_particles("lycan_shapeshift_cast.vpcf", 54)
+        .into_iter()
+        .filter(|(_, _, radii)| !radii.is_empty() && radii.iter().all(|&r| r.abs() <= 0.5))
+        .map(|(path, _, _)| path)
+        .collect();
+    stage.record_ticks(111, &mut film);
     stage.expect_aloud(0.05);
     expect(
         (
-            film.saw("lycan_shapeshift_cast.vpcf"),
+            film.drawn_whole("lycan_shapeshift_cast.vpcf") > 0,
             stage.heard("Hero_Lycan.Shapeshift.Cast") > 0,
             film.played(own, "lycan_wolf_idle"),
         ),
         Expected::contract(
-            "Shapeshift is drawn, heard, and reaches wolf idle",
+            "Shapeshift is drawn whole, heard, and reaches wolf idle",
             (true, true, true),
         ),
     );
     let seqs = film.sequences_of(own);
     expect(
-        (film.played(own, "cast4_transformation"), &seqs),
+        (
+            film.played(own, "cast4_transformation"),
+            zero_width_at_0_9s.is_empty(),
+            &zero_width_at_0_9s,
+            &seqs,
+        ),
         Expected::contract(
-            "Lycan plays cast4_transformation while transforming",
-            (true, &seqs),
+            "Lycan plays cast4_transformation and his crimson ring at 0.9 s has non-zero width",
+            (true, true, &zero_width_at_0_9s, &seqs),
         ),
     );
 }

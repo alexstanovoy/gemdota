@@ -141,16 +141,47 @@ fn a_hero_killed_by_ice_blast_shatters() {
 #[test]
 #[ignore = "red: GD-G16-030: a body sinks only two seconds after the end of its fall"]
 fn a_body_sinks_from_two_seconds_after_the_blow() {
-    let (stage, _, [_, lies, sinks]) = fall("npc_dota_hero_pangolier", [30, 57, 96]);
+    let mut stage = Stage::alone(HeroId::SVEN);
+    let mid = stage.spot([350, 0]);
+    stage.focus(mid);
+    stage.ticks(20);
+    let foe = stage.summon(hero("npc_dota_hero_pangolier"), true, [700, 0]);
+    stage.cheat(Cheat::LevelBots { count: 29 });
+    stage.ticks(40);
+    let spot = stage.unit(foe).pos;
+    let ground = stage
+        .screen
+        .presenter
+        .client()
+        .terrain()
+        .height_at(spot)
+        .to_f32();
+    stage.forget();
+    stage.cheat(Cheat::Destroy {
+        target: Target::Unit(foe),
+    });
+    stage.ticks(57);
+    let at_1_9s = stage.actor_z(foe);
+    stage.ticks(39);
+    let at_3_2s = stage.actor_z(foe);
+    stage.expect_aloud(0.05);
     expect(
         stage.heard_prefix("BodyImpact_Common") > 0,
         Expected::contract("the falling body is heard to hit the ground", true),
     );
+    let on_ground_until_2s = at_1_9s.is_some_and(|z| z >= ground - 2.0);
+    let sunk_after_3_2s = at_3_2s.is_none_or(|z| z < ground - 30.0);
     expect(
-        (lies > 2.0, sinks < lies * 0.6, lies, sinks),
+        (
+            on_ground_until_2s,
+            sunk_after_3_2s,
+            ground,
+            at_1_9s,
+            at_3_2s,
+        ),
         Expected::contract(
-            "the body lies on the ground at 1.9 s and has sunk below ground by 3.2 s",
-            (true, true, lies, sinks),
+            "the body stays at ground height through 1.9 s after the blow and sinks below ground by 3.2 s",
+            (true, true, ground, at_1_9s, at_3_2s),
         ),
     );
 }

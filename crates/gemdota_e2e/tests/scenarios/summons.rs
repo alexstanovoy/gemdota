@@ -839,6 +839,7 @@ fn what_is_summoned_plays_how_it_comes() {
         }
     }
     enigma.expect_heard(&[("Hero_Enigma.Demonic_Conversion", 1)]);
+    drop(enigma);
 
     let mut furion = Stage::against(HeroId::FURION, HeroId::AXE, [400, 0]);
     let foe = Target::Unit(furion.foe().id);
@@ -943,17 +944,24 @@ fn a_bear_that_returns_is_seen_and_heard_to_leave_and_to_arrive() {
         "LoneDruid_SpiritBear.ReturnStart",
         "LoneDruid_SpiritBear.Return",
     ];
-    let missing_lights: Vec<&str> = lights.into_iter().filter(|name| !film.saw(name)).collect();
+    let missing_lights: Vec<&str> = lights
+        .into_iter()
+        .filter(|name| film.drawn_whole(name) == 0)
+        .collect();
     let missing_sounds: Vec<&str> = sounds
         .into_iter()
         .filter(|event| stage.heard(event) == 0)
         .collect();
-    let gestured = !film.gestures_of(bear_id).is_empty() || film.played(bear_id, "teleport");
+    let gestures = film.gestures_of(bear_id);
+    let gestured = gestures
+        .iter()
+        .any(|name| name.contains("return") || name.contains("teleport"))
+        || film.played(bear_id, "teleport");
     expect(
-        (missing_lights, missing_sounds, gestured),
+        (missing_lights, missing_sounds, gestured, &gestures),
         Expected::contract(
-            "Spirit Bear return draws its teleport lights, plays both sounds, and gestures",
-            (Vec::<&str>::new(), Vec::<&str>::new(), true),
+            "Spirit Bear return draws its teleport lights whole, plays both sounds, and plays its return gesture",
+            (Vec::<&str>::new(), Vec::<&str>::new(), true, &gestures),
         ),
     );
 }
@@ -970,9 +978,9 @@ fn wolves_are_seen_and_heard_to_come_and_have_a_bar_of_their_own() {
     expect(
         (
             stage.heard("Hero_Lycan.SummonWolves") > 0,
-            film.saw("lycan_summon_wolves"),
+            film.drawn_whole("lycan_summon_wolves") > 0,
         ),
-        Expected::contract("Summon Wolves is heard and drawn", (true, true)),
+        Expected::contract("Summon Wolves is heard and drawn whole", (true, true)),
     );
     let wolf = stage
         .unit_by_key("npc_dota_lycan_wolf")
@@ -985,11 +993,12 @@ fn wolves_are_seen_and_heard_to_come_and_have_a_bar_of_their_own() {
         .ok()
         .and_then(|id| ui.panel(id).ok())
         .is_some_and(|panel| panel.geometry.visible);
+    let hud_buttons = stage.hud_ability_buttons();
     expect(
-        (has_attrs, !wolf.abilities.is_empty()),
+        (has_attrs, hud_buttons > 0, hud_buttons),
         Expected::contract(
-            "selected wolf has no hero attributes and exposes its abilities",
-            (false, true),
+            "selected wolf has no hero attributes and shows its ability buttons in the HUD",
+            (false, true, hud_buttons),
         ),
     );
 }
@@ -1097,13 +1106,13 @@ fn serpent_wards_stand_attack_and_are_heard() {
         (
             wards.len(),
             all_drawn,
-            pip_bars >= 10,
+            pip_bars,
             stage.heard("Hero_ShadowShaman.SerpentWard"),
             stage.heard("ShadowShaman_Ward.Attack") > 0,
         ),
         Expected::contract(
-            "all ten Serpent Wards are drawn with pip bars, heard on summon, and heard attacking",
-            (10, true, true, 1, true),
+            "all ten Serpent Wards are drawn with exactly ten pip bars, heard on summon, and heard attacking",
+            (10, true, 10, 1, true),
         ),
     );
 }

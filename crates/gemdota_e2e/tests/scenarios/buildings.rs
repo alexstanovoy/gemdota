@@ -303,7 +303,8 @@ fn assert_building_falls(stage: &mut super::bodies::stage::Stage, fall: &Buildin
     });
     let film = stage.film_ticks(52);
     stage.expect_heard(&[(fall.sound, 1)]);
-    let drawn = film.saw(fall.system);
+    let drawn_whole = film.drawn_whole(fall.system) > 0;
+    let copies = film.copies(fall.system);
     let near = film.points_of(fall.system).iter().any(|pts| {
         let [x, y, _] = pts[0];
         let bx = unit.pos.x.raw as f32 / 65536.0;
@@ -311,10 +312,10 @@ fn assert_building_falls(stage: &mut super::bodies::stage::Stage, fall: &Buildin
         (x - bx).hypot(y - by) < 150.0
     });
     expect(
-        (fall.building, drawn, near),
+        (fall.building, drawn_whole, copies, near),
         Expected::contract(
-            "destruction effect draws where the building stood",
-            (fall.building, true, true),
+            "destruction effect draws whole once where the building stood",
+            (fall.building, true, 1, true),
         ),
     );
 }
@@ -388,6 +389,10 @@ fn a_tower_breaks_twice_before_it_falls() {
         .unit_by_key("npc_dota_badguys_tower1_mid")
         .expect("Dire tier-1 mid tower");
     visit_spot(&mut stage, tower.pos, [-420, -420]);
+    let intact_model = stage
+        .actor_model(tower.id)
+        .expect("intact tower model is staged");
+    let mut prev_model = intact_model;
     let steps = [
         (
             60,
@@ -408,11 +413,21 @@ fn a_tower_breaks_twice_before_it_falls() {
             vitals: CheatVitals::Hp(hp),
         });
         let film = stage.film_ticks(25);
+        let stage_model = stage.actor_model(tower.id);
+        let model_changed = stage_model.is_some_and(|m| m != intact_model && m != prev_model);
+        if let Some(m) = stage_model {
+            prev_model = m;
+        }
         expect(
-            (percent, stage.heard(sound), film.saw(system)),
+            (
+                percent,
+                stage.heard(sound),
+                film.drawn_whole(system) > 0,
+                model_changed,
+            ),
             Expected::contract(
-                "tower partial destruction plays its sound and destruction effect",
-                (percent, 1, true),
+                "tower partial destruction plays its sound, draws its effect whole, and switches to its damaged model",
+                (percent, 1, true, true),
             ),
         );
     }
@@ -442,7 +457,6 @@ fn a_tower_falls_apart_where_it_is_heard_to_fall() {
 #[test]
 #[ignore = "red: GD-G11-011: an Ancient falls with the sound of a barracks and with nothing to be seen of it"]
 fn an_ancient_falls_apart_with_a_sound_of_its_own() {
-    let mut stage = lanes_stage();
     let falls = [
         BuildingFall {
             building: "npc_dota_badguys_fort",
@@ -451,11 +465,13 @@ fn an_ancient_falls_apart_with_a_sound_of_its_own() {
         },
         BuildingFall {
             building: "npc_dota_goodguys_fort",
-            system: "radiant_ancient_base001_destruction",
+            system: "radiant_fx2/radiant_ancient001_destruction.vpcf",
             sound: "Radiant.ancient.Destruction",
         },
     ];
+    // Destroying the first Ancient ends the match, so each Ancient uses its own stage.
     for fall in &falls {
+        let mut stage = lanes_stage();
         assert_building_falls(&mut stage, fall);
     }
 }
@@ -478,9 +494,9 @@ fn a_lotus_pool_holds_water_and_a_lotus_taken_from_it_is_heard() {
     let mut water_flow = false;
     for _ in 0..60 {
         let film = stage.film_ticks(10);
-        fountain |= film.saw_any_part("fol_ambient_lrg_rings");
-        water_pool |= film.saw_any_part("fol_ambient_pool");
-        water_flow |= film.saw_any_part("fol_ambient_flow");
+        fountain |= film.saw_any_part_whole("fol_ambient_lrg_rings");
+        water_pool |= film.saw_any_part_whole("fol_ambient_pool");
+        water_flow |= film.saw_any_part_whole("fol_ambient_flow");
         if stage.heard("LotusPool.Target") > 0 {
             is_taken = true;
             break;
@@ -490,21 +506,21 @@ fn a_lotus_pool_holds_water_and_a_lotus_taken_from_it_is_heard() {
     expect(
         (is_taken, fountain),
         Expected::contract(
-            "a lotus is heard taken and the fountain draws",
+            "a lotus is heard taken and the fountain draws whole",
             (true, true),
         ),
     );
     expect(
         [water_pool, water_flow],
         Expected::contract(
-            "water fills the Lotus Pool beds and flows down it",
+            "water fills the Lotus Pool beds and flows down it whole",
             [true, true],
         ),
     );
 }
 
 #[test]
-#[ignore = "red: GD-G13-022: the splash of a lotus that is taken plays on while one hangs, and waiting has no ring"]
+#[ignore = "red: GD-G13-022a: the splash of a lotus that is taken plays on while one hangs untouched"]
 fn a_lotus_pool_splashes_as_a_lotus_is_heard_to_be_taken_and_not_before() {
     use dotaoss_proto::{Cheat, UnitKind, Vec2};
 
@@ -535,32 +551,74 @@ fn a_lotus_pool_splashes_as_a_lotus_is_heard_to_be_taken_and_not_before() {
     let beside = Vec2::from_ints((pool.pos.x.raw >> 16) - 260, pool.pos.y.raw >> 16);
     stage.cheat(Cheat::Teleport { at: beside });
     let mut is_taken = false;
-    let mut ring = false;
     let mut splashed = false;
     for _ in 0..300 {
         let film = stage.film_ticks(1);
-        ring |= film.saw("launchpad_progress_ring");
-        splashed |= film.saw("fol_active");
+        splashed |= film.drawn_whole("fol_active") > 0;
         if stage.heard("LotusPool.Target") > 0 {
             is_taken = true;
             break;
         }
     }
     let tail = stage.film_ticks(5);
-    splashed |= tail.saw("fol_active");
+    splashed |= tail.drawn_whole("fol_active") > 0;
     stage.expect_aloud(0.05);
     expect(
-        (is_taken, splashed),
+        (is_taken, splashed, splashes_early),
         Expected::contract(
-            "the lotus is taken and splashes when collected",
-            (true, true),
+            "the lotus is taken with a whole splash and does not splash while untouched",
+            (true, true, false),
         ),
     );
+}
+
+#[test]
+#[ignore = "red: GD-G13-022b: waiting at a Lotus Pool draws no whole progress ring because Ropes strength is unsupported"]
+fn a_lotus_pool_shows_a_progress_ring_while_waiting() {
+    use dotaoss_proto::{Cheat, UnitKind, Vec2};
+
+    let mut stage = objective_stage(170);
+    let pool = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.kind == UnitKind::LotusPool)
+        .expect("a Lotus Pool on the map");
+    visit_spot(&mut stage, pool.pos, [-900, 0]);
+    let mut grew = false;
+    for _ in 0..600 {
+        stage.ticks(1);
+        if stage
+            .world_view()
+            .pools
+            .iter()
+            .any(|of| of.id == pool.id && of.lotuses > 0)
+        {
+            grew = true;
+            break;
+        }
+    }
+    expect(grew, Expected::contract("a lotus grows in the pool", true));
+    stage.forget();
+    let beside = Vec2::from_ints((pool.pos.x.raw >> 16) - 260, pool.pos.y.raw >> 16);
+    stage.cheat(Cheat::Teleport { at: beside });
+    let mut is_taken = false;
+    let mut ring = false;
+    for _ in 0..300 {
+        let film = stage.film_ticks(1);
+        ring |= film.drawn_whole("launchpad_progress_ring") > 0;
+        if stage.heard("LotusPool.Target") > 0 {
+            is_taken = true;
+            break;
+        }
+    }
+    let tail = stage.film_ticks(5);
+    ring |= tail.drawn_whole("launchpad_progress_ring") > 0;
+    stage.expect_aloud(0.05);
     expect(
-        (splashes_early, ring),
+        (is_taken, ring),
         Expected::contract(
-            "the pool does not splash while untouched and shows a progress ring while waiting",
-            (false, true),
+            "a Lotus Pool draws its progress ring whole while a hero waits to collect a lotus",
+            (true, true),
         ),
     );
 }
@@ -643,8 +701,8 @@ fn a_wisdom_shrine_burns_while_it_is_ready_and_goes_out_as_it_is_heard_to_be_tak
         ready,
         Expected::contract("the Wisdom Shrine becomes ready", true),
     );
-    stage.ticks(60);
-    let burns = !stage.effects("experience_shrine_ambient").is_empty();
+    let ready_film = stage.film_ticks(60);
+    let burns = ready_film.drawn_whole("experience_shrine_ambient") > 0;
     visit_spot(&mut stage, shrine.pos, [-100, 0]);
     let mut taken = false;
     for _ in 0..400 {
@@ -654,8 +712,8 @@ fn a_wisdom_shrine_burns_while_it_is_ready_and_goes_out_as_it_is_heard_to_be_tak
             break;
         }
     }
-    stage.ticks(5);
-    let still_burns = !stage.effects("experience_shrine_ambient").is_empty();
+    let after_film = stage.film_ticks(10);
+    let still_burns = after_film.saw("experience_shrine_ambient");
     expect(
         taken,
         Expected::contract("the hero collects the Shrine", true),
@@ -663,7 +721,7 @@ fn a_wisdom_shrine_burns_while_it_is_ready_and_goes_out_as_it_is_heard_to_be_tak
     expect(
         (burns, still_burns),
         Expected::contract(
-            "the Wisdom Shrine ambient effect burns while ready and extinguishes once taken",
+            "the Wisdom Shrine ambient effect draws whole while ready and extinguishes once taken",
             (true, false),
         ),
     );

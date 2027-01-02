@@ -180,12 +180,12 @@ fn a_special_delivery_is_seen_and_heard_to_arrive() {
         (cast, courier),
         Expected::contract("the whistle and courier arrival are heard", (true, true)),
     );
-    let seen = film.saw("marci_courier_recall.vpcf");
+    let seen = film.drawn_whole("marci_courier_recall.vpcf") > 0;
     expect(
-        (seen, &film.max_drawn),
+        (seen, &film.max_whole),
         Expected::contract(
-            "the Special Delivery courier recall effect is drawn",
-            (true, &film.max_drawn),
+            "the Special Delivery courier recall effect is drawn whole",
+            (true, &film.max_whole),
         ),
     );
 }

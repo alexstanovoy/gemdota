@@ -943,10 +943,10 @@ fn a_siege_engine_splinters_where_it_is_heard_to_break() {
         stage.expect_heard(&[(crash.as_str(), 1)]);
         let system = format!("siege_{kind}_death_01");
         expect(
-            (key, film.saw(&system)),
+            (key, film.drawn_whole(&system) > 0, film.copies(&system)),
             Expected::contract(
-                "the destroyed siege engine draws its splinter burst",
-                (key, true),
+                "the destroyed siege engine draws its splinter burst whole once",
+                (key, true, 1),
             ),
         );
     }
@@ -965,9 +965,12 @@ fn creeps_of_both_sides_are_seen_and_heard_to_fight() {
     let film = stage.film_ticks(75);
     stage.expect_aloud(0.05);
     expect(
-        (film.saw("ranged_goodguy"), film.saw("ranged_badguy")),
+        (
+            film.drawn_whole("ranged_goodguy") > 0,
+            film.drawn_whole("ranged_badguy") > 0,
+        ),
         Expected::contract(
-            "both Radiant and Dire ranged creeps draw bolts",
+            "both Radiant and Dire ranged creeps draw bolts whole",
             (true, true),
         ),
     );
@@ -1040,8 +1043,8 @@ fn siege_engines_are_seen_and_heard_to_fire() {
     ];
     for _ in 0..40 {
         stage.record_ticks(20, &mut film);
-        if film.saw("ranged_siege_good")
-            && film.saw("ranged_siege_bad")
+        if film.drawn_whole("ranged_siege_good") > 0
+            && film.drawn_whole("ranged_siege_bad") > 0
             && sounds.iter().all(|event| stage.heard(event) > 0)
         {
             break;
@@ -1049,9 +1052,12 @@ fn siege_engines_are_seen_and_heard_to_fire() {
     }
     stage.expect_aloud(0.05);
     expect(
-        (film.saw("ranged_siege_good"), film.saw("ranged_siege_bad")),
+        (
+            film.drawn_whole("ranged_siege_good") > 0,
+            film.drawn_whole("ranged_siege_bad") > 0,
+        ),
         Expected::contract(
-            "both Radiant and Dire siege engines draw their projectiles",
+            "both Radiant and Dire siege engines draw their projectiles whole",
             (true, true),
         ),
     );
@@ -1120,7 +1126,7 @@ fn an_aegis_is_seen_and_heard_to_count_down_and_to_give_a_life_back() {
     let mut film = Film::default();
     stage.record_ticks(60, &mut film);
     let marker_during = stage.screen.presenter.client().cast().active_corpse_count() > 0
-        || film.saw("aegis_respawn_timer.vpcf");
+        || film.drawn_whole("aegis_respawn_timer.vpcf") > 0;
     stage.record_ticks(120, &mut film);
     stage.expect_aloud(0.05);
     expect(
@@ -1131,10 +1137,10 @@ fn an_aegis_is_seen_and_heard_to_count_down_and_to_give_a_life_back() {
     if stage.heard("Aegis.Timer") == 0 {
         missing.push("Aegis.Timer");
     }
-    if !film.saw("aegis_respawn_timer.vpcf") {
+    if film.drawn_whole("aegis_respawn_timer.vpcf") == 0 {
         missing.push("aegis_respawn_timer.vpcf");
     }
-    if !film.saw("aegis_respawn.vpcf") {
+    if film.drawn_whole("aegis_respawn.vpcf") == 0 {
         missing.push("aegis_respawn.vpcf");
     }
     if !marker_during {
@@ -1143,7 +1149,7 @@ fn an_aegis_is_seen_and_heard_to_count_down_and_to_give_a_life_back() {
     expect(
         missing,
         Expected::contract(
-            "Aegis plays its countdown timer, draws timer and respawn blaze, and marks the body",
+            "Aegis plays its countdown timer, draws timer and respawn blaze whole, and marks the body",
             Vec::<&str>::new(),
         ),
     );
@@ -1168,8 +1174,8 @@ fn roshan_is_seen_and_heard_to_fall() {
         Expected::contract("Roshan's death and announcement are heard", (true, true)),
     );
     expect(
-        film.saw("roshan_death.vpcf"),
-        Expected::contract("roshan_death draws when Roshan falls", true),
+        film.drawn_whole("roshan_death.vpcf") > 0,
+        Expected::contract("roshan_death draws whole when Roshan falls", true),
     );
 }
 
@@ -1196,10 +1202,10 @@ fn roshan_is_seen_and_heard_to_fight_back() {
         (
             missing,
             film.played(boss.id, "attack"),
-            film.saw("generic_bashed.vpcf"),
+            film.drawn_whole("generic_bashed.vpcf") > 0,
         ),
         Expected::contract(
-            "Roshan swings, grunts, and bashes with generic_bashed drawn",
+            "Roshan swings, grunts, and bashes with generic_bashed drawn whole",
             (Vec::<&str>::new(), true, true),
         ),
     );
@@ -1231,14 +1237,12 @@ fn roshan_is_seen_and_heard_to_roar_at_who_has_slain_him() {
         Expected::contract("Roshan's revenge roar is heard", true),
     );
     expect(
-        film.saw("roshan_roar.vpcf"),
-        Expected::contract("roshan_roar waves draw when Roshan roars", true),
+        film.drawn_whole("roshan_roar.vpcf") > 0,
+        Expected::contract("roshan_roar waves draw whole when Roshan roars", true),
     );
 }
 
-#[test]
-#[ignore = "red: GD-G13-015a: Tormentor fall effect lacks WorldTrace and healing ground is never told"]
-fn the_tormentor_is_seen_to_fall_apart_and_to_leave_ground_that_heals() {
+fn slay_tormentor() -> (super::bodies::stage::Stage, super::bodies::stage::Film) {
     use dotaoss_proto::{Cheat, DamageKind};
 
     let (mut stage, cube) = beside_tormentor();
@@ -1256,14 +1260,30 @@ fn the_tormentor_is_seen_to_fall_apart_and_to_leave_ground_that_heals() {
     }
     let film = stage.film_ticks(60);
     stage.expect_heard(&[("Miniboss.Tormenter.Death", 1)]);
+    (stage, film)
+}
+
+#[test]
+fn the_tormentor_is_seen_to_fall_apart() {
+    let (_stage, film) = slay_tormentor();
     expect(
-        [
-            film.drawn_whole("miniboss_death") > 0,
-            film.saw("seeds_of_serenity"),
-        ],
+        film.drawn_whole("miniboss_death") > 0,
         Expected::contract(
-            "Tormentor falls apart whole and leaves healing ground",
-            [true; 2],
+            "Tormentor falls apart with miniboss_death drawn whole",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-015a: Tormentor leaves no healing ground because the server never emits it"]
+fn the_tormentor_leaves_ground_that_heals() {
+    let (_stage, film) = slay_tormentor();
+    expect(
+        film.drawn_whole("seeds_of_serenity") > 0,
+        Expected::contract(
+            "Tormentor leaves healing ground seeds_of_serenity drawn whole",
+            true,
         ),
     );
 }
