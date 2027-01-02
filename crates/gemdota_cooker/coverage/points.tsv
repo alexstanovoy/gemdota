@@ -1,0 +1,82 @@
+# max_unset: 76
+# max_zero: 0
+# Rows of data/effects.tsv whose particle tree reads a size, count, or life from a control point
+# set by neither the row, the system, nor the fact. Shrink-only: bind the point in effects.tsv,
+# or opt in explicitly with status `zero` when the real game leaves that control point at zero.
+# Columns: trigger	subject	system	point	kind	status	reason
+cast	bex_cosmic_horrors	particles/units/heroes/hero_bex/bex_cosmic_horrors_projectile.vpcf	6	size	unset	reads size from unset CP 6 via C_INIT_CreateWithinSphereTransform
+cast	bex_cosmic_horrors	particles/units/heroes/hero_bex/bex_cosmic_horrors_projectile.vpcf	10	count,size	unset	reads count,size from unset CP 10 via C_INIT_RingWave
+cast	disruptor_glimpse	particles/units/heroes/hero_disruptor/disruptor_glimpse_targetend.vpcf	2	life	unset	reads life from unset CP 2 via C_INIT_InitFloat, C_OP_StopAfterCPDuration
+cast	disruptor_glimpse	particles/units/heroes/hero_disruptor/disruptor_glimpse_targetstart.vpcf	2	life	unset	reads life from unset CP 2 via C_INIT_InitFloat, C_OP_StopAfterCPDuration
+cast	disruptor_glimpse	particles/units/heroes/hero_disruptor/disruptor_glimpse_travel.vpcf	2	life	unset	reads life from unset CP 2 via C_INIT_InitFloat, C_OP_StopAfterCPDuration
+cast	earth_spirit_geomagnetic_grip	particles/units/heroes/hero_earth_spirit/espirit_geomagentic_grip_target.vpcf	2	life	unset	reads life from unset CP 2 via C_OP_StopAfterCPDuration
+cast	earthshaker_echo_slam	particles/units/heroes/hero_earthshaker/earthshaker_echoslam_start.vpcf	1	life,size	unset	reads life,size from unset CP 1 via C_INIT_InitFloat
+cast	item_blood_grenade	particles/items2_fx/blood_grenade_projectile.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_CreateWithinSphereTransform, C_INIT_InitFloat
+cast	item_bloodslinger	particles/items2_fx/blood_grenade_projectile.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_CreateWithinSphereTransform, C_INIT_InitFloat
+cast	item_crimson_guard	particles/items2_fx/vanguard_active_launch.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_InitFloat
+cast	item_holy_locket	particles/items2_fx/holy_locket_cast.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_InitFloat
+cast	item_jidi_pollen_bag	particles/items5_fx/jidi_pollen_bag.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat, C_INIT_RingWave
+cast	item_magic_stick	particles/items2_fx/magic_stick.vpcf	1	count	unset	reads count from unset CP 1 via C_OP_InstantaneousEmitter
+cast	item_magic_wand	particles/items2_fx/magic_wand.vpcf	1	count	unset	reads count from unset CP 1 via C_OP_InstantaneousEmitter
+cast	item_pipe	particles/items2_fx/pipe_of_insight_launch.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_InitFloat
+cast	item_starforge	particles/items5_fx/starforge_aoe.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_InitFloat
+cast	item_stonefeather_satchel	particles/items7_fx/archimedes_satchel_armor.vpcf	1	count,size	unset	reads count,size from unset CP 1 via C_INIT_RingWave, C_INIT_SetAttributeToScalarExpression, C_OP_InstantaneousEmitter
+cast	item_tpscroll	particles/items2_fx/teleport_end.vpcf	4	size	unset	reads size from unset CP 4 via C_INIT_InitFloat, C_INIT_RadiusFromCPObject
+cast	item_veil_of_discord	particles/items2_fx/veil_of_discord.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat, C_INIT_RingWave
+cast	jakiro_ice_path	particles/units/heroes/hero_jakiro/jakiro_ice_path.vpcf	2	life	unset	reads life from unset CP 2 via C_INIT_InitFloat
+cast	jakiro_ice_path	particles/units/heroes/hero_jakiro/jakiro_ice_path.vpcf	3	size	unset	reads size from unset CP 3 via C_INIT_CreateWithinSphereTransform, C_INIT_InitFloat
+cast	legion_commander_overwhelming_odds	particles/units/heroes/hero_legion_commander/legion_commander_odds.vpcf	5	count	unset	reads count from unset CP 5 via C_OP_InstantaneousEmitter
+cast	marci_companion_run	particles/units/heroes/hero_marci/marci_rebound_bounce.vpcf	61	count	unset	reads count from unset CP 61 via C_OP_ContinuousEmitter
+cast	medusa_gorgon_grasp	particles/units/heroes/hero_medusa/medusa_gorgon_grasp.vpcf	2	life,size	unset	reads life,size from unset CP 2 via C_INIT_InitFloat, C_INIT_RingWave, C_INIT_SetAttributeToScalarExpression
+cast	medusa_gorgon_grasp	particles/units/heroes/hero_medusa/medusa_gorgon_grasp_tell.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_RingWave
+cast	medusa_gorgon_grasp	particles/units/heroes/hero_medusa/medusa_gorgon_grasp_tell.vpcf	2	life,size	unset	reads life,size from unset CP 2 via C_INIT_InitFloat
+cast	mud_golem_hurl_big_boulder	particles/neutral_fx/troll_rock_throw_preview.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat, C_INIT_RingWave
+cast	oracle_rain_of_destiny	particles/units/heroes/hero_oracle/oracle_scepter_rain_of_destiny.vpcf	7	count	unset	reads count from unset CP 7 via C_OP_ContinuousEmitter
+cast	ringmaster_tame_the_beasts	particles/units/heroes/hero_ringmaster/ringmaster_whip_crack_impact.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat, C_INIT_RingWave
+cast	shadow_demon_disseminate	particles/units/heroes/hero_shadow_demon/shadow_demon_disseminate_cast.vpcf	3	size	unset	reads size from unset CP 3 via C_INIT_InitFloat
+cast	tidehunter_anchor_smash	particles/units/heroes/hero_tidehunter/tidehunter_anchor_hero.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_CreateWithinSphereTransform, C_INIT_InitFloat, C_INIT_RingWave
+cast	void_spirit_aether_remnant	particles/units/heroes/hero_void_spirit/aether_remnant/void_spirit_aether_remnant_pre.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_RadiusFromCPObject
+effect	modifier_bane_nightmare	particles/units/heroes/hero_bane/bane_nightmare.vpcf	5	size	unset	reads size from unset CP 5 via C_INIT_InitFloat
+effect	modifier_bex_shriek_radial	particles/units/heroes/hero_bex/bex_rollingmass_shriek_constant.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_RingWave
+effect	modifier_dazzle_innate_weave_armor_counter	particles/units/heroes/hero_dazzle/dazzle_armor_enemy.vpcf	7	size	unset	reads size from unset CP 7 via C_OP_SetFloat
+effect	modifier_dazzle_innate_weave_armor_counter	particles/units/heroes/hero_dazzle/dazzle_armor_friend.vpcf	7	size	unset	reads size from unset CP 7 via C_OP_SetFloat
+effect	modifier_elder_titan_ancestral_spirit_buff	particles/units/heroes/hero_elder_titan/elder_titan_ancestral_spirit_buff.vpcf	1	life,size	unset	reads life,size from unset CP 1 via C_INIT_InitFloat
+effect	modifier_frogmen_water_bubble	particles/neutral_fx/frogmen_water_bubble.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat, C_INIT_RingWave
+effect	modifier_item_caduceus_haste	particles/items_fx/caduceus_buff.vpcf	4	size	unset	reads size from unset CP 4 via C_INIT_InitFloat
+effect	modifier_item_kobold_cup	particles/items5_fx/kobold_cup.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat
+effect	modifier_juggernaut_bladeform_linger	particles/units/heroes/hero_juggernaut/jugg_agility_boost.vpcf	1	count,size	unset	reads count,size from unset CP 1 via C_INIT_InitFloat, C_OP_ContinuousEmitter
+effect	modifier_keeper_of_the_light_radiant_bind	particles/units/heroes/hero_keeper_of_the_light/keeper_of_the_light_radiant_bind_debuff.vpcf	1	count,size	unset	reads count,size from unset CP 1 via C_INIT_CreateWithinSphere, C_INIT_RadiusFromCPObject, C_OP_ContinuousEmitter
+effect	modifier_kez_katana_bleed	particles/units/heroes/hero_kez/kez_katana_bleed.vpcf	2	count,size	unset	reads count,size from unset CP 2 via C_INIT_InitFloat, C_INIT_RingWave, C_OP_ContinuousEmitter
+effect	modifier_kez_katana_bleed	particles/units/heroes/hero_kez/kez_katana_bleed.vpcf	8	count,size	unset	reads count,size from unset CP 8 via C_INIT_CreateWithinSphereTransform, C_INIT_InitFloat, C_OP_ContinuousEmitter
+effect	modifier_largo_croak_of_genius_buff	particles/units/heroes/hero_largo/largo_croak_genius_buff.vpcf	4	size	unset	reads size from unset CP 4 via C_INIT_InitFloat
+effect	modifier_legion_commander_overwhelming_odds	particles/units/heroes/hero_legion_commander/legion_commander_odds_buff.vpcf	2	count,life	unset	reads count,life from unset CP 2 via C_INIT_InitFloat, C_OP_InstantaneousEmitter
+effect	modifier_lich_frost_shield	particles/units/heroes/hero_lich/lich_frost_armor.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_CreateWithinSphere, C_INIT_InitFloat
+effect	modifier_omniknight_purification_recast	particles/units/heroes/hero_omniknight/omniknight_purification_recast_marker.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_RingWave
+effect	modifier_weaver_threads_of_fate_established	particles/units/heroes/hero_weaver/weaver_threads_of_fates_setup.vpcf	2	life	unset	reads life from unset CP 2 via C_INIT_InitFloat, C_OP_ContinuousEmitter
+effect	modifier_xp_fountain_aura	particles/base_static/experience_shrine_ambient.vpcf	5	count	unset	reads count from unset CP 5 via C_OP_ContinuousEmitter
+effect	modifier_xp_fountain_aura	particles/base_static/experience_shrine_ambient.vpcf	6	count	unset	reads count from unset CP 6 via C_OP_InstantaneousEmitter
+effect_end	modifier_void_spirit_astral_step_debuff	particles/units/heroes/hero_void_spirit/astral_step/void_spirit_astral_step_dmg.vpcf	3	size	unset	reads size from unset CP 3 via C_INIT_InitFloat
+flight	kunkka_ghostship	particles/units/heroes/hero_kunkka/kunkka_ghost_ship.vpcf	8	size	unset	reads size from unset CP 8 via C_INIT_InitFloat
+hit	chaos_knight_chaos_bolt	particles/units/heroes/hero_chaos_knight/chaos_knight_bolt_msg.vpcf	2	count,life	unset	reads count,life from unset CP 2 via C_INIT_InitFloat, C_OP_InstantaneousEmitter
+hit	chaos_knight_chaos_bolt	particles/units/heroes/hero_chaos_knight/chaos_knight_bolt_msg.vpcf	4	count,life	unset	reads count,life from unset CP 4 via C_INIT_InitFloat, C_OP_InstantaneousEmitter
+hit	dark_seer_normal_punch	particles/units/heroes/hero_dark_seer/dark_seer_attack_normal_punch.vpcf	5	count	unset	reads count from unset CP 5 via C_OP_InstantaneousEmitter
+hit	disruptor_thunder_strike	particles/units/heroes/hero_disruptor/disruptor_thunder_strike_aoe.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat
+hit	item_maelstrom	particles/items_fx/chain_lightning.vpcf	2	life,size	unset	reads life,size from unset CP 2 via C_INIT_InitFloat
+hit	item_mjollnir	particles/items_fx/chain_lightning.vpcf	2	life,size	unset	reads life,size from unset CP 2 via C_INIT_InitFloat
+hit	item_orchid	particles/items2_fx/orchid_pop.vpcf	1	count,size	unset	reads count,size from unset CP 1 via C_INIT_InitFloat, C_OP_InstantaneousEmitter
+hit	kez_echo_slash	particles/units/heroes/hero_kez/kez_echostrike_cut.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_InitFloat, C_INIT_RingWave
+hit	largo_croak_of_genius	particles/units/heroes/hero_largo/largo_croak_genius_dot.vpcf	2	count	unset	reads count from unset CP 2 via C_OP_InstantaneousEmitter
+hit	legion_commander_moment_of_courage	particles/units/heroes/hero_legion_commander/legion_commander_courage_hit.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_InitFloat
+hit	leshrac_pulse_nova	particles/units/heroes/hero_leshrac/leshrac_pulse_nova.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat
+hit	marci_companion_run	particles/units/heroes/hero_marci/marci_rebound_bounce_impact.vpcf	61	count	unset	reads count from unset CP 61 via C_OP_ContinuousEmitter, C_OP_InstantaneousEmitter
+hit	nyx_assassin_spiked_carapace	particles/units/heroes/hero_nyx_assassin/nyx_assassin_spiked_carapace_hit.vpcf	2	life	unset	reads life from unset CP 2 via C_OP_StopAfterCPDuration
+hit	primal_beast_pulverize	particles/units/heroes/hero_primal_beast/primal_beast_pulverize_hit.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_CreateWithinSphere, C_INIT_InitFloat, C_INIT_RingWave
+hit	primal_beast_trample	particles/units/heroes/hero_primal_beast/primal_beast_trample.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_CreateWithinSphere, C_INIT_RingWave
+hit	sandking_epicenter	particles/units/heroes/hero_sandking/sandking_epicenter.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat, C_INIT_RingWave
+homing	marci_companion_run	particles/units/heroes/hero_marci/marci_rebound_charge_projectile.vpcf	61	count	unset	reads count from unset CP 61 via C_OP_ContinuousEmitter
+ready	bounty_hunter_jinada	particles/units/heroes/hero_bounty_hunter/bounty_hunter_hand_l.vpcf	1	count	unset	reads count from unset CP 1 via C_OP_InstantaneousEmitter
+ready	bounty_hunter_jinada	particles/units/heroes/hero_bounty_hunter/bounty_hunter_hand_r.vpcf	1	count	unset	reads count from unset CP 1 via C_OP_InstantaneousEmitter
+ready	kunkka_tidebringer	particles/units/heroes/hero_kunkka/kunkka_weapon_tidebringer.vpcf	6	count	unset	reads count from unset CP 6 via C_OP_InstantaneousEmitter
+unit	npc_dota_bex_tendril	particles/units/heroes/hero_bex/bex_tendril_ground.vpcf	1	size	unset	reads size from unset CP 1 via C_INIT_InitFloat
+unit	npc_dota_bex_tendril	particles/units/heroes/hero_bex/bex_tendril_ground.vpcf	10	count	unset	reads count from unset CP 10 via C_OP_ContinuousEmitter
+windup	kez_raptor_dance	particles/units/heroes/hero_kez/kez_hungering_blades_channel.vpcf	2	size	unset	reads size from unset CP 2 via C_INIT_InitFloat, C_INIT_RingWave

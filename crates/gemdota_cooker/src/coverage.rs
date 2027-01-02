@@ -99,6 +99,236 @@ impl Coverage {
         }
         Ok(())
     }
+
+    /// Validate `coverage/points.tsv` (line-1 `# max_unset:` ceiling, `# max_zero:`, strictly
+    /// sorted unique rows, canonical `count`/`life`/`size` kinds, `unset`/`zero` status, and
+    /// non-empty reasons) and return `(max_unset, max_zero)`.
+    pub fn validate_points_baseline(text: &str) -> Result<(usize, usize)> {
+        let parsed = parse_points_table(text)?;
+        Ok((parsed.max_unset, parsed.max_zero))
+    }
+
+    /// Verify exact set and kind agreement between live unset size/count/life control-point reads
+    /// and `coverage/points.tsv`. Fails both when a baseline row is removed and when an extra or
+    /// stale row is present. Rows opted in with `zero` are never refused.
+    pub fn verify_points_baseline(
+        baseline_text: &str,
+        observed: &BTreeMap<(String, String, String, u8), String>,
+    ) -> std::result::Result<(), String> {
+        let baseline = parse_points_table(baseline_text).map_err(|e| format!("{e}"))?;
+        let added: Vec<_> = observed
+            .iter()
+            .filter(|(key, _)| !baseline.rows.contains_key(*key))
+            .collect();
+        if !added.is_empty() {
+            let preview: Vec<String> = added
+                .iter()
+                .take(20)
+                .map(|((t, s, sys, cp), kind)| format!("{t}\t{s}\t{sys}\t{cp}\t{kind}"))
+                .collect();
+            return Err(format!(
+                "unset control-point regression: {} row(s) missing from coverage/points.tsv (bind the point or opt in with 'zero'):\n  {}",
+                added.len(),
+                preview.join("\n  ")
+            ));
+        }
+        let stale: Vec<_> = baseline
+            .rows
+            .keys()
+            .filter(|key| !observed.contains_key(*key))
+            .collect();
+        if !stale.is_empty() {
+            let preview: Vec<String> = stale
+                .iter()
+                .take(20)
+                .map(|(t, s, sys, cp)| format!("{t}\t{s}\t{sys}\t{cp}"))
+                .collect();
+            return Err(format!(
+                "unset control-point ratchet: {} baseline row(s) are now set or no longer read — shrink coverage/points.tsv:\n  {}",
+                stale.len(),
+                preview.join("\n  ")
+            ));
+        }
+        let drifted: Vec<String> = observed
+            .iter()
+            .filter_map(|(key, actual_kind)| {
+                let row = baseline.rows.get(key)?;
+                (row.kind != *actual_kind).then(|| {
+                    format!(
+                        "{}\t{}\t{}\t{}: baseline={}, live={actual_kind}",
+                        key.0, key.1, key.2, key.3, row.kind
+                    )
+                })
+            })
+            .collect();
+        if !drifted.is_empty() {
+            return Err(format!(
+                "unset control-point kind drift ({} row(s)):\n  {}",
+                drifted.len(),
+                drifted
+                    .iter()
+                    .take(20)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join("\n  ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// Fail-closed shrink-only ratchet between a previous and current `coverage/points.tsv`:
+    /// `max_unset` may only decrease, no new `unset` row may appear, and a `zero` opt-in may not
+    /// regress back to `unset`. Reclassifying an `unset` row as `zero` is always allowed.
+    pub fn check_points_ratchet(previous: &str, current: &str) -> Result<()> {
+        let prev = parse_points_table(previous)?;
+        let curr = parse_points_table(current)?;
+        if curr.max_unset > prev.max_unset {
+            return Err(Error::Invalid(
+                "points baseline max_unset ceiling increased",
+            ));
+        }
+        for (key, curr_row) in &curr.rows {
+            match prev.rows.get(key) {
+                None if curr_row.status == "unset" => {
+                    return Err(Error::Invalid(
+                        "new unset control point row added to baseline",
+                    ));
+                }
+                Some(prev_row) if prev_row.status == "zero" && curr_row.status == "unset" => {
+                    return Err(Error::Invalid("zero opt-in regressed to unset"));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+type PointKey = (String, String, String, u8);
+
+struct PointRow {
+    kind: String,
+    status: String,
+}
+
+struct PointsTable {
+    max_unset: usize,
+    max_zero: usize,
+    rows: BTreeMap<PointKey, PointRow>,
+}
+
+fn parse_points_table(text: &str) -> Result<PointsTable> {
+    let first = text
+        .lines()
+        .next()
+        .ok_or(Error::Invalid("empty points baseline"))?
+        .trim();
+    let max_unset = first
+        .strip_prefix("# max_unset:")
+        .ok_or(Error::Invalid("line 1 must declare # max_unset:"))?
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| Error::Invalid("max_unset header"))?;
+    let mut max_zero = None;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            return Err(Error::Invalid("blank line in points baseline"));
+        }
+        if let Some(rest) = line.trim().strip_prefix("# max_zero:") {
+            max_zero = Some(
+                rest.trim()
+                    .parse::<usize>()
+                    .map_err(|_| Error::Invalid("max_zero header"))?,
+            );
+        }
+    }
+    let max_zero = max_zero.ok_or(Error::Invalid("missing # max_zero: header"))?;
+
+    let mut rows = BTreeMap::new();
+    let mut prev: Option<PointKey> = None;
+    let mut unset_count = 0usize;
+    let mut zero_count = 0usize;
+    for entry in gemdota_assets::tsv::rows(text) {
+        let [trigger, subject, system, cp_str, kind, status, reason] = entry.cols.as_slice() else {
+            return Err(Error::Invalid("points baseline column count"));
+        };
+        if *trigger == "missing" || trigger.is_empty() || subject.is_empty() {
+            return Err(Error::Invalid("points baseline trigger or subject"));
+        }
+        if !system.starts_with("particles/")
+            || !system.ends_with(".vpcf")
+            || system.chars().any(|c| c.is_ascii_uppercase())
+        {
+            return Err(Error::Invalid("points baseline system path"));
+        }
+        let cp = cp_str
+            .parse::<u8>()
+            .map_err(|_| Error::Invalid("points baseline control point"))?;
+        if cp >= 64 {
+            return Err(Error::Invalid("points baseline control point out of range"));
+        }
+        let mut kind_parts = BTreeSet::new();
+        for part in kind.split(',') {
+            if !matches!(part, "count" | "life" | "size") {
+                return Err(Error::Invalid("points baseline kind"));
+            }
+            kind_parts.insert(part);
+        }
+        let canonical_kind = kind_parts.into_iter().collect::<Vec<_>>().join(",");
+        if canonical_kind != *kind {
+            return Err(Error::Invalid("points baseline kind must be sorted unique"));
+        }
+        match *status {
+            "unset" => unset_count += 1,
+            "zero" => zero_count += 1,
+            _ => return Err(Error::Invalid("points baseline status")),
+        }
+        let reason = reason.trim();
+        if reason.len() < 8 || reason == "needs_triage" {
+            return Err(Error::Invalid("points baseline missing or short reason"));
+        }
+        let key = (
+            (*trigger).to_owned(),
+            (*subject).to_owned(),
+            (*system).to_owned(),
+            cp,
+        );
+        if let Some(p) = &prev
+            && *p >= key
+        {
+            return Err(Error::Invalid(
+                "points baseline rows must be strictly sorted and unique",
+            ));
+        }
+        prev = Some(key.clone());
+        if rows
+            .insert(
+                key,
+                PointRow {
+                    kind: canonical_kind,
+                    status: (*status).to_owned(),
+                },
+            )
+            .is_some()
+        {
+            return Err(Error::Duplicate);
+        }
+    }
+    if unset_count != max_unset {
+        return Err(Error::Invalid(
+            "unset count differs from # max_unset: ceiling",
+        ));
+    }
+    if zero_count != max_zero {
+        return Err(Error::Invalid(
+            "zero count differs from # max_zero: ceiling",
+        ));
+    }
+    Ok(PointsTable {
+        max_unset,
+        max_zero,
+        rows,
+    })
 }
 
 struct Counts<'a> {
