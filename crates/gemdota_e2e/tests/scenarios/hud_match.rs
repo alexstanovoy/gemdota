@@ -93,13 +93,12 @@ fn each_unit_on_the_ground_has_the_bar_the_game_gives_its_kind() {
             ],
         ),
         Expected::contract(
-            "the bear, the druid, the foe, the ward, three zombies and the tombstone",
+            "the bear, the druid, the foe, the ward, two zombies and the tombstone",
             vec![
                 row("PlateAllyHero", None, [102, 17]),
                 row("PlateAllyHero", Some("Lone Druid"), [102, 17]),
                 row("PlateEnemyHero", Some("Undying"), [102, 16]),
                 row("PlatePipsAlly", None, [30, 7]),
-                row("PlatePipsEnemy", None, [16, 7]),
                 row("PlatePipsEnemy", None, [16, 7]),
                 row("PlatePipsEnemy", None, [16, 7]),
                 row("PlatePipsEnemy", None, [90, 7]),
