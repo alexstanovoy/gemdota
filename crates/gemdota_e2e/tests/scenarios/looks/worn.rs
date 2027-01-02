@@ -72,10 +72,10 @@ fn heroes_have_about_them_what_their_items_bring() {
             (stage.spell.id, &names),
         );
         for effect in own {
-            // One that only holds others together has no particles of its own.
             let is_drawn = effect.draws.iter().any(|draw| draw.count > 0);
-            let is_holder = effect.root.ends_with("razor_ambient_main.vpcf");
-            hold("it is drawn", is_drawn != is_holder, &effect.root);
+            // It has an arc once a second and for a tenth of one at most, so a picture may miss it.
+            let is_seldom_drawn = effect.root.ends_with("razor_ambient_main.vpcf");
+            hold("it is drawn", is_drawn || is_seldom_drawn, &effect.root);
             let is_set = |point: &&[f32; 3]| point.iter().any(|axis| *axis != 0.0);
             let is_on_body = |[x, y, _]: &[f32; 3]| (x - feet[0]).hypot(y - feet[1]) < 150.0;
             let mut points = effect.points.iter().filter(is_set);
@@ -334,4 +334,459 @@ fn heroes_glow_on_their_pages_as_in_the_game() {
             hold("as on film", is_alike, (name, part.what, lit));
         }
     }
+}
+
+/// The fire of his blades and his body burns on while he lies dead.
+#[test]
+#[ignore = "red: GD-G07-027: his flames go out the moment he dies"]
+fn his_flames_burn_on_while_he_lies_dead() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Cheat;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::alone(HeroId::EMBER_SPIRIT);
+    let alive = stage.screen.drawn("ember_spirit_ambient");
+    expect(
+        (alive, alive > 0),
+        Expected::contract("Ember Spirit burns while alive", (alive, true)),
+    );
+    stage.cheat(Cheat::Suicide);
+    stage.ticks(20);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_EmberSpirit.Death") > 0,
+        Expected::contract("Ember Spirit death is heard", true),
+    );
+    let dead = stage.screen.drawn("ember_spirit_ambient");
+    expect(
+        (dead, dead > 0),
+        Expected::contract(
+            "Ember Spirit ambient flames keep burning on his corpse",
+            (dead, true),
+        ),
+    );
+}
+
+/// A light is around her for each of the two abilities that she always has.
+#[test]
+#[ignore = "red: GD-G12-024: Luna stands without the lights of her blessing and her glaives"]
+fn luna_is_seen_in_her_lights_and_heard_to_attack() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Target;
+    use gemdota_engine::api::Action;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::against(HeroId::LUNA, HeroId::AXE, [300, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.order(Action::Attack(foe));
+    let film = stage.film_ticks(40);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Luna.Attack") > 0,
+        Expected::contract("Luna's attack is heard", true),
+    );
+    let lights = [
+        "luna_ambient_lunar_blessing.vpcf",
+        "luna_ambient_moon_glaive.vpcf",
+    ];
+    let unseen: Vec<&str> = lights.into_iter().filter(|name| !film.saw(name)).collect();
+    expect(
+        unseen,
+        Expected::contract(
+            "Luna draws both her Lunar Blessing and Moon Glaive ambient lights",
+            Vec::<&str>::new(),
+        ),
+    );
+}
+
+/// Runes, Ethereal Blade ghost paint, and respawn fountain light draw whoever is in the match.
+#[test]
+#[ignore = "red: GD-G13-009: generic rune, ghost, and respawn glows are missing when other heroes play"]
+fn a_hero_that_takes_a_rune_is_heard_and_glows_with_it_whoever_is_in_the_match() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, RuneKind, Target};
+    use gemdota_engine::api::Action;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::alone(HeroId::MARS);
+    stage.cheat(Cheat::AllVision { on: true });
+    stage.ticks(2);
+    let mut bare = Vec::new();
+    for (kind, event, glow) in [
+        (
+            RuneKind::AmplifyDamage,
+            "Rune.DD",
+            "rune_doubledamage_owner",
+        ),
+        (RuneKind::Haste, "Rune.Haste", "rune_haste_owner"),
+        (RuneKind::Arcane, "Rune.Arcane", "rune_arcane_owner"),
+        (
+            RuneKind::Invisibility,
+            "Rune.Invis",
+            "status_invisibility_start",
+        ),
+    ] {
+        stage.cheat(Cheat::DemoRune { kind });
+        stage.ticks(20);
+        stage.forget();
+        let rune = stage
+            .world_view()
+            .runes
+            .iter()
+            .find(|rune| rune.kind == kind)
+            .expect("the demo rune on the ground")
+            .id;
+        stage.order(Action::Take(rune));
+        let film = stage.film_ticks(90);
+        stage.expect_heard(&[(event, 1)]);
+        if !film.saw(glow) {
+            bare.push(glow);
+        }
+    }
+    stage.give("item_ethereal_blade");
+    stage.forget();
+    let own = Target::Unit(stage.own().id);
+    stage.cast("item_ethereal_blade", own);
+    let eblade = stage.film_ticks(42);
+    stage.expect_heard(&[
+        ("DOTA_Item.EtherealBlade.Activate", 1),
+        ("DOTA_Item.EtherealBlade.Target", 1),
+    ]);
+    if !eblade.saw("status_effect_ghost.vpcf") {
+        bare.push("status_effect_ghost.vpcf");
+    }
+    stage.cheat(Cheat::Suicide);
+    stage.ticks(10);
+    stage.forget();
+    stage.order(Action::Cheat(Cheat::Respawn));
+    let mut respawn = super::super::bodies::stage::Film::default();
+    for _ in 0..30 {
+        stage.record_ticks(1, &mut respawn);
+        if let Some(hero) = stage
+            .units()
+            .into_iter()
+            .find(|unit| unit.hero == Some(HeroId::MARS))
+        {
+            stage.focus(hero.pos);
+        }
+    }
+    if !respawn.saw("generic_hero_status/respawn") {
+        bare.push("generic_hero_status/respawn");
+    }
+    expect(
+        bare,
+        Expected::contract(
+            "all rune glows, Ethereal Blade ghost coat, and respawn light draw for any hero",
+            Vec::<&str>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-004: the server tells of no effect for Mana Shield, so that no bubble is drawn"]
+fn medusa_wears_the_bubble_of_her_mana_shield_while_she_shoots_and_is_heard() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Target;
+    use gemdota_engine::api::Action;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::against(HeroId::MEDUSA, HeroId::AXE, [500, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.order(Action::Attack(foe));
+    let film = stage.film_ticks(45);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Medusa.Attack") > 0,
+        Expected::contract("Medusa's bow is heard", true),
+    );
+    expect(
+        film.saw("medusa_mana_shield"),
+        Expected::contract("Medusa's Mana Shield bubble draws around her", true),
+    );
+}
+
+/// Whoever is in the state of a Ghost Scepter glows, whichever item put it there.
+#[test]
+#[ignore = "red: GD-G14-007: both rows of modifier_ghost_state are for Crella's Crozier alone"]
+fn ghost_scepter_is_heard_and_paints_its_bearer() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Target;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::alone(HeroId::SVEN);
+    stage.give("item_ghost");
+    stage.forget();
+    stage.cast("item_ghost", Target::None);
+    let film = stage.film_ticks(20);
+    stage.expect_heard(&[("DOTA_Item.GhostScepter.Activate", 1)]);
+    expect(
+        [
+            film.saw("status_effect_ghost.vpcf"),
+            film.saw("items_fx/ghost.vpcf"),
+        ],
+        Expected::contract(
+            "Ghost Scepter draws both its status coat and ghost mist",
+            [true, true],
+        ),
+    );
+}
+
+/// Both Helms light the ground below the creep that they take.
+#[test]
+#[ignore = "red: GD-G16-024: a creep that a Helm of the Overlord takes does not show it"]
+fn a_helm_of_the_overlord_marks_the_creep_it_takes() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{Target, Team};
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::alone(HeroId::SVEN);
+    stage.give("item_helm_of_the_overlord");
+    let creep = stage.summon_unit("npc_dota_neutral_centaur_khan", Team::Neutral, [400, 0]);
+    stage.ticks(20);
+    stage.forget();
+    stage.cast("item_helm_of_the_overlord", Target::Unit(creep));
+    let film = stage.film_ticks(30);
+    stage.expect_heard(&[("DOTA_Item.HotD.Activate", 1)]);
+    expect(
+        stage.wears(creep, "modifier_dominated"),
+        Expected::contract("the creep is dominated", true),
+    );
+    expect(
+        film.saw("helm_of_the_dominator_buff.vpcf"),
+        Expected::contract("the dominated creep wears helm_of_the_dominator_buff", true),
+    );
+}
+
+/// Whom Parasma has poisoned drips with green poison as long as it lasts.
+#[test]
+#[ignore = "red: GD-G16-026: the poison of Parasma is not seen on its victim"]
+fn parasma_shows_its_poison_on_the_victim() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Target;
+    use gemdota_engine::api::Action;
+    use gemdota_testkit::{Expected, expect};
+
+    let phoenix = dotaoss_core::hero_by_key("npc_dota_hero_phoenix").expect("Phoenix");
+    let mut stage = Stage::against(phoenix, HeroId::AXE, [500, 0]);
+    stage.give("item_devastator");
+    stage.ticks(30);
+    stage.forget();
+    let foe = stage.foe().id;
+    stage.order(Action::Attack(Target::Unit(foe)));
+    let mut poisoned = false;
+    let mut parasma_shot = false;
+    let mut witch_debuff = false;
+    for _ in 0..90 {
+        let film = stage.film_ticks(1);
+        parasma_shot |= film.saw("parasma_base.vpcf");
+        witch_debuff |= film.saw("witch_blade_debuff.vpcf");
+        if stage.wears(foe, "modifier_item_witch_blade_slow") {
+            poisoned = true;
+            break;
+        }
+    }
+    stage.order(Action::Hold);
+    let tail = stage.film_ticks(15);
+    witch_debuff |= tail.saw("witch_blade_debuff.vpcf");
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            poisoned,
+            parasma_shot,
+            stage.heard("Hero_Phoenix.Attack") > 0,
+        ),
+        Expected::contract(
+            "Parasma projectile hits and applies modifier_item_witch_blade_slow",
+            (true, true, true),
+        ),
+    );
+    expect(
+        witch_debuff,
+        Expected::contract(
+            "Parasma poison draws witch_blade_debuff on the victim",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G18-032: nothing swirls over the head of whom Telekinesis holds"]
+fn rubick_telekinesis_shows_that_its_target_is_stunned() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Target;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::against(HeroId::RUBICK, HeroId::AXE, [450, 0]);
+    let foe = stage.foe().id;
+    stage.cast("rubick_telekinesis", Target::Unit(foe));
+    let mut held = false;
+    for _ in 0..40 {
+        stage.ticks(1);
+        if stage.wears(foe, "modifier_rubick_telekinesis") {
+            held = true;
+            break;
+        }
+    }
+    expect(held, Expected::contract("Telekinesis holds Axe", true));
+    let film = stage.film_ticks(20);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Rubick.Telekinesis.Target") > 0,
+        Expected::contract("Telekinesis target sound is heard", true),
+    );
+    expect(
+        (
+            stage.wears(foe, "modifier_rubick_telekinesis_stun"),
+            film.saw("generic_stunned"),
+        ),
+        Expected::contract(
+            "Telekinesis target carries its stun modifier and generic_stunned swirl",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G18-015: the golden box of Escape Act is black"]
+fn ringmaster_box_is_of_gold() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Target;
+    use gemdota_testkit::{Expected, expect};
+
+    let ringmaster = dotaoss_core::hero_by_key("npc_dota_hero_ringmaster").expect("Ringmaster");
+    let mut stage = Stage::against(ringmaster, HeroId::AXE, [450, 0]);
+    let own = stage.own().id;
+    stage.cast("ringmaster_the_box", Target::Unit(own));
+    let mut boxed = false;
+    for _ in 0..60 {
+        stage.ticks(1);
+        if stage.wears(own, "modifier_ringmaster_the_box_buff") {
+            boxed = true;
+            break;
+        }
+    }
+    expect(boxed, Expected::contract("Ringmaster enters the box", true));
+    stage.ticks(45);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_RingMaster.Box.Target") > 0,
+        Expected::contract("Escape Act sound is heard", true),
+    );
+    let pos = stage.own().pos;
+    let gold = stage.colored_above(pos, 60, 100, |[r, g, b]| {
+        r > 190 && g > 140 && i32::from(b) < i32::from(r) - 60
+    });
+    expect(
+        (gold, gold > 300),
+        Expected::contract("the closed Escape Act box shines bright gold", (gold, true)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G19-028: whom Shackles hold does not glow"]
+fn whoever_is_shackled_glows() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::Target;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::against(HeroId::SHADOW_SHAMAN, HeroId::PUDGE, [400, 0]);
+    let foe = stage.foe().id;
+    stage.cast("shadow_shaman_shackles", Target::Unit(foe));
+    let film = stage.film_ticks(60);
+    stage.expect_heard(&[("Hero_ShadowShaman.Shackles.Cast", 1)]);
+    expect(
+        film.saw("shadowshaman_shackle"),
+        Expected::contract("Shackles ropes draw", true),
+    );
+    let foe_pos = stage.unit(foe).pos;
+    let glaring = stage.colored_above(foe_pos, 60, 60, |[r, g, b]| r > 230 && g > 190 && b > 150);
+    expect(
+        (glaring, glaring > 1100),
+        Expected::contract(
+            "the shackled victim glows brightly under Shackles",
+            (glaring, true),
+        ),
+    );
+}
+
+/// Tiny carries the tree that he has grabbed, and strikes with it.
+#[test]
+#[ignore = "red: GD-G22-017: the tree that Tiny grabs is nowhere to be seen"]
+fn each_tree_that_tiny_grabs_is_in_his_hand() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, Target, Vec2};
+    use gemdota_engine::api::Action;
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::against(HeroId::TINY, HeroId::AXE, [200, 0]);
+    let grove = stage.own().pos + Vec2::from_ints(0, -150);
+    stage.cheat(Cheat::PlantTree { at: grove });
+    stage.ticks(5);
+    let count_bodies = |stage: &Stage| -> usize {
+        stage
+            .screen
+            .presenter
+            .client()
+            .live_animated_actors()
+            .map(|actor| 1 + actor.staged_wearables.len())
+            .sum()
+    };
+    let before = count_bodies(&stage);
+    stage.forget();
+    stage.cast("tiny_tree_grab", Target::Pos(grove));
+    let grab = stage.film_ticks(34);
+    stage.cheat(Cheat::Dispel {
+        target: Target::None,
+        strong: true,
+        buffs: false,
+    });
+    let foe = Target::Unit(stage.foe().id);
+    stage.order(Action::Attack(foe));
+    let swing = stage.film_ticks(30);
+    stage.expect_heard(&[("Hero_Tiny.Tree.Grab", 1)]);
+    expect(
+        stage.heard("Hero_Tiny_Tree.Attack") > 0,
+        Expected::contract("Tiny strikes with the grabbed tree", true),
+    );
+    let after = count_bodies(&stage);
+    let drawn = grab.saw("tiny_tree_ad") || swing.saw("tiny_tree_ad");
+    expect(
+        (after > before || drawn, before, after, drawn),
+        Expected::contract(
+            "the grabbed tree is rendered in Tiny's hand",
+            (true, before, after, drawn),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G23-023: what glows on a hero goes out as soon as it dies"]
+fn the_glow_of_vengeful_spirit_falls_with_her() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, Target};
+    use gemdota_testkit::{Expected, expect};
+
+    let mut stage = Stage::against(HeroId::VENGEFUL_SPIRIT, HeroId::AXE, [700, 0]);
+    let glow = "hero_vengeful/vengeful_ambient";
+    let alive = stage.film_ticks(10);
+    expect(
+        alive.saw(glow),
+        Expected::contract("Vengeful Spirit glows while alive", true),
+    );
+    let own = Target::Unit(stage.own().id);
+    stage.cheat(Cheat::Destroy { target: own });
+    stage.ticks(20);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard_prefix("vengefulspirit_vng_death") > 0,
+        Expected::contract("Vengeful Spirit death words are heard", true),
+    );
+    let fallen = stage.film_ticks(15);
+    expect(
+        fallen.saw(glow),
+        Expected::contract(
+            "Vengeful Spirit's ambient glow remains on her body as she falls",
+            true,
+        ),
+    );
 }
