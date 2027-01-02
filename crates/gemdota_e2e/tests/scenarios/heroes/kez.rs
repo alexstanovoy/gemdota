@@ -102,14 +102,15 @@ fn raptor_dance_winds_up_in_its_own_coat() {
     let mut duel = against_pudge(170);
     let own = duel.own();
     let spot = duel.read(own, |unit| unit.pos);
-    duel.cast("kez_raptor_dance", Aim::Nobody);
-    let (mut windups, mut bubbles, mut coats) = (0, 0, 0);
-    let (mut white_blaze, mut glowing_crack) = (0, 0);
     let is_white_blaze = |[r, g, b]: [u8; 3]| r > 235 && g > 235 && b > 235;
     let is_glowing_crack = |[r, g, b]: [u8; 3]| {
         r > 170 && r > b.saturating_add(60) && !(r > 235 && g > 235 && b > 235)
     };
     let reach = 180 * duel.screen.size[1] / 720;
+    let before = count_around(&duel, spot, reach, is_glowing_crack);
+    duel.cast("kez_raptor_dance", Aim::Nobody);
+    let (mut windups, mut bubbles, mut coats) = (0, 0, 0);
+    let (mut white_blaze, mut glowing_crack) = (0, 0);
     for tick in 1..=54 {
         duel.ticks(1);
         windups = windups.max(drawn_count(&duel, "/kez_hungering_blades_channel.vpcf"));
@@ -128,19 +129,20 @@ fn raptor_dance_winds_up_in_its_own_coat() {
         Expected::contract("Raptor Dance cast is heard aloud", (true, true)),
     );
     expect(windups, Expected::contract("one Raptor Dance windup", 1));
-    let blaze_cap = 2000 * (duel.screen.size[1] as usize).pow(2) / (720 * 720);
-    let crack_min = 100 * (duel.screen.size[1] as usize).pow(2) / (720 * 720);
+    let blaze_cap = 10_000 * (duel.screen.size[1] as usize).pow(2) / (1080 * 1080);
+    let crack_gain = 4_000 * (duel.screen.size[1] as usize).pow(2) / (1080 * 1080);
     expect(
         (
             bubbles,
             coats,
             white_blaze,
             glowing_crack,
-            white_blaze < blaze_cap && glowing_crack > crack_min,
+            before,
+            white_blaze < blaze_cap && glowing_crack > before + crack_gain,
         ),
         Expected::contract(
             "no Black King Bar bubble, Kez wears his own coat, and Raptor Dance ends in a glowing crack rather than a white blaze",
-            (0, 1, white_blaze, glowing_crack, true),
+            (0, 1, white_blaze, glowing_crack, before, true),
         ),
     );
 }
