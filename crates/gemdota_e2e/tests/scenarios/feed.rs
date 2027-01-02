@@ -1236,6 +1236,44 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
             Client::step(&mut radiant, &mut dire);
         }
 
+        // Sight window 5: respawn Grimstroke in sight and kill Radiant Axe (folded into a
+        // skipped tick below so own-side skipped-tick killer resolution is exercised end-to-end).
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(d_stamp, Action::Cheat(Cheat::Respawn)));
+        for _ in 0..6 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Teleport { at: near_axe }),
+        ));
+        let r_stamp = radiant.frame().presented();
+        radiant.act(Input::Play(
+            r_stamp,
+            Action::Cheat(Cheat::Invulnerable { on: false }),
+        ));
+        for _ in 0..6 {
+            Client::step(&mut radiant, &mut dire);
+        }
+        let axe_id_for_dire = dire
+            .frame()
+            .units()
+            .find(|u| u.observation().hero == Some(HeroId::AXE))
+            .expect("Axe visible to Dire")
+            .observation()
+            .id;
+        let d_stamp = dire.frame().presented();
+        dire.act(Input::Play(
+            d_stamp,
+            Action::Cheat(Cheat::Destroy {
+                target: Target::Unit(axe_id_for_dire),
+            }),
+        ));
+        for _ in 0..12 {
+            Client::step(&mut radiant, &mut dire);
+        }
+
         radiant.act(Input::Leave);
         dire.act(Input::EndTurn);
         radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
@@ -1370,16 +1408,24 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
         ),
     );
 
-    // Fold the second Dire hero death tick into the following tick's `skipped_ticks` on both
-    // streams so both whole-tick and skipped-tick enemy deaths are exercised end-to-end.
+    // Fold the second Dire hero death tick and the Radiant own-hero death tick into their
+    // following ticks' `skipped_ticks` on both streams so skipped-tick enemy and own-hero deaths
+    // are both exercised end-to-end.
     let mut dire_death_indices = Vec::new();
+    let mut radiant_death_indices = Vec::new();
     let mut prev_dire_deaths = 0u16;
+    let mut prev_radiant_deaths = 0u16;
     for (idx, (_, view, events)) in ticks.iter().enumerate() {
-        let deaths = view
+        let dire_deaths = view
             .players
             .iter()
             .find(|p| p.team == Team::Dire)
             .map_or(prev_dire_deaths, |p| p.deaths);
+        let radiant_deaths = view
+            .players
+            .iter()
+            .find(|p| p.team == Team::Radiant)
+            .map_or(prev_radiant_deaths, |p| p.deaths);
         let has_hero_died = events.iter().any(|ev| {
             matches!(
                 ev,
@@ -1389,19 +1435,26 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
                 }
             )
         });
-        if deaths > prev_dire_deaths && has_hero_died {
+        if dire_deaths > prev_dire_deaths && has_hero_died {
             dire_death_indices.push(idx);
         }
-        prev_dire_deaths = deaths;
+        if radiant_deaths > prev_radiant_deaths && has_hero_died {
+            radiant_death_indices.push(idx);
+        }
+        prev_dire_deaths = dire_deaths;
+        prev_radiant_deaths = radiant_deaths;
     }
     expect(
-        dire_death_indices.len() >= 2 && dire_death_indices[1] + 1 < ticks.len(),
+        dire_death_indices.len() >= 2
+            && !radiant_death_indices.is_empty()
+            && dire_death_indices[1] + 1 < ticks.len()
+            && radiant_death_indices[0] + 1 < ticks.len()
+            && dire_death_indices[1] < radiant_death_indices[0],
         Expected::self_check(
-            "recorded match captured at least two Dire hero deaths with a following tick",
+            "recorded match captured two Dire hero deaths and a later Radiant hero death with following ticks",
             true,
         ),
     );
-    let skipped_death_idx = dire_death_indices[1];
     let fold_into_skipped = |stream: &mut Vec<(Tick, WorldView, Vec<EventKind>)>, idx: usize| {
         let (skipped_tick, _, skipped_events) = stream.remove(idx);
         stream[idx]
@@ -1412,8 +1465,13 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
                 events: skipped_events,
             });
     };
-    fold_into_skipped(&mut ticks, skipped_death_idx);
-    fold_into_skipped(&mut scrubbed_ticks, skipped_death_idx);
+    // Fold from higher index first so removing the later tick does not shift the earlier index.
+    let skipped_own_idx = radiant_death_indices[0];
+    let skipped_dire_idx = dire_death_indices[1];
+    fold_into_skipped(&mut ticks, skipped_own_idx);
+    fold_into_skipped(&mut ticks, skipped_dire_idx);
+    fold_into_skipped(&mut scrubbed_ticks, skipped_own_idx);
+    fold_into_skipped(&mut scrubbed_ticks, skipped_dire_idx);
 
     // 4. Prepare real stock Panorama HUD + real stock audio bank (TP + world events).
     let install = Install::open();
@@ -1737,10 +1795,15 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
         .iter()
         .filter(|k| k.victim_hero == Some(HeroId::GRIMSTROKE))
         .count();
+    let axe_killed_by_grimstroke = baseline
+        .kill_feed
+        .iter()
+        .any(|k| k.victim_hero == Some(HeroId::AXE) && k.killer_hero == Some(HeroId::GRIMSTROKE));
     expect(
         (
             !baseline.overhead_names.is_empty(),
             grimstroke_kills >= 2,
+            axe_killed_by_grimstroke,
             baseline
                 .scores
                 .iter()
@@ -1751,8 +1814,8 @@ fn hidden_enemy_player_unit_and_rotating_handles_preserve_recorded_match_present
             !baseline.summons.is_empty(),
         ),
         Expected::self_check(
-            "baseline recorded match exercised overhead names, whole+skipped kill feed, scores, teleport sounds, and latched summons",
-            (true, true, true, true, true, true, true),
+            "baseline recorded match exercised overhead names, whole+skipped enemy and own kill feed, scores, teleport sounds, and latched summons",
+            (true, true, true, true, true, true, true, true),
         ),
     );
 
@@ -2058,6 +2121,160 @@ fn death_watch_clears_across_seek_perspective_switch_and_reconnect_and_resolves_
         Expected::contract(
             "skipped-tick withheld enemy death resolves once even alongside an unseen creep",
             vec![Some(HeroId::GRIMSTROKE)],
+        ),
+    );
+
+    // 5. Own hero killed by a visible enemy with withheld handle on a skipped tick preserves the
+    //    enemy killer and exact chronological order relative to a skipped-tick enemy death.
+    let died_by = |victim: u32, killer: Option<u32>, credited: Option<u32>| EventKind::Died {
+        unit: EntityId::new(victim, 1),
+        killer: killer.map(|k| EntityId::new(k, 1)),
+        denied: false,
+        assists: 0,
+        credited_hero: credited.map(|k| Box::new(EntityId::new(k, 1))),
+        pose: None,
+        audience: None,
+    };
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
+    ingest_tick(&mut app, at(1), base_view(2, None), vec![], |_| {}).unwrap();
+    let mut own_dead = base_view(4, None);
+    own_dead.units.retain(|u| u.id.index() != OWN);
+    own_dead.players[0].deaths = 1;
+    own_dead.players[0].respawn_left = Ticks::new(200);
+    own_dead.players[1].kills = 1;
+    own_dead.skipped_ticks.push(SkippedTick {
+        tick: Tick::new(3),
+        events: vec![died_by(OWN, Some(ENEMY), Some(ENEMY))],
+    });
+    ingest_tick(&mut app, at(3), own_dead, vec![], |_| {}).unwrap();
+    let told: Vec<_> = app
+        .snapshot(at(4))
+        .kills
+        .iter()
+        .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+        .collect();
+    expect(
+        told,
+        Expected::contract(
+            "skipped-tick own death names visible withheld enemy killer",
+            vec![(Some(HeroId::AXE), Some(HeroId::GRIMSTROKE))],
+        ),
+    );
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
+    ingest_tick(&mut app, at(1), base_view(2, None), vec![], |_| {}).unwrap();
+    let mut both_dead = base_view(4, None);
+    both_dead.units.clear();
+    both_dead.players[0].kills = 1;
+    both_dead.players[0].deaths = 1;
+    both_dead.players[0].respawn_left = Ticks::new(200);
+    both_dead.players[1].kills = 1;
+    both_dead.players[1].deaths = 1;
+    both_dead.players[1].respawn_left = Ticks::new(200);
+    both_dead.skipped_ticks.push(SkippedTick {
+        tick: Tick::new(3),
+        events: vec![
+            died_by(ENEMY, Some(OWN), Some(OWN)),
+            died_by(OWN, Some(ENEMY), Some(ENEMY)),
+        ],
+    });
+    ingest_tick(&mut app, at(3), both_dead, vec![], |_| {}).unwrap();
+    let told: Vec<_> = app
+        .snapshot(at(4))
+        .kills
+        .iter()
+        .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+        .collect();
+    expect(
+        told,
+        Expected::contract(
+            "skipped-tick enemy death followed by own death preserves order and killers",
+            vec![
+                (Some(HeroId::GRIMSTROKE), Some(HeroId::AXE)),
+                (Some(HeroId::AXE), Some(HeroId::GRIMSTROKE)),
+            ],
+        ),
+    );
+
+    // 6. Second enemy death in the fog under a rotated handle (e.g. neutrals/Roshan, no killer
+    //    or credit) emits both deaths through ClientApp, while a missing-tick gap refuses a creep.
+    const ENEMY_ROTATED: u32 = 21;
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
+    ingest_tick(&mut app, at(1), base_view(2, None), vec![], |_| {}).unwrap();
+    ingest_tick(
+        &mut app,
+        at(2),
+        after_death(3),
+        vec![died(ENEMY, true)],
+        |_| {},
+    )
+    .unwrap();
+    let mut fog_alive = base_view(4, None);
+    fog_alive.units.retain(|u| u.id.index() != ENEMY);
+    fog_alive.players[0].kills = 1;
+    fog_alive.players[1].deaths = 1;
+    ingest_tick(&mut app, at(3), fog_alive.clone(), vec![], |_| {}).unwrap();
+    let mut fog_dead = fog_alive.clone();
+    fog_dead.tick = Tick::new(5);
+    fog_dead.players[1].deaths = 2;
+    fog_dead.players[1].respawn_left = Ticks::new(200);
+    ingest_tick(
+        &mut app,
+        at(4),
+        fog_dead,
+        vec![died_by(ENEMY_ROTATED, None, None)],
+        |_| {},
+    )
+    .unwrap();
+    let told: Vec<_> = app
+        .snapshot(at(5))
+        .kills
+        .iter()
+        .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+        .collect();
+    expect(
+        told,
+        Expected::contract(
+            "second enemy fog death under rotated handle records both kills",
+            vec![
+                (Some(HeroId::GRIMSTROKE), Some(HeroId::AXE)),
+                (Some(HeroId::GRIMSTROKE), None),
+            ],
+        ),
+    );
+    let mut app = start_app(SyntheticSession::live_seat(rate, Team::Radiant, 1), t0);
+    ingest_tick(&mut app, at(1), base_view(2, None), vec![], |_| {}).unwrap();
+    ingest_tick(
+        &mut app,
+        at(2),
+        after_death(3),
+        vec![died(ENEMY, true)],
+        |_| {},
+    )
+    .unwrap();
+    ingest_tick(&mut app, at(3), fog_alive.clone(), vec![], |_| {}).unwrap();
+    let mut missing_gap = fog_alive;
+    missing_gap.tick = Tick::new(1000);
+    missing_gap.players[1].deaths = 2;
+    missing_gap.players[1].respawn_left = Ticks::new(200);
+    ingest_tick(
+        &mut app,
+        at(4),
+        missing_gap,
+        vec![died(CREEP, false)],
+        |_| {},
+    )
+    .unwrap();
+    let told: Vec<_> = app
+        .snapshot(at(5))
+        .kills
+        .iter()
+        .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+        .collect();
+    expect(
+        told,
+        Expected::contract(
+            "missing-tick gap refuses attributing a lone unseen creep fall to an enemy hero",
+            vec![(Some(HeroId::GRIMSTROKE), Some(HeroId::AXE))],
         ),
     );
 }
