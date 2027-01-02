@@ -876,6 +876,52 @@ fn ledger_subjects() -> BTreeSet<&'static str> {
     subjects
 }
 
+/// How many times `sequel` fires for `key` within `[cast_sample, end_sample)`, matching
+/// `gemdota_engine::sound::desk::Later::waits` for both literal numbers and ability values.
+fn sequel_beats_within(key: &str, sequel: Sequel<'_>, cast_sample: u64, end_sample: u64) -> usize {
+    const MAX_BEATS: usize = 16;
+    let amount_ms = |part: &str| -> Option<u64> {
+        if let Ok(seconds) = part.parse::<u16>() {
+            return Some(u64::from(seconds) * 1000);
+        }
+        dotaoss_core::ability_data(key)?
+            .find(part)
+            .map(|value| u64::from(value.at(0).secs().0))
+    };
+    let amount_count = |part: &str| -> Option<usize> {
+        if let Ok(count) = part.parse::<u16>() {
+            return Some(usize::from(count));
+        }
+        dotaoss_core::ability_data(key)?
+            .find(part)
+            .map(|value| value.at(0).trunc().max(0) as usize)
+    };
+    match sequel {
+        Sequel::Rolls { .. } => usize::from(cast_sample < end_sample),
+        Sequel::After { wait, again } => {
+            let Some(first) = amount_ms(wait) else {
+                return 0;
+            };
+            let (every, count) = match again {
+                Some([every, count]) => {
+                    let (Some(every), Some(count)) = (amount_ms(every), amount_count(count)) else {
+                        return 0;
+                    };
+                    (every, count.min(MAX_BEATS))
+                }
+                None => (0, 1),
+            };
+            (0..count)
+                .filter(|&beat| {
+                    let wait_ms = first.saturating_add(beat as u64 * every);
+                    let at = cast_sample.saturating_add(wait_ms * u64::from(SAMPLE_RATE) / 1000);
+                    at < end_sample
+                })
+                .count()
+        }
+    }
+}
+
 /// Tell the engine of one use of each spell and item there is, as a server would, and hear what
 /// it starts. Driven from the roster and the sound ledger so no active spell or item without a row
 /// is silently skipped.
@@ -942,21 +988,9 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         )
     });
     let result = |label| stock().bindings.result(label);
-    // What a spell does later is heard as well, where that is within the second it is listened to,
-    // and what rolls on is heard from the cast on.
-    let soon = |key: &str| -> Vec<Trigger> {
-        let sequels = stock().bindings.sequels();
-        let soon = sequels.filter_map(|(sequel, role)| {
-            let Sequel::After { wait, .. } = sequel else {
-                return Some(role);
-            };
-            let value = |data: &dotaoss_core::AbilityData| data.find(wait);
-            let value = dotaoss_core::ability_data(key).and_then(value);
-            let seconds = value.map_or(0, |value| value.at(0).secs().0);
-            (seconds < 1000).then_some(role)
-        });
-        soon.collect()
-    };
+    let cast_sample = u64::from(SAMPLE_RATE) / u64::from(rate.per_second());
+    let end = Sample(48_000);
+    let all_sequels: Vec<(Sequel<'_>, Trigger)> = stock().bindings.sequels().collect();
     let gameplay_triggers: Vec<Trigger> = stock()
         .bindings
         .coverage()
@@ -997,13 +1031,23 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         let mut roles = vec![role, Trigger::ItemAlly];
         let results = ["radiant", "hero", "allies", "own"];
         roles.extend(results.into_iter().filter_map(result));
-        roles.extend(soon(key));
         if item {
             roles.push(Trigger::ItemOutcome);
             roles.extend(result("off"));
         }
         let named = |role: Trigger| stock().bindings.events(role, key);
-        let bound: BTreeSet<&str> = roles.into_iter().flat_map(named).collect();
+        let immediate: BTreeSet<&str> = roles.into_iter().flat_map(named).collect();
+        let mut bound: Vec<&str> = immediate.into_iter().collect();
+        for &(sequel, sequel_role) in &all_sequels {
+            let events: Vec<&str> = named(sequel_role).collect();
+            if events.is_empty() {
+                continue;
+            }
+            let beats = sequel_beats_within(key, sequel, cast_sample, end.0);
+            for _ in 0..beats {
+                bound.extend(events.iter().copied());
+            }
+        }
         if bound.is_empty() {
             if is_active {
                 let has_other_row = gameplay_triggers
@@ -1054,7 +1098,6 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
                 .expect("commit the fact");
         })
         .expect("one tick");
-        let end = Sample(48_000);
         track.commit_until(end, &media).expect("commit the samples");
         let ((started, loud), mut endless) = take(&bank, &media, &track, end);
         // What rolls on ends with a later tick, and only one is told here.
@@ -1081,11 +1124,7 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         .keys()
         .copied()
         .filter(|key| !used_no_stock.contains(key))
-        .chain(
-            owed.keys()
-                .copied()
-                .filter(|key| !used_owed.contains(key)),
-        )
+        .chain(owed.keys().copied().filter(|key| !used_owed.contains(key)))
         .collect();
     println!(
         "{} abilities and {} items were told; active skips: {} other-trigger, {} quiet, {} ledger, {} no-stock, {} owed; {} unexplained silent, {} stale excuses",
@@ -1104,6 +1143,26 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         Expected::contract(
             "each starts its stock sounds aloud with none endless, and every active spell or item without a row has an explicit reason or ledger entry",
             (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+        ),
+    );
+}
+
+#[test]
+fn roster_sequel_timing_parses_numeric_waits_and_counts_repeats() {
+    let cast_sample = u64::from(SAMPLE_RATE) / 30;
+    let window = u64::from(SAMPLE_RATE);
+    let dual_breath = Sequel::parse("after:0:fire_delay:2").expect("dual breath sequel");
+    let maledict = Sequel::parse("after:4:4:3").expect("maledict sequel");
+    let call_down = Sequel::parse("after:0:strike_delay:total_strikes").expect("call down sequel");
+    expect(
+        (
+            sequel_beats_within("jakiro_dual_breath", dual_breath, cast_sample, window),
+            sequel_beats_within("witch_doctor_maledict", maledict, cast_sample, window),
+            sequel_beats_within("gyrocopter_call_down", call_down, cast_sample, window),
+        ),
+        Expected::contract(
+            "sequel timing counts repeated beats inside the 1s window and skips multi-second literal waits",
+            (2, 0, 1),
         ),
     );
 }
