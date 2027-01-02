@@ -701,3 +701,32 @@ fn a_pair_of_wards_shows_how_far_the_one_that_is_next_sees() {
         ),
     );
 }
+
+#[test]
+#[ignore = "red: GD-G15-037: the pointer over an ability draws no ring of its range"]
+fn an_ability_under_the_pointer_draws_how_far_it_reaches() {
+    use super::{
+        duel::Duel,
+        hud_heroes::{expect_that, hero, hover, texts},
+    };
+    let mut duel = Duel::alone(hero("ogre_magi"));
+    hover(
+        &mut duel.screen,
+        &["abilities", "Ability0", "AbilityButton"],
+    );
+    let said = texts(duel.screen.ui(), &["Tooltips"])
+        .join(" ")
+        .to_ascii_lowercase();
+    expect_that(
+        &said,
+        said.contains("fireblast"),
+        "Fireblast tooltip is open",
+    );
+    let rings = duel.screen.effects("range_display");
+    let has_fireblast_radius = rings.iter().any(|ring| ring.points[1][0] >= 400.0);
+    expect_that(
+        (rings.len(), has_fireblast_radius),
+        has_fireblast_radius,
+        "hovering Fireblast draws range_display with Fireblast's cast range",
+    );
+}
