@@ -8,8 +8,8 @@ use super::{
 };
 use dotaoss_core::{Behavior, Strike};
 use dotaoss_proto::{
-    AbilityId, AbilityView, DamageKind, EffectId, EntityId, EventKind, Inflictor, ItemId, ItemView,
-    StatusFlags, UnitKind, UnitView, Vec2, WorldView,
+    AbilityId, AbilityView, DamageKind, EffectId, EffectView, EntityId, EventKind, Inflictor,
+    ItemId, ItemView, StatusFlags, UnitKind, UnitView, Vec2, WorldView,
 };
 use gemdota_assets::Trigger;
 use gemdota_engine::api::{
@@ -564,11 +564,17 @@ pub(super) fn has_at_hand(unit: &UnitView, item: ItemId) -> bool {
 }
 
 /// Everything a unit has that does something with each of its blows: what it has learned, what it
-/// carries, and what others have put on it.
+/// carries, and the boons that others have put on it. What is a harm to it does nothing with them.
 fn sweeps_of(unit: &UnitView, book: &Book) -> BTreeSet<Inflictor> {
     let learned = unit.abilities.iter().filter(|held| held.level != Some(0));
     let learned = learned.map(|held| Inflictor::Ability(held.id));
-    let worn = unit.effects.iter().filter_map(|worn| worn.inflictor);
+    let is_boon =
+        |worn: &&EffectView| dotaoss_core::effect_def(worn.id).is_some_and(|def| !def.harmful);
+    let worn = unit
+        .effects
+        .iter()
+        .filter(is_boon)
+        .filter_map(|worn| worn.inflictor);
     let carried = in_pockets(unit).map(|held| Inflictor::Item(held.id));
     let all = learned.chain(carried).chain(worn);
     all.filter(|by| {

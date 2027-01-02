@@ -402,6 +402,45 @@ fn a_modifier_shows_on_each_blow_of_its_bearer_and_on_the_one_that_ends_it() {
     assert_eq!(rows_shown(&mut world, 5), [0, 1]);
 }
 
+/// A creep that burns spreads no fire with its blows. Who carries a boon does what it says, whether
+/// the one who laid it is in sight or not.
+#[test]
+fn a_blow_does_what_its_striker_was_given_and_not_what_a_foe_has_put_on_it() {
+    let shows = |name: &str, by: &str, caster: Option<EntityId>| {
+        let mut world = rehearsal(&[["blow", by, "out", "0=target"]]);
+        let inflictor = AbilityId::from_key(by).map(Inflictor::Ability);
+        let laid = EffectView {
+            caster,
+            inflictor,
+            ..worn(name, 1)
+        };
+        let units = || {
+            vec![
+                unit(HERO.index(), vec![laid], Vec::new()),
+                creep(UnitKind::CreepMelee),
+            ]
+        };
+        world.tick(units(), Vec::new(), false);
+        world.tick(units(), vec![blow(HERO, OTHER, false)], false);
+        world.tick(units(), Vec::new(), false);
+        rows_shown(&mut world, 2).len()
+    };
+    for caster in [Some(OTHER), None] {
+        assert_eq!(
+            shows("_jakiro_liquid_fire_burn", "jakiro_liquid_fire", caster),
+            0,
+            "a burn of {caster:?}"
+        );
+    }
+    for caster in [Some(HERO), None] {
+        assert_eq!(
+            shows("_magnataur_empower", "magnataur_empower", caster),
+            1,
+            "a boon of {caster:?}"
+        );
+    }
+}
+
 #[test]
 fn what_goes_off_by_itself_is_with_its_bearer_and_what_mends_with_whom_it_mends() {
     let mut world = rehearsal(&[
