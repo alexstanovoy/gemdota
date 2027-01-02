@@ -1472,3 +1472,157 @@ mod chromium {
         );
     }
 }
+
+#[test]
+fn tab_goes_through_chen_and_the_centaur_he_has_converted() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::hero,
+    };
+    use dotaoss_proto::{DemoUnit, NeutralId, Team};
+    let mut duel = Duel::alone(hero("chen"));
+    let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(300, 100);
+    let khan_id = NeutralId::from_key("npc_dota_neutral_centaur_khan").expect("centaur khan");
+    duel.cheat(Cheat::SpawnUnit {
+        unit: DemoUnit::Neutral { id: khan_id },
+        team: Team::Neutral,
+        at: spot,
+    });
+    duel.ticks(20);
+    let khan = duel
+        .units(|u| {
+            u.template
+                .and_then(|t| t.key())
+                .is_some_and(|k| k.contains("neutral_centaur_khan"))
+                .then_some(u.id)
+        })
+        .into_iter()
+        .next()
+        .expect("Centaur Khan");
+    duel.screen.forget();
+    let slot = duel
+        .read(duel.own(), |u| {
+            u.abilities.iter().position(|a| {
+                dotaoss_core::ability_def(a.id).is_some_and(|d| d.key == "chen_holy_persuasion")
+            })
+        })
+        .expect("Holy Persuasion slot");
+    duel.screen.order(Action::Cast(
+        AbilitySlot::new(slot as u8).expect("slot"),
+        Target::Unit(khan),
+    ));
+    let mut persuasion_drawn = 0;
+    for _ in 0..40 {
+        duel.ticks(1);
+        persuasion_drawn = persuasion_drawn.max(duel.screen.drawn("chen_holy_persuasion"));
+    }
+    let _ = Aim::Nobody;
+    expect_that(
+        persuasion_drawn,
+        persuasion_drawn > 0,
+        "Holy Persuasion effect is drawn on the converted centaur",
+    );
+    duel.expect_heard(&[("Hero_Chen.HolyPersuasionEnemy", 1)]);
+
+    let now = at(duel.screen.now);
+    duel.screen
+        .presenter
+        .input(now, Input::SelectAll { with_hero: true })
+        .expect("select all controllable units");
+    let held = duel
+        .screen
+        .presenter
+        .match_snapshot(now)
+        .selected_units
+        .to_vec();
+    expect_that(
+        &held,
+        held.contains(&khan),
+        "converted Centaur Khan joins Select All",
+    );
+    let mut visited = Vec::new();
+    for _ in 0..held.len() {
+        let now = at(duel.screen.now);
+        duel.screen
+            .presenter
+            .input(now, Input::CycleSelected)
+            .expect("cycle selection");
+        duel.ticks(4);
+        visited.push(
+            duel.screen
+                .presenter
+                .match_snapshot(at(duel.screen.now))
+                .selected_unit,
+        );
+    }
+    let visits_of_khan = visited.iter().filter(|&&u| u == Some(khan)).count();
+    expect(
+        visits_of_khan,
+        Expected::contract("Tab visits the converted Centaur Khan exactly once", 1),
+    );
+}
+
+/// Selecting Lone Druid's Spirit Bear displays its proper name "SPIRIT BEAR" in the HUD header.
+#[test]
+fn a_selected_spirit_bear_is_named_spirit_bear() {
+    use super::hud_heroes::unit_name;
+    let _gpu = super::gpu_permit();
+    let mut screen = filmed_demo("npc_dota_hero_lone_druid");
+    if named(&screen, "bear").is_empty() {
+        cast(&mut screen, "lone_druid_spirit_bear", |_| Target::None);
+    }
+    let bear = *named(&screen, "bear").first().expect("Spirit Bear");
+    let now = at(screen.now);
+    let stamp = screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    give(&mut screen, Input::Select(stamp, bear));
+    wait(&mut screen, 10);
+    expect(
+        unit_name(screen.ui()).to_ascii_uppercase(),
+        Expected::contract(
+            "selected Spirit Bear HUD name reads SPIRIT BEAR",
+            "SPIRIT BEAR".to_owned(),
+        ),
+    );
+}
+
+/// Changing the Hero Demo hero drops the former hero from the left-edge body list, while Arc
+/// Warden's Tempest Double and Lone Druid's Spirit Bear each show their own body rows.
+#[test]
+fn changing_hero_drops_the_former_hero_from_the_body_list_and_companions_keep_their_rows() {
+    use super::hud_heroes::unit_name;
+    use dotaoss_proto::HeroId;
+    let _gpu = super::gpu_permit();
+    let mut meepo = filmed_demo("npc_dota_hero_meepo");
+    tap(&mut meepo, "F1", BARE);
+    let rows_before = count(&meepo, row, 6);
+    meepo.act(Action::Setup(Cheat::DemoChangeHero { hero: HeroId::AXE }));
+    wait(&mut meepo, 25);
+    tap(&mut meepo, "F1", BARE);
+    let rows_after = count(&meepo, row, 6);
+    let after_name = unit_name(meepo.ui()).to_ascii_uppercase();
+    drop(meepo);
+
+    let mut arc = filmed_demo("npc_dota_hero_arc_warden");
+    call_double(&mut arc);
+    let arc_rows = count(&arc, row, 6);
+    drop(arc);
+
+    let mut druid = filmed_demo("npc_dota_hero_lone_druid");
+    if named(&druid, "bear").is_empty() {
+        cast(&mut druid, "lone_druid_spirit_bear", |_| Target::None);
+    }
+    let druid_rows = count(&druid, row, 6);
+
+    expect(
+        (rows_before, rows_after, after_name, arc_rows, druid_rows),
+        Expected::contract(
+            "Change My Hero clears Meepo's rows when switching to Axe, and Tempest Double & Spirit Bear each have their own body row",
+            (5, 0, "AXE".to_owned(), 2, 2),
+        ),
+    );
+}
