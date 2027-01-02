@@ -94,8 +94,7 @@ fn a_poison_attack_with_a_shard_shows_the_loss_of_armour() {
         debuff = debuff.max(exact_drawn(&duel, "viper_poison_debuff"));
         armor_mark = armor_mark.max(exact_drawn(&duel, "medallion_of_courage"));
     }
-    let attack_heard =
-        duel.screen.heard("hero_viper.attack") > 0 || duel.screen.heard("Hero_Viper.Attack") > 0;
+    let attack_heard = duel.screen.heard("hero_viper.attack") > 0;
     expect(
         (
             attack > 0,
