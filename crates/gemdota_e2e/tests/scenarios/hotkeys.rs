@@ -892,3 +892,94 @@ fn every_key_that_is_offered_is_pressed_in_a_test_here() {
         Expected::contract("each of the keys once", (71, tested.collect())),
     );
 }
+
+#[test]
+#[ignore = "red: GD-G05-019: Bedlam and Terrorize have the same key on them"]
+fn each_of_her_abilities_has_a_key_of_its_own() {
+    use super::{duel::Duel, hud_heroes::expect_that};
+    use dotaoss_proto::Target;
+    let mut duel = Duel::against(HeroId::DARK_WILLOW, HeroId::AXE, [400, 0]);
+    let foe = duel.foe.expect("enemy Axe");
+    duel.screen.forget();
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    duel.ticks(40);
+    expect_that(
+        (
+            duel.screen.heard("Hero_DarkWillow.Attack"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_DarkWillow.Attack") > 0 && duel.screen.peak() > 0.05,
+        "Dark Willow attacks",
+    );
+    let ui = duel.screen.ui();
+    let keys: Vec<String> = (0..8)
+        .filter_map(|slot| {
+            let button = ui.resolve(ui.root(), &format!("Ability{slot}")).ok()?;
+            let text = ui.resolve(button, "HotkeyText").ok()?;
+            (ui.is_panel_shown(button) && ui.is_panel_shown(text))
+                .then(|| ui.panel(text).ok()?.text.clone())
+                .flatten()
+        })
+        .collect();
+    expect(
+        keys,
+        Expected::contract(
+            "Dark Willow's five abilities bind to Q, W, E, D, R",
+            ["Q", "W", "E", "D", "R"].map(str::to_owned).to_vec(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-020: the key of Terrorize starts Bedlam, and no key starts Terrorize"]
+fn the_key_of_terrorize_does_not_start_bedlam() {
+    use super::duel::Duel;
+    let mut duel = Duel::against(HeroId::DARK_WILLOW, HeroId::AXE, [900, 0]);
+    duel.screen.forget();
+    let press_once = |screen: &mut Screen, code: &str| {
+        for down in [true, false] {
+            screen.key(code, BARE, down);
+            screen.settle();
+        }
+    };
+    duel.screen.presenter.client_mut().drain_host_commands();
+    press_once(&mut duel.screen, "KeyR");
+    duel.ticks(15);
+    let by_r = duel.screen.heard("Hero_DarkWillow.WispStrike.Cast");
+    let r_aimed_spell = duel
+        .screen
+        .presenter
+        .client_mut()
+        .drain_host_commands()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            gemdota_present::HostCommand::SetCursor(kind) => Some(kind),
+            _ => None,
+        })
+        .next_back()
+        .is_some_and(|c| {
+            matches!(
+                c,
+                gemdota_assets::CursorKind::Spell
+                    | gemdota_assets::CursorKind::SpellEnemy
+                    | gemdota_assets::CursorKind::SpellWalk
+            )
+        });
+    press_once(&mut duel.screen, "Escape");
+    duel.ticks(5);
+    press_once(&mut duel.screen, "KeyD");
+    duel.ticks(15);
+    let after_d = duel.screen.heard("Hero_DarkWillow.WispStrike.Cast");
+    expect(
+        (
+            by_r,
+            r_aimed_spell,
+            after_d - by_r,
+            duel.screen.peak() > 0.05,
+        ),
+        Expected::contract(
+            "R aims Terrorize without triggering Bedlam, while D casts Bedlam once",
+            (0, true, 1, true),
+        ),
+    );
+}
