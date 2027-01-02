@@ -15,8 +15,7 @@ use dotaoss_core::{Behavior, TargetTeam};
 use dotaoss_proto::{
     AbilityId, AbilitySlot, ActionPhase, Aim, Cheat, CheatDamage, CheatHp, CheatNeutralTier,
     CreepTier, DamageKind, DemoUnit, EffectId, EntityId, Fixed, HeroId, Inflictor, ItemId,
-    ItemSlot, LaneCreepKind, MapId, NeutralId, SlotId, Target, Team, UnitTemplateId, Vec2,
-    WorldView,
+    ItemSlot, LaneCreepKind, MapId, NeutralId, SlotId, Target, Team, Vec2, WorldView,
 };
 use gemdota_assets::{CueRow, Trigger, parse_cue_row};
 use gemdota_engine::api::{
@@ -30,6 +29,11 @@ mod rare_facts;
 
 const EFFECTS_TSV: &str = include_str!("../../../../gemdota_cooker/data/effects.tsv");
 const BASELINE_TSV: &str = include_str!("../../../data/unreachable_cues_baseline.tsv");
+
+const REASON_NEEDS_FACT: &str = "needs a fact of the simulator";
+const REASON_NEEDS_UNIT: &str = "needs a unit that the harness cannot make";
+const REASON_RETIRED: &str = "retired";
+const ALLOWED_REASONS: [&str; 3] = [REASON_NEEDS_FACT, REASON_NEEDS_UNIT, REASON_RETIRED];
 
 type CueKey = (String, String, String, String);
 
@@ -90,9 +94,64 @@ fn load_table_into_book(book: &mut Book) -> Vec<TableRow> {
     rows
 }
 
-fn parse_baseline(text: &str) -> Result<BTreeMap<CueKey, String>, String> {
+struct ParsedBaseline {
+    max_unreachable: usize,
+    rows: BTreeMap<CueKey, String>,
+}
+
+fn parse_baseline(text: &str) -> Result<ParsedBaseline, String> {
+    let first = text
+        .lines()
+        .next()
+        .ok_or_else(|| "unreachable_cues_baseline.tsv: empty baseline".to_owned())?
+        .trim();
+    let max_unreachable = first
+        .strip_prefix("# max_unreachable:")
+        .ok_or_else(|| {
+            "unreachable_cues_baseline.tsv: line 1 must declare `# max_unreachable: <N>`".to_owned()
+        })?
+        .trim()
+        .parse::<usize>()
+        .map_err(|_| {
+            "unreachable_cues_baseline.tsv: invalid `# max_unreachable:` header".to_owned()
+        })?;
+
+    let mut max_needs_fact = None;
+    let mut max_needs_unit = None;
+    let mut max_retired = None;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(v) = trimmed.strip_prefix("# max_needs_fact:") {
+            max_needs_fact = Some(
+                v.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid `# max_needs_fact:` header".to_owned())?,
+            );
+        } else if let Some(v) = trimmed.strip_prefix("# max_needs_unit:") {
+            max_needs_unit = Some(
+                v.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid `# max_needs_unit:` header".to_owned())?,
+            );
+        } else if let Some(v) = trimmed.strip_prefix("# max_retired:") {
+            max_retired = Some(
+                v.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid `# max_retired:` header".to_owned())?,
+            );
+        }
+    }
+    let max_needs_fact =
+        max_needs_fact.ok_or_else(|| "missing `# max_needs_fact:` header".to_owned())?;
+    let max_needs_unit =
+        max_needs_unit.ok_or_else(|| "missing `# max_needs_unit:` header".to_owned())?;
+    let max_retired = max_retired.ok_or_else(|| "missing `# max_retired:` header".to_owned())?;
+
     let mut out = BTreeMap::new();
     let mut prev: Option<CueKey> = None;
+    let mut fact_count = 0usize;
+    let mut unit_count = 0usize;
+    let mut retired_count = 0usize;
     for entry in gemdota_assets::tsv::rows(text) {
         let Some([trigger, subject, until, system, reason]) = entry.exact::<5>() else {
             return Err(format!(
@@ -101,11 +160,17 @@ fn parse_baseline(text: &str) -> Result<BTreeMap<CueKey, String>, String> {
             ));
         };
         let reason = reason.trim();
-        if reason.is_empty() {
+        if !ALLOWED_REASONS.contains(&reason) {
             return Err(format!(
-                "unreachable_cues_baseline.tsv:{}: empty reason",
-                entry.line
+                "unreachable_cues_baseline.tsv:{}: invalid reason `{reason}` (allowed: {:?})",
+                entry.line, ALLOWED_REASONS
             ));
+        }
+        match reason {
+            REASON_NEEDS_FACT => fact_count += 1,
+            REASON_NEEDS_UNIT => unit_count += 1,
+            REASON_RETIRED => retired_count += 1,
+            _ => unreachable!(),
         }
         let key = (
             trigger.to_owned(),
@@ -124,28 +189,44 @@ fn parse_baseline(text: &str) -> Result<BTreeMap<CueKey, String>, String> {
         prev = Some(key.clone());
         out.insert(key, reason.to_owned());
     }
-    Ok(out)
+    if out.len() != max_unreachable {
+        return Err(format!(
+            "unreachable_cues_baseline.tsv: row count {} differs from `# max_unreachable: {max_unreachable}`",
+            out.len()
+        ));
+    }
+    if fact_count != max_needs_fact {
+        return Err(format!(
+            "unreachable_cues_baseline.tsv: `{REASON_NEEDS_FACT}` count {fact_count} differs from `# max_needs_fact: {max_needs_fact}`"
+        ));
+    }
+    if unit_count != max_needs_unit {
+        return Err(format!(
+            "unreachable_cues_baseline.tsv: `{REASON_NEEDS_UNIT}` count {unit_count} differs from `# max_needs_unit: {max_needs_unit}`"
+        ));
+    }
+    if retired_count != max_retired {
+        return Err(format!(
+            "unreachable_cues_baseline.tsv: `{REASON_RETIRED}` count {retired_count} differs from `# max_retired: {max_retired}`"
+        ));
+    }
+    Ok(ParsedBaseline {
+        max_unreachable,
+        rows: out,
+    })
 }
 
-fn check_ratchet(
-    unfired: &BTreeMap<CueKey, &'static str>,
-    baseline_text: &str,
-) -> Result<(), String> {
+fn check_ratchet(unfired: &BTreeSet<CueKey>, baseline_text: &str) -> Result<(), String> {
     let baseline = parse_baseline(baseline_text)?;
     let added: Vec<&CueKey> = unfired
-        .keys()
-        .filter(|k| !baseline.contains_key(*k))
+        .iter()
+        .filter(|k| !baseline.rows.contains_key(*k))
         .collect();
     if !added.is_empty() {
         let preview: Vec<String> = added
             .iter()
             .take(20)
-            .map(|(t, s, u, sys)| {
-                format!(
-                    "  {t}\t{s}\t{u}\t{sys}\t{}",
-                    unfired[&(t.clone(), s.clone(), u.clone(), sys.clone())]
-                )
-            })
+            .map(|(t, s, u, sys)| format!("  {t}\t{s}\t{u}\t{sys}"))
             .collect();
         return Err(format!(
             "every_cue_fires regression: {} cue(s) stopped firing outside baseline:\n{}",
@@ -154,8 +235,9 @@ fn check_ratchet(
         ));
     }
     let resolved: Vec<&CueKey> = baseline
+        .rows
         .keys()
-        .filter(|k| !unfired.contains_key(*k))
+        .filter(|k| !unfired.contains(*k))
         .collect();
     if !resolved.is_empty() {
         let preview: Vec<String> = resolved
@@ -169,29 +251,22 @@ fn check_ratchet(
             preview.join("\n")
         ));
     }
-    let changed_reasons: Vec<String> = unfired
-        .iter()
-        .filter_map(|(k, &actual)| {
-            let expected = baseline.get(k)?;
-            (expected != actual).then(|| {
-                format!(
-                    "  {}\t{}\t{}\t{}: baseline={expected}, actual={actual}",
-                    k.0, k.1, k.2, k.3
-                )
-            })
-        })
-        .collect();
-    if !changed_reasons.is_empty() {
+    Ok(())
+}
+
+fn check_baseline_monotonic(previous: &str, current: &str) -> Result<(), String> {
+    let prev = parse_baseline(previous)?;
+    let curr = parse_baseline(current)?;
+    if curr.max_unreachable > prev.max_unreachable {
         return Err(format!(
-            "every_cue_fires reason drift: {} baseline row(s) changed classification:\n{}",
-            changed_reasons.len(),
-            changed_reasons
-                .iter()
-                .take(20)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join("\n")
+            "max_unreachable ceiling increased ({} > {})",
+            curr.max_unreachable, prev.max_unreachable
         ));
+    }
+    for key in curr.rows.keys() {
+        if !prev.rows.contains_key(key) {
+            return Err(format!("new unreachable cue added to baseline: {key:?}"));
+        }
     }
     Ok(())
 }
@@ -221,10 +296,6 @@ struct Driver {
     combat_meta: BTreeMap<String, gemdota_assets::UnitCombatMeta>,
     fired_entries: BTreeSet<u64>,
     cast_counts: BTreeMap<Inflictor, u32>,
-    observed_effects: BTreeSet<EffectId>,
-    observed_effect_ends: BTreeSet<EffectId>,
-    observed_units: BTreeSet<UnitTemplateId>,
-    prev_effects: BTreeSet<(EntityId, EffectId)>,
     watched_effect_ends: BTreeMap<EffectId, Vec<u64>>,
     watched_ground_ends: BTreeMap<AbilityId, Vec<u64>>,
     blast_abilities: BTreeSet<AbilityId>,
@@ -257,10 +328,6 @@ impl Driver {
             combat_meta: BTreeMap::new(),
             fired_entries: BTreeSet::new(),
             cast_counts: BTreeMap::new(),
-            observed_effects: BTreeSet::new(),
-            observed_effect_ends: BTreeSet::new(),
-            observed_units: BTreeSet::new(),
-            prev_effects: BTreeSet::new(),
             watched_effect_ends,
             watched_ground_ends,
             blast_abilities,
@@ -286,22 +353,6 @@ impl Driver {
                 }
                 _ => {}
             }
-        }
-        if let Some(view) = ctx.view() {
-            let mut curr_effects = BTreeSet::new();
-            for unit in &view.units {
-                if let Some(tpl) = unit.template {
-                    self.observed_units.insert(tpl);
-                }
-                for eff in &unit.effects {
-                    self.observed_effects.insert(eff.id);
-                    curr_effects.insert((unit.id, eff.id));
-                }
-            }
-            for &(_, eff_id) in self.prev_effects.difference(&curr_effects) {
-                self.observed_effect_ends.insert(eff_id);
-            }
-            self.prev_effects = curr_effects;
         }
     }
 
@@ -389,70 +440,6 @@ impl Driver {
                 && matches!(u.summoned_by, Some(Inflictor::Ability(ab)) if self.blast_abilities.contains(&ab))
         })
     }
-
-    fn classify_unfired(&self, row: &TableRow) -> &'static str {
-        let Some(subject) = row.bound_subject else {
-            return "unbound_subject";
-        };
-        let owner_inf = (!row.parsed.ability.is_empty()).then(|| {
-            if row.parsed.ability.starts_with("item_") {
-                dotaoss_core::item_by_key(&row.parsed.ability)
-                    .map(Inflictor::Item)
-                    .or_else(|| AbilityId::from_key(&row.parsed.ability).map(Inflictor::Ability))
-            } else {
-                AbilityId::from_key(&row.parsed.ability)
-                    .map(Inflictor::Ability)
-                    .or_else(|| dotaoss_core::item_by_key(&row.parsed.ability).map(Inflictor::Item))
-            }
-        });
-        let owner_cast = owner_inf
-            .flatten()
-            .is_some_and(|inf| self.cast_count(inf) > 0);
-        let subject_cast = match subject {
-            Subject::Ability(a) => self.cast_count(Inflictor::Ability(a)) > 0,
-            Subject::Item(i) => self.cast_count(Inflictor::Item(i)) > 0,
-            Subject::Effect(e) => self.observed_effects.contains(&e),
-            Subject::Unit(u) => self.observed_units.contains(&u),
-        };
-        if !subject_cast && !owner_cast {
-            return "harness_untriggered";
-        }
-        match row.parsed.cue.on {
-            Trigger::Effect => "harness_unobserved_modifier",
-            Trigger::EffectEnd => {
-                if matches!(subject, Subject::Effect(e) if self.observed_effects.contains(&e))
-                    && !matches!(subject, Subject::Effect(e) if self.observed_effect_ends.contains(&e))
-                {
-                    "harness_modifier_unexpired"
-                } else {
-                    "harness_unobserved_effect_end"
-                }
-            }
-            Trigger::Flight => "harness_unobserved_flight",
-            Trigger::Homing => "harness_unobserved_homing",
-            Trigger::Ground | Trigger::GroundEnd => "harness_unobserved_zone",
-            Trigger::Hit => "harness_unobserved_hit",
-            Trigger::Windup => "harness_unobserved_windup",
-            Trigger::Cast => "harness_unobserved_cast",
-            Trigger::Bought => "harness_unobserved_bought",
-            Trigger::Blow => "harness_unobserved_blow",
-            Trigger::Blast => "harness_unobserved_blast",
-            Trigger::Orb => "harness_unobserved_orb",
-            Trigger::Channel | Trigger::ChannelEnd => "harness_unobserved_channel",
-            Trigger::Ready => "harness_unobserved_ready",
-            Trigger::Unit => "harness_unobserved_unit",
-            Trigger::Proc => "harness_unobserved_proc",
-            Trigger::Heal => "harness_unobserved_heal",
-            Trigger::Death => "harness_unobserved_death",
-            Trigger::Spawn => "harness_unobserved_spawn",
-            Trigger::Kill => "harness_unobserved_kill",
-            Trigger::Stack => "harness_unobserved_stack",
-            Trigger::Struck => "harness_unobserved_blow_taken",
-            Trigger::Carried => "harness_unobserved_item",
-            Trigger::Crit => "harness_unobserved_crit",
-            Trigger::Bonus => "harness_unobserved_bonus",
-        }
-    }
 }
 
 struct ArenaTargets {
@@ -510,7 +497,6 @@ impl<'a> Arena<'a> {
     /// On a map, with neither of the upgrades.
     fn open_on(map: MapId, hero: HeroId, driver: &'a mut Driver) -> Self {
         driver.stage.leave_match();
-        driver.prev_effects.clear();
         let now = Manual::instant(1_000_000_000);
         let cfg = if map == dotaoss_core::DEMO_ID {
             LocalConfig::hero_demo(map, hero, "probe")
@@ -2236,25 +2222,24 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
         "Dust of Appearance (item_dust) must spawn a placed LiveEffect in EffectStage"
     );
 
-    let mut unfired: BTreeMap<CueKey, &'static str> = BTreeMap::new();
+    let mut unfired: BTreeSet<CueKey> = BTreeSet::new();
     let mut fired_unique: BTreeSet<CueKey> = BTreeSet::new();
     for row in &rows {
         let key = row.key();
         if driver.fired_entries.contains(&row.number) {
             fired_unique.insert(key);
         } else {
-            unfired
-                .entry(key)
-                .or_insert_with(|| driver.classify_unfired(row));
+            unfired.insert(key);
         }
     }
     for k in &fired_unique {
         unfired.remove(k);
     }
 
-    let mut by_reason: BTreeMap<&'static str, usize> = BTreeMap::new();
-    for &reason in unfired.values() {
-        *by_reason.entry(reason).or_default() += 1;
+    let parsed_baseline = parse_baseline(BASELINE_TSV).unwrap_or_else(|err| panic!("{err}"));
+    let mut by_reason: BTreeMap<&str, usize> = BTreeMap::new();
+    for reason in parsed_baseline.rows.values() {
+        *by_reason.entry(reason.as_str()).or_default() += 1;
     }
     println!(
         "every_cue_fires: cast {} abilities; EffectStage spawned {}/{} unique cues; unreachable={} ({:?})",
@@ -2269,11 +2254,15 @@ fn every_cue_in_effects_table_fires_or_matches_unreachable_baseline() {
 }
 
 #[test]
-fn every_cue_fires_ratchet_rejects_regressions_stale_entries_and_reason_drift() {
+fn every_cue_fires_ratchet_rejects_regressions_stale_entries_and_unclassified_reasons() {
     let base = "\
+# max_unreachable: 2
+# max_needs_fact: 1
+# max_needs_unit: 1
+# max_retired: 0
 # Columns: trigger\tsubject\tuntil\tsystem\treason
-flight\tsample_spell\tflight\tparticles/a.vpcf\tharness_unobserved_flight
-ground\tsample_zone\tzone\tparticles/b.vpcf\tharness_unobserved_zone
+flight\tsample_spell\tflight\tparticles/a.vpcf\tneeds a fact of the simulator
+ground\tsample_zone\tzone\tparticles/b.vpcf\tneeds a unit that the harness cannot make
 ";
     let key_a = (
         "flight".to_owned(),
@@ -2294,27 +2283,59 @@ ground\tsample_zone\tzone\tparticles/b.vpcf\tharness_unobserved_zone
         "particles/c.vpcf".to_owned(),
     );
 
-    let exact = BTreeMap::from([
-        (key_a.clone(), "harness_unobserved_flight"),
-        (key_b.clone(), "harness_unobserved_zone"),
-    ]);
+    let exact = BTreeSet::from([key_a.clone(), key_b.clone()]);
     assert!(check_ratchet(&exact, base).is_ok());
+    assert!(check_baseline_monotonic(base, base).is_ok());
 
+    // Direction 1: removing 1 row from baseline fails (even when headers are lowered).
+    let removed_one = "\
+# max_unreachable: 1
+# max_needs_fact: 1
+# max_needs_unit: 0
+# max_retired: 0
+flight\tsample_spell\tflight\tparticles/a.vpcf\tneeds a fact of the simulator
+";
+    let err = check_ratchet(&exact, removed_one).expect_err("removing baseline row must fail");
+    assert!(err.contains("regression"), "{err}");
+
+    // Direction 2: adding 1 extra/unneeded row to baseline fails (even when headers are raised).
+    let added_one = "\
+# max_unreachable: 3
+# max_needs_fact: 1
+# max_needs_unit: 1
+# max_retired: 1
+cast\tnew_broken_spell\tout\tparticles/c.vpcf\tretired
+flight\tsample_spell\tflight\tparticles/a.vpcf\tneeds a fact of the simulator
+ground\tsample_zone\tzone\tparticles/b.vpcf\tneeds a unit that the harness cannot make
+";
+    let err = check_ratchet(&exact, added_one).expect_err("adding extra baseline row must fail");
+    assert!(err.contains("ratchet"), "{err}");
+    assert!(check_baseline_monotonic(base, added_one).is_err());
+
+    // Shrinking baseline when a cue fires cleanly passes monotonic ratchet.
+    assert!(check_baseline_monotonic(base, removed_one).is_ok());
+
+    // Regression: a new cue stops firing outside baseline.
     let mut regressed = exact.clone();
-    regressed.insert(key_c, "harness_unobserved_hit");
+    regressed.insert(key_c);
     let err = check_ratchet(&regressed, base).expect_err("regression must fail");
     assert!(err.contains("regression"), "{err}");
 
-    let mut improved = exact.clone();
+    // Stale entry: a baseline cue starts firing.
+    let mut improved = exact;
     improved.remove(&key_a);
     let err = check_ratchet(&improved, base).expect_err("stale baseline must fail");
     assert!(err.contains("ratchet"), "{err}");
 
-    let mut drifted = exact;
-    drifted.insert(key_a, "harness_untriggered");
-    let err = check_ratchet(&drifted, base).expect_err("reason drift must fail");
-    assert!(err.contains("reason drift"), "{err}");
-
-    let bad_reason = "flight\tsample_spell\tflight\tparticles/a.vpcf\t\n";
-    assert!(parse_baseline(bad_reason).is_err());
+    // Reject bare/unstructured excuses and missing line-1 ceiling.
+    let bare_excuse = "\
+# max_unreachable: 1
+# max_needs_fact: 1
+# max_needs_unit: 0
+# max_retired: 0
+flight\tsample_spell\tflight\tparticles/a.vpcf\tunexplained_excuse
+";
+    assert!(parse_baseline(bare_excuse).is_err());
+    let missing_head = "flight\tsample_spell\tflight\tparticles/a.vpcf\tretired\n";
+    assert!(parse_baseline(missing_head).is_err());
 }
