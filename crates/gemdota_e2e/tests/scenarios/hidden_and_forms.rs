@@ -629,3 +629,382 @@ mod chromium {
         );
     }
 }
+
+#[test]
+fn a_hexed_hero_is_a_pig_that_is_heard_and_then_himself_again() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::BLOODSEEKER, HeroId::AXE, [450, 0]);
+    stage.give("item_sheepstick");
+    stage.forget();
+    let foe = stage.foe().id;
+    stage.cast("item_sheepstick", Target::Unit(foe));
+    stage.ticks(40);
+    stage.expect_aloud(0.05);
+    let cast = stage.screen.presenter.client().cast();
+    let pig_form = cast.drawn_form(foe).is_some();
+    let pig_seq = cast.sequence(foe).map(str::to_owned);
+    expect(
+        (
+            pig_form,
+            pig_seq.as_deref(),
+            stage.heard("DOTA_Item.Sheepstick.Activate") > 0,
+        ),
+        Expected::contract(
+            "Scythe of Vyse turns the foe into a pig with pig_idle and plays its activation sound",
+            (true, Some("pig_idle"), true),
+        ),
+    );
+    stage.cheat(Cheat::Dispel {
+        target: Target::Unit(foe),
+        strong: true,
+        buffs: false,
+    });
+    stage.ticks(150);
+    let restored = stage
+        .screen
+        .presenter
+        .client()
+        .cast()
+        .drawn_form(foe)
+        .is_none();
+    expect(
+        restored,
+        Expected::contract("dispelling hex restores the hero's own body", true),
+    );
+}
+
+/// The ground is seen through the spirit, bent as by glass.
+#[test]
+#[ignore = "red: GD-G07-018: the Ancestral Spirit is a solid cyan body"]
+fn the_ancestral_spirit_is_a_ghost_that_one_sees_through() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(HeroId::ELDER_TITAN);
+    let spot = stage.spot([400, 0]);
+    stage.cast("elder_titan_ancestral_spirit", Target::Pos(spot));
+    let mut spirit_pos = None;
+    for _ in 0..60 {
+        stage.ticks(1);
+        if let Some(unit) = stage.unit_by_key("npc_dota_elder_titan_ancestral_spirit") {
+            spirit_pos = Some(unit.pos);
+            break;
+        }
+    }
+    expect(
+        spirit_pos.is_some(),
+        Expected::contract("the Ancestral Spirit spawns", true),
+    );
+    stage.ticks(45);
+    stage.expect_heard(&[("Hero_ElderTitan.AncestralSpirit.Spawn", 1)]);
+    let pos = stage
+        .unit_by_key("npc_dota_elder_titan_ancestral_spirit")
+        .expect("Ancestral Spirit in sight")
+        .pos;
+    let solid = stage.colored_above(pos, 120, 70, |[r, g, b]| r < 110 && g > 200 && b > 170);
+    expect(
+        (solid, solid < 400),
+        Expected::contract(
+            "the Ancestral Spirit is translucent rather than a solid cyan shape",
+            (solid, true),
+        ),
+    );
+}
+
+/// Lina bursts into flames when slain by enemies.
+#[test]
+fn lina_burns_up_as_she_is_slain() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{CheatHp, CheatVitals};
+
+    let mut stage = Stage::alone(HeroId::LINA);
+    let own_id = stage.own().id;
+    let at = stage.spot([150, 0]);
+    stage.cheat(Cheat::CreateCreeps { enemy: true, at });
+    let low_hp = CheatHp::new((stage.own().max_hp * 2 / 100).max(1)).expect("low hp");
+    stage.cheat(Cheat::SetVitals {
+        target: Target::Unit(own_id),
+        vitals: CheatVitals::Hp(low_hp),
+    });
+    stage.forget();
+    let mut flames = false;
+    for _ in 0..30 {
+        let film = stage.film_ticks(10);
+        flames |= film.saw("lina_death");
+        if stage.screen.presenter.client().cast().active_corpse_count() > 0 {
+            break;
+        }
+    }
+    let tail = stage.film_ticks(30);
+    flames |= tail.saw("lina_death");
+    let cries = stage
+        .heard_events()
+        .iter()
+        .filter(|(_, event)| event.contains("_death_"))
+        .count();
+    stage.expect_aloud(0.05);
+    expect(
+        (cries, flames),
+        Expected::contract(
+            "Lina cries out once as she is slain and burns up in lina_death",
+            (1, true),
+        ),
+    );
+}
+
+/// A wolf that falls turns into a man on its way to the ground.
+#[test]
+#[ignore = "red: GD-G12-013: Lycan falls as a man from the first moment, though he is a wolf"]
+fn a_wolf_that_falls_turns_back_into_lycan_on_the_way() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::LYCAN, HeroId::AXE, [500, 0]);
+    let own = stage.own().id;
+    stage.cast("lycan_shapeshift", Target::None);
+    stage.ticks(60);
+    stage.forget();
+    stage.cheat(Cheat::Suicide);
+    let film = stage.film_ticks(90);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard_prefix("lycan_lycan_death_") > 0,
+        Expected::contract("Lycan's last words are heard", true),
+    );
+    expect(
+        (
+            film.played(own, "die_forward_transform"),
+            film.saw("lycan_shapeshift_death_fwd.vpcf"),
+        ),
+        Expected::contract(
+            "a falling wolf plays die_forward_transform and draws lycan_shapeshift_death_fwd",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-013: nothing hides Meepo in the ground, and a mound that has no sequences is not drawn"]
+fn meepo_petrify_puts_him_under_a_mound_where_he_is_heard_to_dig() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::AbilityListIndex;
+
+    let mut stage = Stage::demo(HeroId::MEEPO);
+    stage.give("item_ultimate_scepter");
+    stage.cheat(Cheat::Wtf { on: true });
+    let slot = AbilityListIndex::new(0).expect("a slot");
+    stage.cheat(Cheat::LearnAbility { slot });
+    stage.ticks(30);
+    stage.forget();
+    let own = stage.own().id;
+    let body_drawn = |stage: &Stage| {
+        stage
+            .screen
+            .presenter
+            .client()
+            .actor_pose_palette(own)
+            .is_some()
+    };
+    let stood = body_drawn(&stage);
+    stage.cast("meepo_petrify", Target::None);
+    let film = stage.film_ticks(45);
+    let is_hidden = !body_drawn(&stage);
+    stage.expect_heard(&[("Hero_Meepo.Petrify.Cast", 1)]);
+    expect(
+        (stood, film.saw("meepo_burrow")),
+        Expected::contract(
+            "Meepo stood before and earth flies up as he digs",
+            (true, true),
+        ),
+    );
+    expect(
+        (film.saw("meepo_burrow_model"), is_hidden),
+        Expected::contract(
+            "a burrow mound is drawn while Meepo himself is hidden underground",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-017: what a hero wears overhead stays there while he is disguised, and gives him away"]
+fn monkey_king_in_disguise_has_no_flare_above_him_when_he_is_heard_to_change() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::MONKEY_KING, HeroId::AXE, [200, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.order(Action::Attack(foe));
+    let mut has_mastery = false;
+    for _ in 0..400 {
+        stage.ticks(1);
+        if !stage.effects("monkey_king_quad_tap_overhead").is_empty() {
+            has_mastery = true;
+            break;
+        }
+    }
+    expect(
+        has_mastery,
+        Expected::contract("four blows activate Jingu Mastery overhead", true),
+    );
+    stage.order(Action::Stop);
+    stage.ticks(30);
+    stage.forget();
+    let place = stage.own().pos;
+    let is_golden = |[r, g, b]: [u8; 3]| r > 180 && g > 130 && b < 110 && r > b + 90;
+    let plain = stage.colored_above(place, 330, 60, is_golden);
+    stage.cast("monkey_king_mischief", Target::None);
+    stage.ticks(60);
+    let disguised = stage.colored_above(place, 330, 60, is_golden);
+    stage.expect_heard(&[("Hero_MonkeyKing.Transform.On", 1)]);
+    expect(
+        (plain > 100, disguised < 20, plain, disguised),
+        Expected::contract(
+            "Jingu Mastery flare burns before Mischief and is hidden while disguised",
+            (true, true, plain, disguised),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G14-010: nothing tells of the swap back, so ReplicateEnd never starts"]
+fn morphling_is_heard_and_seen_to_turn_back() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::MORPHLING, HeroId::AXE, [350, 0]);
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("morphling_replicate", foe);
+    stage.ticks(40);
+    expect(
+        (stage.heard("Hero_Morphling.Replicate"), stage.own().hero),
+        Expected::contract(
+            "Morphling replicates Axe and plays Replicate sound",
+            (1, Some(HeroId::MORPHLING)),
+        ),
+    );
+    stage.cast("morphling_morph_replicate", Target::None);
+    stage.ticks(30);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Morphling.ReplicateEnd"),
+        Expected::contract("reverting from Morph plays Hero_Morphling.ReplicateEnd", 1),
+    );
+}
+
+fn hero_dies_in_effect(hero: HeroId, words_prefix: &str, system: &str) {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(hero, HeroId::AXE, [400, 0]);
+    stage.forget();
+    stage.cheat(Cheat::Suicide);
+    let film = stage.film_ticks(50);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard_prefix(words_prefix),
+        Expected::contract("hero death voice line plays once", 1),
+    );
+    expect(
+        (system, film.saw(system)),
+        Expected::contract("hero death particle system draws", (system, true)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G15-023: Oracle dies as any other body"]
+fn oracle_goes_back_to_the_stars_as_he_dies() {
+    let hero = dotaoss_core::hero_by_key("npc_dota_hero_oracle").expect("Oracle");
+    hero_dies_in_effect(hero, "oracle_orac_death", "oracle_death.vpcf");
+}
+
+#[test]
+#[ignore = "red: GD-G15-022: Outworld Destroyer dies as any other body"]
+fn outworld_destroyer_goes_up_in_smoke_as_he_dies() {
+    hero_dies_in_effect(
+        HeroId::OBSIDIAN_DESTROYER,
+        "outworld_destroyer_odest_death",
+        "obsidian_death_swap.vpcf",
+    );
+}
+
+/// Nobody hears the wings of a bird that is inside of an egg.
+#[test]
+#[ignore = "red: GD-G16-014: the wings of Phoenix flap on inside of its egg"]
+fn no_wings_are_heard_from_inside_the_egg() {
+    use super::bodies::stage::Stage;
+
+    let phoenix = dotaoss_core::hero_by_key("npc_dota_hero_phoenix").expect("Phoenix");
+    let mut stage = Stage::against(phoenix, HeroId::AXE, [600, 0]);
+    stage.cast("phoenix_supernova", Target::None);
+    let begin = stage.film_ticks(20);
+    expect(
+        (
+            begin.saw("phoenix_supernova_egg.vpcf"),
+            stage.heard("Hero_Phoenix.SuperNova.Begin"),
+        ),
+        Expected::contract("Supernova egg draws and begin sound plays", (true, 1)),
+    );
+    stage.forget();
+    stage.ticks(120);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Phoenix.Flap"),
+        Expected::contract(
+            "Phoenix wings do not flap while hidden inside Supernova egg",
+            0,
+        ),
+    );
+}
+
+/// A Hex on the enemy first shows that another body has other bones.
+#[test]
+#[ignore = "red: GD-G19-041: whom Fowl Play saves keeps his own body instead of a chicken's"]
+fn shadow_shaman_cheats_death_as_a_chicken() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{CheatHp, CheatVitals};
+
+    let mut stage = Stage::against(HeroId::SHADOW_SHAMAN, HeroId::PUDGE, [400, 0]);
+    let own = stage.own().id;
+    let foe = stage.foe().id;
+    let bones = |stage: &Stage, id| {
+        stage
+            .screen
+            .presenter
+            .client()
+            .actor_pose_palette(id)
+            .map_or(0, |pose| pose.len())
+    };
+    let [hero_bones, foe_bones] = [bones(&stage, own), bones(&stage, foe)];
+    stage.cast("shadow_shaman_voodoo", Target::Unit(foe));
+    stage.ticks(20);
+    expect(
+        bones(&stage, foe) != foe_bones,
+        Expected::contract("hexing the foe swaps its skeleton to a chicken", true),
+    );
+    stage.ticks(120);
+    let at = stage.spot([120, 60]);
+    stage.cheat(Cheat::CreateCreeps { enemy: true, at });
+    let vitals = CheatVitals::Hp(CheatHp::of::<1>());
+    for _ in 0..90 {
+        if !stage.own().effects.is_empty() {
+            break;
+        }
+        stage.cheat(Cheat::SetVitals {
+            target: Target::Unit(own),
+            vitals,
+        });
+        stage.ticks(1);
+    }
+    stage.ticks(10);
+    let labels = stage.labels();
+    stage.expect_aloud(0.05);
+    expect(
+        labels.iter().any(|label| label == "hexed"),
+        Expected::contract("Fowl Play labels Shadow Shaman HEXED", true),
+    );
+    let after_bones = bones(&stage, own);
+    expect(
+        (after_bones != hero_bones, after_bones, hero_bones),
+        Expected::contract(
+            "Fowl Play transforms Shadow Shaman into a chicken body",
+            (true, after_bones, hero_bones),
+        ),
+    );
+}
