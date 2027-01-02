@@ -108,3 +108,101 @@ fn full_archive_census_preserves_authored_markers_and_panorama_bindings() {
             .is_some()
     );
 }
+
+#[test]
+#[ignore = "red: GD-G16-047: a voice clip outside any mix group fails the stack instead of playing silence"]
+fn phoenix_may_be_told_to_move_over_and_over() {
+    use crate::support::Install;
+    use std::sync::Arc;
+
+    let install = Install::open();
+    let mut read = |p: &str| install.read(p);
+    let mut cooker = Cooker::default();
+    cooker
+        .load(&mut read, "soundevents/soundevents_manifest.vrman")
+        .unwrap();
+    cooker
+        .load(
+            &mut read,
+            "soundevents/voscripts/game_sounds_vo_phoenix.vsndevts",
+        )
+        .unwrap();
+    let book =
+        Arc::new(Book::read(&mut read, "scripts/talker/response_rules_phoenix.vrr").unwrap());
+    let routing = Routing::read(
+        &read("scripts/soundmixers.txt").unwrap(),
+        Some(&read("sounds/graphs/__main__.vmix_c").unwrap()),
+    )
+    .unwrap();
+    let events: Vec<&str> = book
+        .events()
+        .filter(|name| cooker.graph.event_definition(name).is_some())
+        .collect();
+    let bank = Arc::new(Catalog::compile(&cooker.graph, routing, events).unwrap());
+    let mut media = Media::new(8 << 20);
+    for clip in bank.clips() {
+        media
+            .insert(clip, Clip::pcm(SAMPLE_RATE, 1, vec![0.25; 480]).unwrap())
+            .unwrap();
+    }
+    let mut engine = AudioEngine::new(
+        Arc::clone(&bank),
+        Epoch::default(),
+        Perspective::Player { seat: 1, team: 0 },
+        Seed {
+            match_id: 1,
+            perspective: 1,
+        },
+        Sample(0),
+        AudioTime::default(),
+    );
+    let book_id = engine.register_book(book).unwrap();
+    let speaker = Follow {
+        subject: Subject {
+            name: 1,
+            generation: 1,
+        },
+        attachment: 0,
+    };
+    let mut view = View::default();
+    view.emitters.insert(
+        speaker,
+        Emitter {
+            local: true,
+            class: "npc_dota_hero_phoenix".into(),
+            ..Default::default()
+        },
+    );
+    engine.project(Epoch::default(), view).unwrap();
+
+    let mut cries = 0usize;
+    let mut at_sample = 0u64;
+    for order in 0..40u64 {
+        let req = Request {
+            epoch: Epoch::default(),
+            key: Key {
+                occurrence: order + 1,
+                ..Default::default()
+            },
+            at: Time::Game(engine.clock().game_at(Sample(at_sample))),
+            audience: Audience::Player(1),
+            source: Some(Source::Follow(speaker)),
+        };
+        let query = Query {
+            speaker: Speaker::Unit(speaker.subject),
+            book: book_id,
+            concept: "TLK_DOTA_MOVE",
+            facts: &[("classname", "npc_dota_hero_phoenix")],
+            muted: false,
+            interrupt: false,
+        };
+        if engine.respond(req, query).unwrap().is_some() {
+            cries += 1;
+        }
+        at_sample += 5 * u64::from(SAMPLE_RATE);
+        engine
+            .advance(Sample(at_sample), &media)
+            .expect("an unroutable clip should play as silence, not fail the stack");
+    }
+    assert!(cries > 0, "Phoenix answers move orders");
+}
