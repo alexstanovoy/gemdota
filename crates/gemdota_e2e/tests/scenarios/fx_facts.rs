@@ -322,3 +322,654 @@ fn a_killing_blow_shows_where_its_victim_stood_and_by_what_it_was() {
         ),
     );
 }
+
+fn hero_by(key: &str) -> dotaoss_proto::HeroId {
+    dotaoss_core::hero_by_key(key).unwrap_or_else(|| panic!("stock hero {key}"))
+}
+
+fn dist_xy(point: [f32; 3], pos: Vec2) -> f32 {
+    (point[0] - pos.x.to_f32()).hypot(point[1] - pos.y.to_f32())
+}
+
+#[test]
+#[ignore = "red: GD-G01-018: nothing starts the flash when Aphotic Shield absorbs a blow"]
+fn an_aphotic_shield_flashes_as_it_takes_a_blow() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{DamageKind, HeroId};
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_abaddon"), HeroId::AXE, [500, 0]);
+    let own = stage.own().id;
+    let foe = stage.foe().id;
+    stage.order(Action::Hold);
+    stage.select(foe);
+    stage.order(Action::Hold);
+    stage.select(own);
+    stage.ticks(4);
+    stage.forget();
+    stage.cast("abaddon_aphotic_shield", Target::Unit(own));
+    let shield_film = stage.film_ticks(15);
+    let hp_before = stage.own().hp;
+    let abaddon_pos = stage.own().pos;
+    stage.hit_by_foe(60, DamageKind::Pure);
+    let hit_film = stage.film_ticks(15);
+    let change = stage.own().hp - hp_before;
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            change >= 0,
+            shield_film.saw("abaddon_aphotic_shield.vpcf"),
+            stage.heard("Hero_Abaddon.AphoticShield.Cast") > 0,
+        ),
+        Expected::contract(
+            "Aphotic Shield absorbs the blow and its shield effect and sound run",
+            (true, true, true),
+        ),
+    );
+    let flash = hit_film.saw("abaddon_aphotic_shield_hit.vpcf");
+    let placed = hit_film
+        .points_of("abaddon_aphotic_shield_hit.vpcf")
+        .iter()
+        .any(|pts| dist_xy(pts[0], abaddon_pos) < 80.0 && (pts[1][0] - 64.0).abs() < 1.0);
+    expect(
+        (flash, placed),
+        Expected::contract(
+            "abaddon_aphotic_shield_hit draws with CP0 on Abaddon and CP1 radius 64",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G01-019: Borrowed Time heal leaves CP1 at the origin instead of on the attacker"]
+fn a_blow_that_borrowed_time_turns_into_health_is_seen_to() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{DamageKind, HeroId};
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_abaddon"), HeroId::AXE, [500, 0]);
+    let own = stage.own().id;
+    stage.set_hp(own, 1_500);
+    stage.ticks(4);
+    stage.forget();
+    stage.cast("abaddon_borrowed_time", Target::None);
+    let cast_film = stage.film_ticks(20);
+    let hp_before = stage.own().hp;
+    let abaddon_pos = stage.own().pos;
+    let attacker_pos = stage.foe().pos;
+    stage.hit_by_foe(300, DamageKind::Pure);
+    let hit_film = stage.film_ticks(20);
+    let change = stage.own().hp - hp_before;
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            change >= 250,
+            cast_film.saw("abaddon_borrowed_time.vpcf"),
+            stage.heard("Hero_Abaddon.BorrowedTime") > 0,
+        ),
+        Expected::contract(
+            "Borrowed Time turns the blow into health with its aura and sound",
+            (true, true, true),
+        ),
+    );
+    let heal = hit_film.saw("abaddon_borrowed_time_heal.vpcf");
+    let aimed = hit_film
+        .points_of("abaddon_borrowed_time_heal.vpcf")
+        .iter()
+        .any(|pts| dist_xy(pts[0], abaddon_pos) < 80.0 && dist_xy(pts[1], attacker_pos) < 80.0);
+    expect(
+        (heal, aimed),
+        Expected::contract(
+            "abaddon_borrowed_time_heal draws with CP0 on Abaddon and CP1 on the attacker",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G01-008: Mana Break sparks without antimage_blade_hit on the blow"]
+fn mana_that_a_blow_burns_throws_sparks() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_antimage"), HeroId::AXE, [140, 0]);
+    let foe = stage.foe().id;
+    let mana_before = stage.foe().mana;
+    stage.order(Action::Attack(Target::Unit(foe)));
+    let film = stage.film_ticks(52);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.foe().mana < mana_before,
+            stage.heard("Hero_Antimage.Attack") > 0,
+        ),
+        Expected::contract("Anti-Mage strikes Axe and burns mana", (true, true)),
+    );
+    expect(
+        (
+            film.saw("generic_manaburn.vpcf"),
+            film.saw("antimage_blade_hit"),
+        ),
+        Expected::contract(
+            "Mana Break draws both generic_manaburn sparks and antimage_blade_hit",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G01-005: no row binds the sound of Mana Break"]
+fn an_attack_that_breaks_mana_is_heard_to() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_antimage"), HeroId::AXE, [140, 0]);
+    let foe = stage.foe().id;
+    let mana_before = stage.foe().mana;
+    stage.order(Action::Attack(Target::Unit(foe)));
+    stage.ticks(62);
+    let blows = stage.heard("Hero_Antimage.Attack");
+    stage.expect_aloud(0.05);
+    expect(
+        (stage.foe().mana < mana_before, blows > 1),
+        Expected::contract(
+            "Anti-Mage lands multiple mana-burning attacks",
+            (true, true),
+        ),
+    );
+    expect(
+        stage.heard("Hero_Antimage.ManaBreak"),
+        Expected::contract("Mana Break sound plays on each mana-burning hit", blows),
+    );
+}
+
+#[test]
+fn arc_warden_bursts_as_he_dies() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::alone(HeroId::ARC_WARDEN);
+    let stood = stage.own().pos;
+    stage.cheat(Cheat::Suicide);
+    let film = stage.film_ticks(60);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard_prefix("arc_warden_") > 0,
+        Expected::contract("Arc Warden's death line is heard", true),
+    );
+    let near = film
+        .points_of("arc_warden_death")
+        .iter()
+        .any(|pts| dist_xy(pts[0], stood) < 60.0);
+    expect(
+        (
+            film.saw("arc_warden_death"),
+            film.copies("arc_warden_death"),
+            near,
+        ),
+        Expected::contract(
+            "Arc Warden bursts once with arc_warden_death where he stood",
+            (true, 1, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G02-003: Flux starts the Tempest Double system on top of Arc Warden's own"]
+fn his_own_flux_has_not_the_look_of_a_double() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(HeroId::ARC_WARDEN, HeroId::SVEN, [300, -500]);
+    let foe = stage.foe().id;
+    let own = stage.own().id;
+    stage.select(foe);
+    stage.order(Action::Hold);
+    stage.select(own);
+    stage.ticks(10);
+    stage.forget();
+    stage.cast("arc_warden_flux", Target::Unit(foe));
+    let film = stage.film_ticks(40);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_ArcWarden.Flux.Cast") > 0,
+            stage.heard("Hero_ArcWarden.Flux.Target") > 0,
+        ),
+        Expected::contract("Flux cast and target sounds are heard", (true, true)),
+    );
+    expect(
+        (
+            film.copies("arc_warden_flux_tgt.vpcf"),
+            film.copies("arc_warden_flux_tempest_tgt.vpcf"),
+        ),
+        Expected::contract(
+            "Arc Warden's own Flux starts only arc_warden_flux_tgt and not the double's",
+            (1, 0),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-002: no burst and no sound when spiderlings hatch"]
+fn spiderlings_burst_out_of_a_dead_victim_and_are_heard() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{CheatHitDamage, DamageKind, HeroId};
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_broodmother"), HeroId::AXE, [450, 0]);
+    let foe = stage.foe().id;
+    stage.cast("broodmother_spawn_spiderlings", Target::Unit(foe));
+    stage.ticks(40);
+    stage.forget();
+    stage.cheat(Cheat::Hit {
+        target: Target::Unit(foe),
+        amount: CheatHitDamage::new(99_999).expect("killing blow"),
+        kind: DamageKind::Pure,
+        attributed: true,
+    });
+    let film = stage.film_ticks(15);
+    stage.expect_aloud(0.05);
+    expect(
+        stage
+            .unit_by_key("npc_dota_broodmother_spiderling")
+            .is_some(),
+        Expected::contract("spiderlings hatch from the slain victim", true),
+    );
+    expect(
+        (
+            film.saw("broodmother_spiderlings_spawn"),
+            stage.heard("Hero_Broodmother.SpawnSpiderlings") > 0,
+        ),
+        Expected::contract(
+            "hatching spiderlings draw their spawn burst and play SpawnSpiderlings",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-021: no row names the light in which neutral camp creeps spawn"]
+fn the_creeps_of_a_camp_come_up_in_a_light() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, UnitKind};
+
+    const MIDDLE: i32 = 9216;
+    let camp = Vec2::from_ints(4649 + MIDDLE, -3699 + MIDDLE);
+    let nearby = Vec2::from_ints(4650 + MIDDLE, -4500 + MIDDLE);
+    let mut stage = Stage::in_practice(HeroId::SVEN);
+    stage.cheat(Cheat::StartGame);
+    stage.cheat(Cheat::SetGameTime {
+        seconds: CheatGameTime::new(150).expect("noon"),
+    });
+    stage.cheat(Cheat::Teleport { at: nearby });
+    stage.focus(camp);
+    stage.ticks(20);
+    stage.forget();
+    stage.cheat(Cheat::SpawnNeutrals);
+    let film = stage.film_ticks(64);
+    let creeps = stage
+        .units()
+        .into_iter()
+        .filter(|unit| unit.kind == UnitKind::CreepNeutral)
+        .count();
+    expect(
+        creeps > 0,
+        Expected::contract("neutral creeps spawn into the watched camp", true),
+    );
+    expect(
+        film.saw("radiant_creep_spawn.vpcf"),
+        Expected::contract("spawning camp creeps draw radiant_creep_spawn", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-024: Spectre and Spirit Breaker die without their own death effects"]
+fn spectre_and_spirit_breaker_die_each_in_an_effect_of_their_own() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut own_stage = Stage::alone(HeroId::SPECTRE);
+    own_stage.cheat(Cheat::Suicide);
+    let own_film = own_stage.film_ticks(30);
+    own_stage.expect_heard(&[("Hero_Spectre.Death", 1)]);
+
+    let mut foe_stage = Stage::against(HeroId::SVEN, HeroId::SPIRIT_BREAKER, [500, 0]);
+    let foe = foe_stage.foe().id;
+    foe_stage.cheat(Cheat::Destroy {
+        target: Target::Unit(foe),
+    });
+    let foe_film = foe_stage.film_ticks(30);
+    foe_stage.expect_aloud(0.05);
+
+    let missed: Vec<&str> = [
+        ("spectre_death.vpcf", own_film.saw("spectre_death.vpcf")),
+        (
+            "spirit_breaker_death.vpcf",
+            foe_film.saw("spirit_breaker_death.vpcf"),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(effect, drawn)| (!drawn).then_some(effect))
+    .collect();
+    expect(
+        missed,
+        Expected::contract(
+            "both an own hero and an enemy hero draw their own death effects",
+            Vec::<&str>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G22-009: Tiny dies without his size-four rumble"]
+fn tiny_falls_apart_into_rubble() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::alone(HeroId::TINY);
+    stage.cheat(Cheat::Suicide);
+    let film = stage.film_ticks(60);
+    let rubble = film.drawn("tiny04_death");
+    let rumble = stage.heard("Hero_Tiny.Death_04");
+    expect(
+        (rubble > 0, rumble > 0, rubble, rumble),
+        Expected::contract(
+            "max-level Tiny bursts into tiny04_death rubble with Hero_Tiny.Death_04",
+            (true, true, rubble, rumble),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G22-010: Terrorblade dies without his flames"]
+fn terrorblade_burns_up_as_he_dies() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(hero_by("npc_dota_hero_terrorblade"));
+    stage.cheat(Cheat::Suicide);
+    let film = stage.film_ticks(60);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Terrorblade.Death") > 0,
+        Expected::contract("Terrorblade's death sound is heard", true),
+    );
+    expect(
+        film.saw("terrorblade_death"),
+        Expected::contract("Terrorblade bursts into terrorblade_death flames", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G22-027: turret spawn sparks fly at Tinker instead of where turrets land"]
+fn turrets_stand_up_in_sparks_where_they_land() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_tinker"), HeroId::AXE, [550, 0]);
+    stage.upgrade(true);
+    stage.upgrade(false);
+    let spot = stage.foe().pos;
+    stage.forget();
+    stage.cast("tinker_deploy_turrets", Target::Pos(spot));
+    let film = stage.film_ticks(105);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Tinker.Turret.Deploy") > 0,
+            stage.heard("Hero_TinkerTurret.Target") > 1,
+            film.saw("tinker_turret_spawn"),
+        ),
+        Expected::contract(
+            "turrets deploy, shoot Axe, and draw tinker_turret_spawn",
+            (true, true, true),
+        ),
+    );
+    let closest = film
+        .points_of("tinker_turret_spawn")
+        .iter()
+        .map(|pts| dist_xy(pts[0], spot))
+        .fold(f32::MAX, f32::min);
+    expect(
+        (closest < 250.0, closest),
+        Expected::contract(
+            "turret spawn sparks appear where the turrets land rather than on Tinker",
+            (true, closest),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G22-032: Reflection mirror glares at Terrorblade instead of at the image"]
+fn reflection_glares_where_the_image_appears() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_terrorblade"), HeroId::AXE, [500, 0]);
+    let own_pos = stage.own().pos;
+    let foe_pos = stage.foe().pos;
+    stage.cast("terrorblade_reflection", Target::Pos(foe_pos));
+    let film = stage.film_ticks(34);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Terrorblade.Reflection"),
+            stage.units().iter().any(|unit| unit.is_illusion),
+            film.saw("terrorblade_mirror_image"),
+        ),
+        Expected::contract(
+            "Reflection sounds once, spawns an illusion, and draws terrorblade_mirror_image",
+            (1, true, true),
+        ),
+    );
+    let nearer_foe = film
+        .points_of("terrorblade_mirror_image")
+        .iter()
+        .any(|pts| dist_xy(pts[0], foe_pos) < dist_xy(pts[0], own_pos));
+    expect(
+        nearer_foe,
+        Expected::contract(
+            "terrorblade_mirror_image appears at the foe's image rather than at Terrorblade",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G23-015: Serpent Wards appear without their spawn fire"]
+fn serpent_wards_rise_out_of_fire() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(
+        hero_by("npc_dota_hero_shadow_shaman"),
+        HeroId::AXE,
+        [450, 0],
+    );
+    let spot = stage.spot([250, 0]);
+    stage.cast("shadow_shaman_mass_serpent_ward", Target::Pos(spot));
+    let film = stage.film_ticks(45);
+    stage.expect_heard(&[("Hero_ShadowShaman.SerpentWard", 1)]);
+    let wards = stage
+        .units()
+        .into_iter()
+        .filter(|unit| {
+            unit.template
+                .and_then(|template| template.key())
+                .is_some_and(|key| key.contains("npc_dota_shadow_shaman_ward"))
+        })
+        .count();
+    expect(wards, Expected::contract("ten Serpent Wards stand", 10));
+    expect(
+        film.saw("shadowshaman_ward_spawn"),
+        Expected::contract("Serpent Wards rise in shadowshaman_ward_spawn fire", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-002: nothing bursts where a Plague Ward is planted"]
+fn a_plague_ward_bursts_out_of_the_ground_as_it_is_heard_to_be_planted() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(hero_by("npc_dota_hero_venomancer"));
+    let spot = stage.spot([300, -40]);
+    stage.cast("venomancer_plague_ward", Target::Pos(spot));
+    let film = stage.film_ticks(30);
+    stage.expect_heard(&[("Hero_Venomancer.Plague_Ward", 1)]);
+    expect(
+        (
+            stage
+                .unit_by_key("npc_dota_venomancer_plague_ward")
+                .is_some(),
+            film.saw("venomancer_ward_cast.vpcf"),
+        ),
+        Expected::contract("Plague Ward is planted and cast arms draw", (true, true)),
+    );
+    expect(
+        film.drawn_whole("venomancer_ward_spawn.vpcf") > 0,
+        Expected::contract(
+            "venomancer_ward_spawn draws whole where the ward bursts",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-011: one Familiar burst plays at Visage and none at his familiars"]
+fn each_familiar_bursts_out_of_the_ground_where_it_is_heard_to_be_summoned() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(hero_by("npc_dota_hero_visage"));
+    let spot = stage.spot([350, -40]);
+    stage.cheat(Cheat::Teleport { at: spot });
+    stage.ticks(20);
+    stage.forget();
+    stage.cast("visage_summon_familiars", Target::None);
+    let film = stage.film_ticks(20);
+    stage.expect_heard(&[("Hero_Visage.SummonFamiliars.Cast", 1)]);
+    let familiars: Vec<_> = stage
+        .units()
+        .into_iter()
+        .filter(|unit| {
+            unit.template
+                .and_then(|template| template.key())
+                .is_some_and(|key| key.starts_with("npc_dota_visage_familiar"))
+        })
+        .collect();
+    expect(
+        familiars.len() >= 2,
+        Expected::contract("Visage summons his familiars", true),
+    );
+    let bursts: Vec<[i32; 2]> = film
+        .points_of("visage_summon_familiars.vpcf")
+        .into_iter()
+        .map(|pts| [pts[0][0].round() as i32, pts[0][1].round() as i32])
+        .collect();
+    let far = familiars
+        .iter()
+        .filter(|fam| {
+            let [fx, fy] = [fam.pos.x.to_int(), fam.pos.y.to_int()];
+            !bursts
+                .iter()
+                .any(|at| (at[0] - fx).abs() + (at[1] - fy).abs() < 60)
+        })
+        .count();
+    expect(
+        (far, bursts),
+        Expected::contract(
+            "each familiar has a summon burst within 60 units of where it spawns",
+            (0, Vec::new()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-015: a bearer of Noxious Plague dies without its spread burst"]
+fn a_bearer_of_the_plague_that_dies_bursts() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(hero_by("npc_dota_hero_venomancer"), HeroId::AXE, [450, 0]);
+    let axe = stage.foe().id;
+    let sven = stage.summon(HeroId::SVEN, true, [600, 100]);
+    stage.cheat(Cheat::LevelBots { count: 29 });
+    stage.ticks(20);
+    stage.forget();
+    stage.cast("venomancer_noxious_plague", Target::Unit(axe));
+    stage.ticks(40);
+    expect(
+        stage.wears(axe, "modifier_venomancer_noxious_plague_primary"),
+        Expected::contract("Axe carries Noxious Plague before dying", true),
+    );
+    stage.cheat(Cheat::Destroy {
+        target: Target::Unit(axe),
+    });
+    let film = stage.film_ticks(26);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Venomancer.NoxiousPlague.Cast"),
+            stage.heard("Hero_Venomancer.NoxiousPlague.Target") >= 1,
+            stage.wears(sven, "modifier_venomancer_noxious_plague_primary"),
+        ),
+        Expected::contract(
+            "Noxious Plague is heard and spreads onto Sven when Axe dies",
+            (1, true, true),
+        ),
+    );
+    expect(
+        film.saw("venomancer_noxious_plague_spread.vpcf"),
+        Expected::contract(
+            "venomancer_noxious_plague_spread draws where Axe dies",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-013: Reincarnation draws nothing where Wraith King fell"]
+fn wraith_king_is_seen_to_rise_where_he_fell() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::HeroId;
+
+    let mut stage = Stage::against(HeroId::WRAITH_KING, HeroId::AXE, [500, 0]);
+    stage.cheat(Cheat::Refresh);
+    stage.ticks(4);
+    stage.forget();
+    stage.cheat(Cheat::Suicide);
+    let film = stage.film_ticks(110);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_SkeletonKing.Reincarnate") > 0,
+        Expected::contract("Reincarnation starts", true),
+    );
+    expect(
+        (
+            film.saw("wraith_king_reincarnate.vpcf"),
+            stage.heard("Hero_SkeletonKing.Reincarnate.Stinger") > 0,
+        ),
+        Expected::contract(
+            "wraith_king_reincarnate draws where he fell and the stinger plays",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-014: no effect goes with the death of Winter Wyvern"]
+fn winter_wyvern_dies_with_a_breath_of_ice_and_a_word() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(hero_by("npc_dota_hero_winter_wyvern"));
+    let own = stage.own().id;
+    stage.cheat(Cheat::Destroy {
+        target: Target::Unit(own),
+    });
+    let film = stage.film_ticks(60);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard_prefix("winter_wyvern_winwyv_death") > 0,
+        Expected::contract("Winter Wyvern's death line is heard", true),
+    );
+    expect(
+        film.saw("wyvern_death"),
+        Expected::contract("wyvern_death draws when Winter Wyvern falls", true),
+    );
+}
