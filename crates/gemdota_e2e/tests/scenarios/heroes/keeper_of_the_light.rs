@@ -8,6 +8,18 @@ fn against_pudge(away: i32) -> Duel {
     Duel::against(HeroId::KEEPER_OF_THE_LIGHT, HeroId::PUDGE, [away, 0])
 }
 
+fn drawn(effect: &gemdota_present::capture::EffectSnapshot) -> u32 {
+    effect.draws.iter().map(|draw| draw.count).sum()
+}
+
+fn drawn_count(duel: &Duel, file: &str) -> usize {
+    duel.screen
+        .effects(file)
+        .into_iter()
+        .filter(|effect| drawn(effect) > 0)
+        .count()
+}
+
 fn watch_peak(duel: &mut Duel, file: &str, ticks: usize) -> (usize, u32) {
     let (mut most_live, mut most_drawn) = (0, 0);
     for _ in 0..ticks {
@@ -32,20 +44,14 @@ fn spirit_form_sends_the_horses_that_are_heard_to_strike() {
     duel.ticks(30);
     duel.screen.forget();
     duel.cast("keeper_of_the_light_illuminate", Aim::Ground([400, 0]));
-    let (mut impact_drawn, mut wave_count) = (0, 0);
+    let (mut impact_count, mut wave_count) = (0, 0);
     for _ in 0..125 {
         duel.ticks(1);
-        impact_drawn = impact_drawn.max(
-            duel.screen
-                .drawn("/keeper_of_the_light_illuminate_impact.vpcf"),
-        );
-        let waves = duel
-            .screen
-            .effects("/keeper_of_the_light_illuminate.vpcf")
-            .into_iter()
-            .filter(|effect| effect.draws.iter().map(|draw| draw.count).sum::<u32>() > 0)
-            .count();
-        wave_count = wave_count.max(waves);
+        impact_count = impact_count.max(drawn_count(
+            &duel,
+            "/keeper_of_the_light_illuminate_impact.vpcf",
+        ));
+        wave_count = wave_count.max(drawn_count(&duel, "/keeper_of_the_light_illuminate.vpcf"));
     }
     expect(
         (
@@ -55,8 +61,8 @@ fn spirit_form_sends_the_horses_that_are_heard_to_strike() {
         Expected::contract("Illuminate impact is heard aloud", (true, true)),
     );
     expect(
-        impact_drawn > 0,
-        Expected::contract("Illuminate impact is drawn", true),
+        impact_count,
+        Expected::contract("one Illuminate impact is drawn", 1),
     );
     expect(
         wave_count,
@@ -69,10 +75,10 @@ fn spirit_form_sends_the_horses_that_are_heard_to_strike() {
 fn a_channelled_illuminate_has_no_spirit_beside_the_keeper() {
     let mut duel = against_pudge(500);
     duel.cast("keeper_of_the_light_illuminate", Aim::Ground([400, 0]));
-    let (mut wave_drawn, mut spirits) = (0, 0);
+    let (mut wave_count, mut spirits) = (0, 0);
     for _ in 0..125 {
         duel.ticks(1);
-        wave_drawn = wave_drawn.max(duel.screen.drawn("/keeper_of_the_light_illuminate.vpcf"));
+        wave_count = wave_count.max(drawn_count(&duel, "/keeper_of_the_light_illuminate.vpcf"));
         spirits = spirits.max(
             duel.screen
                 .effects("/keeper_of_the_light_illuminate_charge_spirit_form.vpcf")
@@ -87,8 +93,8 @@ fn a_channelled_illuminate_has_no_spirit_beside_the_keeper() {
         Expected::contract("Illuminate charge is heard aloud", (true, true)),
     );
     expect(
-        wave_drawn > 0,
-        Expected::contract("the channelled Illuminate wave is drawn", true),
+        wave_count,
+        Expected::contract("one channelled Illuminate wave is drawn", 1),
     );
     expect(
         spirits,
