@@ -1,7 +1,17 @@
 //! What the HUD tells of a whole match: the bars over units of each kind and the feed of kills, on
 //! native Vulkan and in headless Chromium WebGPU, at the places build 7029 was filmed.
-use super::deterministic_capture::{capture_out_dir, native_harness};
+use super::{
+    deterministic_capture::{capture_out_dir, native_harness},
+    duel::{Aim, Duel},
+    hud_heroes::{expect_that, hero, texts},
+    screen::{Screen, at},
+};
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, ActionPhase, Cheat, CheatHitDamage, ControlKind, DamageKind, DemoUnit,
+    HeroId, ModifierTicks, NeutralId, Target, Team, Vec2,
+};
 use gemdota_cooker::{inspect_replay, options_from_replay};
+use gemdota_engine::api::{Action, Input};
 use gemdota_scratch::Scratch;
 use gemdota_testkit::{
     Expected,
@@ -14,6 +24,7 @@ use gemdota_testkit::{
     },
     expect,
 };
+use gemdota_ui::{Panel, hud::WorldBars};
 use std::{fs, path::PathBuf, sync::OnceLock};
 
 /// A pack with what a recording has in it.
@@ -716,4 +727,676 @@ fn expect_pips_of_the_game(frames: &[FrameCapture]) {
             }
         }
     }
+}
+
+fn world_bars(screen: &Screen) -> &WorldBars {
+    screen
+        .presenter
+        .client()
+        .world_overlay()
+        .bars()
+        .expect("world bars are mounted")
+}
+
+fn bar_panels<'a>(screen: &'a Screen, name: &str) -> Vec<&'a Panel> {
+    world_bars(screen)
+        .ui()
+        .panels()
+        .iter()
+        .filter(|panel| panel.name.as_deref() == Some(name) && panel.geometry.visible)
+        .collect()
+}
+
+fn status_words(screen: &Screen) -> Vec<String> {
+    bar_panels(screen, "StatusLabel")
+        .into_iter()
+        .filter_map(|label| label.text.clone())
+        .collect()
+}
+
+fn status_plates_count(screen: &Screen) -> usize {
+    let bars = world_bars(screen);
+    (0..)
+        .map_while(|index| bars.plate_root(index))
+        .filter_map(|root| bars.ui().panel(root).ok())
+        .filter(|panel| panel.geometry.visible && panel.classes.iter().any(|c| c == "StatusShown"))
+        .count()
+}
+
+fn neutral_unit(kind: &str) -> DemoUnit {
+    let key = format!("npc_dota_neutral_{kind}");
+    let index = dotaoss_core::NEUTRALS
+        .iter()
+        .position(|def| def.unit == key)
+        .unwrap_or_else(|| panic!("unknown neutral {key}"));
+    DemoUnit::Neutral {
+        id: NeutralId(u16::try_from(index).expect("neutral id")),
+    }
+}
+
+fn frostbitten_duel() -> Duel {
+    let mut duel = Duel::against(HeroId::CRYSTAL_MAIDEN, HeroId::AXE, [350, 0]);
+    duel.cast("crystal_maiden_frostbite", Aim::Foe);
+    duel.ticks(30);
+    duel.expect_heard(&[("hero_Crystal.frostbite", 1)]);
+    duel
+}
+
+#[test]
+#[ignore = "red: GD-G01-009: the change into Chemical Rage writes STUNNED over Alchemist"]
+fn alchemist_does_not_look_stunned_as_he_rages() {
+    let mut duel = Duel::against(HeroId::ALCHEMIST, HeroId::AXE, [900, 0]);
+    duel.cast("alchemist_chemical_rage", Aim::Nobody);
+    let mut rage_drawn = 0u32;
+    let mut stun_drawn = 0u32;
+    let mut words = Vec::new();
+    for _ in 0..26 {
+        duel.ticks(1);
+        rage_drawn = rage_drawn.max(duel.screen.drawn("alchemist_chemical_rage"));
+        stun_drawn = stun_drawn.max(duel.screen.drawn("generic_stunned"));
+        words.extend(status_words(&duel.screen));
+    }
+    duel.expect_heard(&[("Hero_Alchemist.ChemicalRage.Cast", 1)]);
+    expect_that(
+        rage_drawn,
+        rage_drawn > 0,
+        "Chemical Rage particles are drawn",
+    );
+    expect(
+        (stun_drawn, words),
+        Expected::contract(
+            "Chemical Rage shows neither stun stars nor a status word over Alchemist",
+            (0, Vec::<String>::new()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-018: CHANNELING is written over a creep that channels"]
+fn a_creep_that_channels_has_no_text_over_it() {
+    let mut duel = Duel::alone(HeroId::CHAOS_KNIGHT);
+    let middle = duel.read(duel.own(), |u| u.pos);
+    duel.cheat(Cheat::Teleport {
+        at: middle + Vec2::from_ints(-700, -500),
+    });
+    duel.screen
+        .presenter
+        .focus_point(at(duel.screen.now), middle);
+    duel.cheat(Cheat::SpawnUnit {
+        unit: neutral_unit("wildkin"),
+        team: Team::Radiant,
+        at: middle,
+    });
+    duel.ticks(40);
+    duel.screen.forget();
+    let wildkin = duel
+        .units(|u| {
+            u.template
+                .and_then(|t| t.key())
+                .is_some_and(|k| k.contains("wildkin"))
+                .then_some((u.id, u.abilities.clone()))
+        })
+        .into_iter()
+        .next()
+        .expect("wildkin");
+    let tornado = wildkin
+        .1
+        .iter()
+        .position(|a| {
+            a.id == AbilityId::from_key("enraged_wildkin_tornado").expect("tornado ability")
+        })
+        .expect("wildkin tornado slot");
+    let now = at(duel.screen.now);
+    let stamp = duel
+        .screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, wildkin.0))
+        .expect("select wildkin");
+    duel.ticks(2);
+    duel.screen.order(Action::Cast(
+        AbilitySlot::new(tornado as u8).expect("slot"),
+        Target::Pos(middle + Vec2::from_ints(250, 0)),
+    ));
+    duel.ticks(40);
+    duel.expect_heard(&[("n_creep_Wildkin.SummonTornado", 1)]);
+    expect(
+        status_plates_count(&duel.screen),
+        Expected::contract("a channeling neutral creep has no overhead status text", 0),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-003: the name of a hero stays over the text of its state"]
+fn the_name_of_a_hero_gives_way_to_its_state() {
+    let duel = frostbitten_duel();
+    let states = bar_panels(&duel.screen, "StatusLabel").len();
+    let names: Vec<_> = bar_panels(&duel.screen, "NameLabel")
+        .into_iter()
+        .filter_map(|panel| panel.text.clone())
+        .collect();
+    expect(
+        states,
+        Expected::contract("the foe shows one status label", 1),
+    );
+    expect(
+        names,
+        Expected::contract(
+            "the hero name is collapsed while a status label is shown",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-038: a hero in the ice of Frostbite is told to be ROOTED and not BOUND"]
+fn a_frostbitten_hero_is_told_to_be_bound() {
+    let duel = frostbitten_duel();
+    expect(
+        status_words(&duel.screen),
+        Expected::contract("Frostbite labels the foe BOUND", vec!["BOUND".to_owned()]),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-004: the text of a state is small, upright and plain white"]
+fn the_state_over_a_hero_is_written_as_in_the_stock_sheet() {
+    let duel = frostbitten_duel();
+    let labels = bar_panels(&duel.screen, "StatusLabel");
+    let style = &labels.first().expect("StatusLabel shown").style.text;
+    let told = (
+        style.size.raw() / 64,
+        style.italic,
+        style.spacing.raw() / 64,
+        style.color_gradient.is_some(),
+    );
+    expect(
+        told,
+        Expected::contract(
+            "StatusLabel uses 16px italic, 2px letter spacing, and a vertical color gradient",
+            (16, true, 2, true),
+        ),
+    );
+    let progress = bar_panels(&duel.screen, "StatusProgress");
+    let bar = progress.first().expect("StatusProgress shown");
+    let bounds = bar.geometry.bounds();
+    let size = [bounds.size[0].raw() / 64, bounds.size[1].raw() / 64];
+    let has_border = bar.style.layout.border.iter().any(|side| side.raw() > 0);
+    expect(
+        (size, has_border),
+        Expected::contract(
+            "StatusProgress below StatusLabel is 105x3 without a frame",
+            ([105, 3], false),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-005: health that was just lost leaves no white trail"]
+fn health_just_lost_is_white_for_a_moment() {
+    let mut duel = Duel::against(HeroId::CRYSTAL_MAIDEN, HeroId::AXE, [350, 0]);
+    let foe = duel.foe.expect("foe");
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    duel.ticks(20);
+    let own = duel.own();
+    duel.cheat(Cheat::Hit {
+        target: Target::Unit(own),
+        amount: CheatHitDamage::new(900).expect("damage"),
+        kind: DamageKind::Pure,
+        attributed: false,
+    });
+    duel.ticks(3);
+    let lost = duel.read(own, |u| u.max_hp.saturating_sub(u.hp));
+    expect_that(lost, lost > 500, "the hit removed over 500 health");
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "combat audio is heard",
+    );
+    let trail_width = |screen: &Screen| -> i32 {
+        bar_panels(screen, "HPDamageBar")
+            .into_iter()
+            .map(|panel| panel.geometry.bounds().size[0].raw() / 64)
+            .max()
+            .unwrap_or(0)
+    };
+    let immediate = trail_width(&duel.screen);
+    duel.ticks(60);
+    let later = trail_width(&duel.screen);
+    expect_that(
+        (immediate, later),
+        immediate > 10 && later == 0,
+        "HPDamageBar shows a white damage trail immediately after a hit and disappears later",
+    );
+}
+
+#[test]
+fn a_stun_is_told_over_the_head_of_a_foe() {
+    let mut duel = Duel::against(HeroId::CRYSTAL_MAIDEN, HeroId::AXE, [350, 0]);
+    let foe = duel.foe.expect("foe");
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(foe),
+        control: ControlKind::Stun,
+        ticks: ModifierTicks::new(90).expect("ticks"),
+    });
+    duel.ticks(20);
+    expect(
+        status_words(&duel.screen),
+        Expected::contract("a stunned enemy shows STUNNED", vec!["STUNNED".to_owned()]),
+    );
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "combat audio is heard",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-015: the channel of an item has no text over the hero"]
+fn a_town_portal_scroll_is_told_over_the_head_of_who_reads_it() {
+    let mut duel = Duel::against(HeroId::CRYSTAL_MAIDEN, HeroId::AXE, [900, 0]);
+    duel.give("item_tpscroll");
+    duel.screen.forget();
+    duel.cast("item_tpscroll", Aim::Ground([300, -2800]));
+    duel.ticks(30);
+    let phase = duel.read(duel.own(), |u| u.action.map(|a| a.phase));
+    expect(
+        phase,
+        Expected::contract(
+            "the hero is channeling Town Portal Scroll",
+            Some(ActionPhase::Channel),
+        ),
+    );
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "teleport channel is heard",
+    );
+    expect(
+        status_words(&duel.screen),
+        Expected::contract(
+            "a hero channeling Town Portal Scroll shows TELEPORTING",
+            vec!["TELEPORTING".to_owned()],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-026: the bar over her says DISARMED during her own Fire Wreath"]
+fn fire_wreath_does_not_call_her_disarmed() {
+    let mut duel = Duel::against(HeroId::DAWNBREAKER, HeroId::AXE, [300, 0]);
+    duel.cast("dawnbreaker_fire_wreath", Aim::UnderFoe);
+    let mut told = Vec::new();
+    for _ in 0..50 {
+        duel.ticks(1);
+        told.extend(status_words(&duel.screen));
+    }
+    duel.expect_heard(&[("Hero_Dawnbreaker.Fire_Wreath.Cast", 1)]);
+    expect_that(
+        &told,
+        told.iter().any(|word| word == "STUNNED"),
+        "the slam stuns the foe",
+    );
+    let disarmed = told.iter().filter(|word| *word == "DISARMED").count();
+    expect(
+        disarmed,
+        Expected::contract("Dawnbreaker is never labelled DISARMED by Fire Wreath", 0),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-035: the body that he left is told to be STUNNED"]
+fn the_body_that_he_left_keeps_its_name() {
+    let mut duel = Duel::against(HeroId::DAZZLE, HeroId::AXE, [900, 300]);
+    duel.cast("dazzle_nothl_projection", Aim::Ground([400, 200]));
+    duel.ticks(60);
+    duel.expect_heard(&[("Hero_Dazzle.NothlProjection.Soul", 1)]);
+    expect(
+        status_words(&duel.screen),
+        Expected::contract(
+            "Dazzle's left-behind body has no overhead status word",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-010: a hero who leaps is called stunned"]
+fn a_hero_who_leaps_is_not_called_stunned() {
+    let mut duel = Duel::alone(HeroId::EARTHSHAKER);
+    duel.cheat(Cheat::ToggleUpgrade { scepter: true });
+    duel.ticks(30);
+    duel.screen.forget();
+    let origin_x = duel.read(duel.own(), |u| u.pos.x.to_int());
+    duel.cast("earthshaker_enchant_totem", Aim::Ground([700, 0]));
+    let mut leaped = false;
+    for _ in 0..60 {
+        duel.ticks(1);
+        if duel.read(duel.own(), |u| u.pos.x.to_int()) > origin_x + 20 {
+            leaped = true;
+            break;
+        }
+    }
+    expect(
+        leaped,
+        Expected::contract("Earthshaker leaps forward", true),
+    );
+    duel.ticks(3);
+    expect_that(
+        (
+            duel.screen.heard("Hero_EarthShaker.Totem"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_EarthShaker.Totem") > 0 && duel.screen.peak() > 0.05,
+        "Enchant Totem leap is heard",
+    );
+    expect(
+        status_words(&duel.screen),
+        Expected::contract(
+            "Earthshaker is not labelled STUNNED while leaping",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-005: whoever sleeps is called stunned"]
+fn whom_an_echo_stomp_puts_to_sleep_is_called_asleep() {
+    let mut duel = Duel::against(HeroId::ELDER_TITAN, HeroId::AXE, [330, 0]);
+    duel.cast("elder_titan_echo_stomp", Aim::Nobody);
+    let mut stomped = false;
+    for _ in 0..120 {
+        duel.ticks(1);
+        if duel.screen.drawn("elder_titan_echo_stomp_physical") > 0 {
+            stomped = true;
+            break;
+        }
+    }
+    expect(stomped, Expected::contract("Echo Stomp is drawn", true));
+    duel.ticks(6);
+    duel.expect_drawn("generic_sleep", 1);
+    duel.expect_heard(&[("Hero_ElderTitan.EchoStomp.Channel", 1)]);
+    let words: Vec<String> = status_words(&duel.screen)
+        .into_iter()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    expect(
+        words,
+        Expected::contract(
+            "a sleeping enemy is labelled asleep",
+            vec!["asleep".to_owned()],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-014: the word over a bar is told for channels only, and his teleport is a wind-up"]
+fn furion_teleportation_is_told_over_his_bar() {
+    let mut duel = Duel::alone(HeroId::FURION);
+    duel.screen.forget();
+    duel.cast("furion_teleportation", Aim::Ground([300, -300]));
+    let mut words = Vec::new();
+    for _ in 0..45 {
+        duel.ticks(1);
+        words = status_words(&duel.screen);
+    }
+    expect_that(
+        (
+            duel.screen.heard("Hero_Furion.Teleport_Grow"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Furion.Teleport_Grow") > 0 && duel.screen.peak() > 0.05,
+        "Teleportation is heard",
+    );
+    expect(
+        words,
+        Expected::contract(
+            "Teleportation writes TELEPORTING over Nature's Prophet",
+            vec!["TELEPORTING".to_owned()],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-002: the bar over a spinning Juggernaut says DISARMED"]
+fn juggernaut_wears_no_word_over_his_head_while_he_spins() {
+    let mut duel = Duel::against(HeroId::JUGGERNAUT, HeroId::AXE, [900, 0]);
+    expect(
+        status_words(&duel.screen),
+        Expected::contract(
+            "nobody has a status label before casting",
+            Vec::<String>::new(),
+        ),
+    );
+    duel.cast("juggernaut_blade_fury", Aim::Nobody);
+    let mut blades = 0u32;
+    for _ in 0..30 {
+        duel.ticks(1);
+        blades = blades.max(duel.screen.drawn("juggernaut_blade_fury"));
+    }
+    expect_that(blades, blades > 20, "Blade Fury is drawn");
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "Blade Fury is heard",
+    );
+    expect(
+        status_words(&duel.screen),
+        Expected::contract(
+            "Juggernaut wears no status word while spinning",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G16-010: Primal Beast is called disarmed by his own Trample"]
+fn trample_does_not_call_him_disarmed() {
+    let mut duel = Duel::against(hero("primal_beast"), HeroId::AXE, [900, 0]);
+    duel.cast("primal_beast_trample", Aim::Nobody);
+    let mut sign = 0u32;
+    for _ in 0..15 {
+        duel.ticks(1);
+        sign = sign.max(duel.screen.drawn("primal_beast_disarm"));
+    }
+    expect_that(sign, sign > 0, "the Trample disarm sign is drawn");
+    expect_that(
+        (
+            duel.screen.heard("Hero_PrimalBeast.Trample"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_PrimalBeast.Trample") > 0 && duel.screen.peak() > 0.05,
+        "Trample is heard",
+    );
+    expect(
+        status_words(&duel.screen),
+        Expected::contract(
+            "Primal Beast has no overhead status word during Trample",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G16-012: the bar over a ghost says that it is disarmed"]
+fn the_bar_over_a_ghost_says_ethereal() {
+    let mut duel = Duel::against(HeroId::SVEN, HeroId::AXE, [700, 0]);
+    duel.give("item_ghost");
+    duel.ticks(20);
+    duel.screen.forget();
+    duel.cast("item_ghost", Aim::Nobody);
+    duel.ticks(20);
+    duel.expect_heard(&[("DOTA_Item.GhostScepter.Activate", 1)]);
+    let words: Vec<String> = status_words(&duel.screen)
+        .into_iter()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    expect(
+        words,
+        Expected::contract(
+            "Ghost Scepter writes ethereal over its bearer",
+            vec!["ethereal".to_owned()],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G16-008: Pangolier is shown as stunned by his own Swashbuckle"]
+fn swashbuckle_does_not_show_him_as_stunned() {
+    let mut duel = Duel::against(HeroId::PANGOLIER, HeroId::AXE, [700, 0]);
+    duel.cast("pangolier_swashbuckle", Aim::Drag([200, 0], [700, 0]));
+    let mut said = Vec::new();
+    let mut stars = 0u32;
+    for _ in 0..20 {
+        duel.ticks(1);
+        stars = stars.max(duel.screen.drawn("generic_stunned"));
+        said.extend(status_words(&duel.screen));
+    }
+    expect_that(
+        (
+            duel.screen.heard("Hero_Pangolier.Swashbuckle.Cast"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Pangolier.Swashbuckle.Cast") > 0 && duel.screen.peak() > 0.05,
+        "Swashbuckle is heard",
+    );
+    expect(
+        (stars, said),
+        Expected::contract(
+            "Swashbuckle shows neither stun stars nor a status word over Pangolier",
+            (0, Vec::<String>::new()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G16-009: Pangolier is shown as stunned by his own Shield Crash"]
+fn shield_crash_does_not_show_him_as_stunned() {
+    let mut duel = Duel::against(HeroId::PANGOLIER, HeroId::AXE, [300, 0]);
+    duel.cast("pangolier_shield_crash", Aim::Nobody);
+    let mut said = Vec::new();
+    let mut ring = 0u32;
+    for _ in 0..26 {
+        duel.ticks(1);
+        ring = ring.max(duel.screen.drawn("pangolier_tailthump"));
+        said.extend(status_words(&duel.screen));
+    }
+    expect_that(
+        (
+            duel.screen.heard("Hero_Pangolier.TailThump.Cast"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Pangolier.TailThump.Cast") > 0 && duel.screen.peak() > 0.05,
+        "Shield Crash is heard",
+    );
+    expect_that(ring, ring > 0, "Shield Crash ring is drawn");
+    expect(
+        said,
+        Expected::contract(
+            "Shield Crash writes no status word over Pangolier",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G16-011: Phoenix is called disarmed by its own Sun Ray"]
+fn sun_ray_does_not_call_phoenix_disarmed() {
+    let mut duel = Duel::against(hero("phoenix"), HeroId::AXE, [700, 0]);
+    duel.cast("phoenix_sun_ray", Aim::UnderFoe);
+    let mut ray = 0u32;
+    for _ in 0..25 {
+        duel.ticks(1);
+        ray = ray.max(duel.screen.drawn("phoenix_sunray"));
+    }
+    expect_that(ray, ray > 0, "Sun Ray is drawn");
+    expect_that(
+        (
+            duel.screen.heard("Hero_Phoenix.SunRay.Loop"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Phoenix.SunRay.Loop") > 0 && duel.screen.peak() > 0.05,
+        "Sun Ray is heard",
+    );
+    expect(
+        status_words(&duel.screen),
+        Expected::contract(
+            "Phoenix is not called disarmed by its own Sun Ray",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G19-015: nothing shows who killed the player: the stock panel is always collapsed"]
+fn whoever_killed_the_player_is_shown() {
+    let mut duel = Duel::against(HeroId::SILENCER, HeroId::PUDGE, [400, 0]);
+    duel.cheat(Cheat::Suicide);
+    duel.ticks(60);
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "the death is loud enough",
+    );
+    let ui = duel.screen.ui();
+    let said: Vec<String> = texts(ui, &[])
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    let killcam_visible = ui
+        .resolve(ui.root(), "KillCam")
+        .is_ok_and(|id| ui.is_panel_shown(id));
+    let has_killer_portrait = ui.resolve(ui.root(), "KillCam").ok().is_some_and(|root| {
+        ui.descendants(root)
+            .expect("KillCam descendants")
+            .iter()
+            .any(|p| {
+                p.geometry.visible
+                    && (p.kind == "DOTAHeroImage"
+                        || p.name
+                            .as_deref()
+                            .is_some_and(|n| n.contains("Portrait") || n.contains("Hero")))
+            })
+    });
+    expect_that(
+        (&said, killcam_visible, has_killer_portrait),
+        said.iter().any(|t| t.contains("killed by"))
+            && said.iter().any(|t| t.contains("silencer"))
+            && killcam_visible
+            && has_killer_portrait,
+        "the killcam shows who killed the player with their name and portrait",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G19-033: Timbersaw is called DISARMED while his own saw is out"]
+fn timbersaw_is_not_called_disarmed_by_his_own_saw() {
+    let mut duel = Duel::against(hero("shredder"), HeroId::PUDGE, [600, 0]);
+    duel.cast("shredder_chakram", Aim::Ground([500, 300]));
+    let mut saw = 0u32;
+    for _ in 0..60 {
+        duel.ticks(1);
+        saw = saw.max(duel.screen.drawn("shredder_chakram_stay"));
+    }
+    expect_that(saw, saw > 0, "Chakram stays on the ground");
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "Chakram is heard",
+    );
+    let labels: Vec<String> = status_words(&duel.screen)
+        .into_iter()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    expect_that(
+        &labels,
+        !labels.iter().any(|label| label == "disarmed"),
+        "Timbersaw is not labelled DISARMED while his saw is out",
+    );
 }
