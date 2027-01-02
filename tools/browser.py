@@ -27,6 +27,7 @@ WEBGPU = ("--no-sandbox", "--disable-gpu-sandbox", "--enable-unsafe-webgpu", "--
           # Without a screen the compositor soon falls back to software by itself, and that drops every connection to the GPU.
           "--disable-gpu-compositing")
 QUIET = ("--headless=new", "--no-first-run", "--disable-breakpad")
+DESKTOP_DISPLAY_VARS = frozenset({"DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"})
 # Chromium reads commands from descriptor 3 and answers on 4. The shell puts the pipes there, which `Popen` cannot.
 ON_PIPES = 'exec 3<&0 4>&1 </dev/null >/dev/null; exec "$@"'
 STOP_SECONDS = 30  # a hang guard: the kernel has been told to kill them
@@ -160,10 +161,17 @@ class Browser:
         self.errors = tempfile.TemporaryFile(dir=directory)
         command = [str(find_chromium()), *QUIET, *flags, "--remote-debugging-pipe", f"--user-data-dir={directory}", url]
         # What it writes to a temporary directory goes with the profile, too. The path of a socket there may have no more than
-        # 107 bytes. Nor does it touch what the user's own browser has: reports of crashes, certificates.
-        own = {"TMPDIR": "/proc/self/cwd", "XDG_CONFIG_HOME": str(directory / "xdg-config"), "XDG_DATA_HOME": str(directory / "xdg-data")}
+        # 107 bytes. Nor does it touch what the user's own browser has: reports of crashes, certificates, the session D-Bus
+        # (which can stall headless startup), or a desktop display server.
+        own = {
+            "TMPDIR": "/proc/self/cwd",
+            "XDG_CONFIG_HOME": str(directory / "xdg-config"),
+            "XDG_DATA_HOME": str(directory / "xdg-data"),
+            "DBUS_SESSION_BUS_ADDRESS": "disabled:",
+        }
+        environment = {name: value for name, value in os.environ.items() if name not in DESKTOP_DISPLAY_VARS} | own
         self.process = subprocess.Popen(["sh", "-c", ON_PIPES, "browser", *command], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=self.errors, start_new_session=True, cwd=directory, env=os.environ | own)
+                                        stderr=self.errors, start_new_session=True, cwd=directory, env=environment)
         self.commands, self.answers = self.process.stdin, self.process.stdout
 
     def __enter__(self) -> "Browser":

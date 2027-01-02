@@ -215,6 +215,29 @@ class Profiles(unittest.TestCase):
                 chromium.process.wait()
             killpg.assert_not_called()
 
+    def test_a_browser_leaves_session_dbus_and_desktop_displays_alone(self):
+        observed = self.scratch / "env.txt"
+        alive = self.stand_in(
+            child=f'printf "DBUS=%s\\nDISPLAY=%s\\nWAYLAND=%s\\nSOCKET=%s\\n" '
+                  f'"${{DBUS_SESSION_BUS_ADDRESS-UNSET}}" "${{DISPLAY-UNSET}}" '
+                  f'"${{WAYLAND_DISPLAY-UNSET}}" "${{WAYLAND_SOCKET-UNSET}}" > "{observed}"',
+            wait="",
+        )
+        caller = {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/user/1000/bus",
+            "DISPLAY": ":0",
+            "WAYLAND_DISPLAY": "wayland-0",
+            "WAYLAND_SOCKET": "3",
+        }
+        with mock.patch.dict(os.environ, caller), browser.profile("web") as directory:
+            with browser.Browser(directory, "about:blank"):
+                with open(alive) as running:
+                    running.read()
+        self.assertEqual(
+            observed.read_text().splitlines(),
+            ["DBUS=disabled:", "DISPLAY=UNSET", "WAYLAND=UNSET", "SOCKET=UNSET"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

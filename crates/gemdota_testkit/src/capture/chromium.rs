@@ -85,9 +85,14 @@ impl Browser {
             // socket there may have no more than 107 bytes.
             .current_dir(profile.path())
             .env("TMPDIR", "/proc/self/cwd")
-            // Nor does it touch what the user's own browser has: reports of crashes, certificates.
+            // Nor does it touch what the user's own browser has: reports of crashes, certificates,
+            // the session D-Bus (which can stall headless startup), or a desktop display server.
             .env("XDG_CONFIG_HOME", profile.join("xdg-config"))
             .env("XDG_DATA_HOME", profile.join("xdg-data"))
+            .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(File::create(&log)?);
