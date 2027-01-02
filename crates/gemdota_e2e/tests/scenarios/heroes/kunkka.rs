@@ -8,6 +8,14 @@ fn against_pudge(away: i32) -> Duel {
     Duel::against(HeroId::KUNKKA, HeroId::PUDGE, [away, 0])
 }
 
+fn drawn_count(duel: &Duel, file: &str) -> usize {
+    duel.screen
+        .effects(file)
+        .into_iter()
+        .filter(|effect| effect.draws.iter().map(|draw| draw.count).sum::<u32>() > 0)
+        .count()
+}
+
 #[test]
 #[ignore = "red: GD-G10-004: no view tells of Ghostship sailing across the ground"]
 fn a_ghostship_sails_to_where_it_is_heard_to_crash() {
@@ -16,14 +24,8 @@ fn a_ghostship_sails_to_where_it_is_heard_to_crash() {
     let (mut marker, mut ship) = (0, 0);
     for _ in 0..110 {
         duel.ticks(1);
-        marker = marker.max(duel.screen.drawn("/kunkka_ghostship_marker.vpcf"));
-        let ships = duel
-            .screen
-            .effects("/kunkka_ghost_ship.vpcf")
-            .into_iter()
-            .filter(|effect| effect.draws.iter().map(|draw| draw.count).sum::<u32>() > 0)
-            .count();
-        ship = ship.max(ships);
+        marker = marker.max(drawn_count(&duel, "/kunkka_ghostship_marker.vpcf"));
+        ship = ship.max(drawn_count(&duel, "/kunkka_ghost_ship.vpcf"));
     }
     expect(
         (
@@ -37,8 +39,8 @@ fn a_ghostship_sails_to_where_it_is_heard_to_crash() {
         ),
     );
     expect(
-        marker > 0,
-        Expected::contract("the Ghostship crash marker is drawn", true),
+        marker,
+        Expected::contract("one Ghostship crash marker is drawn", 1),
     );
     expect(
         ship,
@@ -136,18 +138,18 @@ fn a_return_is_heard_and_takes_the_mark_from_the_ground() {
     let marked = duel.read(duel.own(), |unit| unit.pos);
     duel.screen.forget();
     duel.cast("kunkka_x_marks_the_spot", Aim::Own);
-    let mut mark_drawn = 0;
+    let mut mark_count = 0;
     for _ in 0..20 {
         duel.ticks(1);
-        mark_drawn = mark_drawn.max(duel.screen.drawn("/kunkka_spell_x_spot.vpcf"));
+        mark_count = mark_count.max(drawn_count(&duel, "/kunkka_spell_x_spot.vpcf"));
     }
     let away = marked + Vec2::from_ints(500, 0);
     duel.screen.order(Action::Move(away));
     duel.ticks(40);
     duel.expect_heard(&[("Ability.XMarksTheSpot.Target", 1)]);
     expect(
-        mark_drawn > 0,
-        Expected::contract("the ground mark is drawn", true),
+        mark_count,
+        Expected::contract("one ground mark is drawn", 1),
     );
     expect(
         duel.read(duel.own(), |unit| unit.pos) != marked,
