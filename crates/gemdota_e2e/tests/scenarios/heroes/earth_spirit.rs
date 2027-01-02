@@ -51,10 +51,11 @@ fn a_stone_is_called_down_with_its_sound() {
 }
 
 #[test]
-#[ignore = "red: GD-G07-007: Rolling Boulder bursts before Earth Spirit finishes rolling"]
+#[ignore = "red: GD-G07-007: Rolling Boulder bursts before Earth Spirit finishes rolling and its loop lingers after arrival"]
 fn a_boulder_closes_round_its_spirit_until_it_has_rolled_there() {
     let mut duel = Duel::alone(HeroId::EARTH_SPIRIT);
-    duel.ticks(30);
+    // Wait out the spawn greeting before rolling so post-arrival silence checks only the boulder loop.
+    duel.ticks(330);
     duel.screen.forget();
     let own = duel.own();
     let origin = duel.read(own, |unit| unit.pos);
@@ -105,7 +106,7 @@ fn a_boulder_closes_round_its_spirit_until_it_has_rolled_there() {
             wrapped > 0,
             rolling > 0,
             after_arrival == 0,
-            after_peak < 0.02,
+            after_peak < 0.01,
         ),
         Expected::contract(
             "the boulder draws while forming and rolling, and both rock and loop end on arrival",
