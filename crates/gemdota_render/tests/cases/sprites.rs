@@ -886,6 +886,7 @@ fn expect_axes(draw: SpriteDraw, normal: Vec3, look: [Vec3; 2], [right, top]: [V
         let mut stage = Stage::new(SIDE, &[], &[(&picture, &[turned], draw)]);
         stage.look = look;
         let drawn = stage.paint();
+        drop(stage);
         // The middle of each quarter.
         let at = |across: f32, along: f32| {
             let [cos, sin] = [libm::cosf(angle), libm::sinf(angle)];

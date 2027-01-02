@@ -240,24 +240,42 @@ mod scenarios {
             }
         }
 
-        fn acquire(&'static self) -> Permit {
+        fn acquire(
+            &'static self,
+            held: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+        ) -> Permit {
+            if held.get() {
+                panic!(
+                    "thread already holds a GPU permit; drop the previous Stage or Permit before acquiring another"
+                );
+            }
             let mut avail = self.state.lock().unwrap_or_else(|e| e.into_inner());
             while *avail == 0 {
                 avail = self.cv.wait(avail).unwrap_or_else(|e| e.into_inner());
             }
             *avail -= 1;
-            Permit { sem: self }
+            drop(avail);
+            held.set(true);
+            Permit {
+                sem: self,
+                held,
+                _not_send: std::marker::PhantomData,
+            }
         }
     }
 
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    #[must_use]
     pub(crate) struct Permit {
         sem: &'static Semaphore,
+        held: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+        _not_send: std::marker::PhantomData<*const ()>,
     }
 
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     impl Drop for Permit {
         fn drop(&mut self) {
+            self.held.set(false);
             let mut avail = self.sem.state.lock().unwrap_or_else(|e| e.into_inner());
             *avail += 1;
             self.sem.cv.notify_one();
@@ -267,10 +285,16 @@ mod scenarios {
     /// Cap concurrent heavy Vulkan GPU E2E tests to 3 to keep peak VRAM and RSS bounded
     /// while pure-CPU scenarios run freely across all host cores: one that draws nothing takes no
     /// permit. The test kit bounds browsers itself; a test that needs both takes this one first.
+    ///
+    /// A thread may hold at most one permit at a time; acquiring another while still holding one
+    /// panics immediately instead of self-deadlocking or AB-BA deadlocking across threads.
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     pub(crate) fn gpu_permit() -> Permit {
         static GPU_SEM: Semaphore = Semaphore::new(3);
-        GPU_SEM.acquire()
+        thread_local! {
+            static GPU_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        GPU_SEM.acquire(&GPU_HELD)
     }
 
     pub(crate) fn remove_if_exists(path: &std::path::Path) {

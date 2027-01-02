@@ -23,6 +23,36 @@ fn device() -> (wgpu::Device, wgpu::Queue) {
 }
 
 #[test]
+fn reentrant_gpu_permit_panics_instead_of_deadlocking() {
+    let first = super::gpu_permit();
+    let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _second = super::gpu_permit();
+    })) else {
+        panic!("re-entrant gpu_permit must panic instead of deadlocking");
+    };
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    expect(
+        message.contains("already holds a GPU permit"),
+        Expected::contract("re-entrant gpu_permit panics with clear message", true),
+    );
+    drop(first);
+
+    let unwound = std::panic::catch_unwind(|| {
+        let _held = super::gpu_permit();
+        panic!("simulated failure while holding permit");
+    });
+    expect(
+        unwound.is_err(),
+        Expected::contract("panic while holding permit unwinds cleanly", true),
+    );
+    let _again = super::gpu_permit();
+}
+
+#[test]
 fn live_bracket_and_cooked_skeleton_reach_the_device_exactly() {
     let _gpu = super::gpu_permit();
     verify_pose(None);

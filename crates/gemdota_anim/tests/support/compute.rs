@@ -1,14 +1,23 @@
 //! Headless verification only. The product render lane owns device and buffer lifetime.
-use std::sync::{Condvar, Mutex, OnceLock};
-use std::time::Duration;
+use std::{
+    cell::Cell,
+    marker::PhantomData,
+    sync::{Condvar, Mutex, OnceLock},
+    thread::LocalKey,
+    time::Duration,
+};
 use wgpu::{BufferUsages as Usage, util::DeviceExt};
 
+#[must_use]
 struct GpuPermit {
     state: &'static (Mutex<usize>, Condvar),
+    held: &'static LocalKey<Cell<bool>>,
+    _not_send: PhantomData<*const ()>,
 }
 
 impl Drop for GpuPermit {
     fn drop(&mut self) {
+        self.held.set(false);
         let mut avail = self.state.0.lock().unwrap_or_else(|e| e.into_inner());
         *avail += 1;
         self.state.1.notify_one();
@@ -16,14 +25,53 @@ impl Drop for GpuPermit {
 }
 
 fn gpu_permit() -> GpuPermit {
-    static GPU_SEM: OnceLock<(Mutex<usize>, Condvar)> = OnceLock::new();
-    let sem = GPU_SEM.get_or_init(|| (Mutex::new(2), Condvar::new()));
-    let mut avail = sem.0.lock().unwrap_or_else(|e| e.into_inner());
+    static GPU_SEM: (Mutex<usize>, Condvar) = (Mutex::new(2), Condvar::new());
+    thread_local! {
+        static GPU_HELD: Cell<bool> = const { Cell::new(false) };
+    }
+    assert!(
+        !GPU_HELD.get(),
+        "thread already holds a GPU permit; drop the previous permit before acquiring another"
+    );
+    let mut avail = GPU_SEM.0.lock().unwrap_or_else(|e| e.into_inner());
     while *avail == 0 {
-        avail = sem.1.wait(avail).unwrap_or_else(|e| e.into_inner());
+        avail = GPU_SEM.1.wait(avail).unwrap_or_else(|e| e.into_inner());
     }
     *avail -= 1;
-    GpuPermit { state: sem }
+    drop(avail);
+    GPU_HELD.set(true);
+    GpuPermit {
+        state: &GPU_SEM,
+        held: &GPU_HELD,
+        _not_send: PhantomData,
+    }
+}
+
+#[test]
+fn reentrant_gpu_permit_panics_instead_of_deadlocking() {
+    let first = gpu_permit();
+    let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _second = gpu_permit();
+    })) else {
+        panic!("re-entrant gpu_permit must panic instead of deadlocking");
+    };
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("");
+    assert!(
+        message.contains("already holds a GPU permit"),
+        "unexpected panic message: {message}"
+    );
+    drop(first);
+
+    let unwound = std::panic::catch_unwind(|| {
+        let _held = gpu_permit();
+        panic!("simulated failure while holding permit");
+    });
+    assert!(unwound.is_err());
+    let _again = gpu_permit();
 }
 
 fn shared_device() -> (wgpu::Device, wgpu::Queue) {
