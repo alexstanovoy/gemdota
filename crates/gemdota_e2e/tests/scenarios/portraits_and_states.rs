@@ -753,8 +753,12 @@ mod chromium {
 fn a_silenced_hero_wears_a_mask_over_its_portrait() {
     use super::{
         duel::{Aim, Duel},
-        hud_heroes::{expect_that, place},
+        hud_heroes::place,
+        screen::at,
     };
+    use dotaoss_proto::{Cheat, ControlKind, ModifierTicks, Target};
+    use gemdota_engine::api::Input;
+
     let white_of_portrait = |screen: &super::screen::Screen| {
         let portrait = place(screen.ui(), &["PortraitContainer"]);
         screen
@@ -763,7 +767,16 @@ fn a_silenced_hero_wears_a_mask_over_its_portrait() {
             .filter(|c| c.iter().all(|&part| part > 190))
             .count()
     };
-    let mut duel = Duel::alone(HeroId::HUSKAR);
+    let root_has = |screen: &super::screen::Screen, class: &str| {
+        let ui = screen.ui();
+        ui.panel(ui.root())
+            .expect("HUD root")
+            .classes
+            .iter()
+            .any(|c| c == class)
+    };
+
+    let mut duel = Duel::against(HeroId::HUSKAR, HeroId::AXE, [450, 0]);
     duel.give("item_mask_of_madness");
     duel.ticks(10);
     let before = white_of_portrait(&duel.screen);
@@ -771,18 +784,63 @@ fn a_silenced_hero_wears_a_mask_over_its_portrait() {
     duel.cast("item_mask_of_madness", Aim::Nobody);
     duel.ticks(25);
     duel.expect_heard(&[("DOTA_Item.MaskOfMadness.Activate", 1)]);
-    let ui = duel.screen.ui();
-    let root_silenced = ui
-        .panel(ui.root())
-        .expect("HUD root")
-        .classes
-        .iter()
-        .any(|c| c == "Silenced");
-    let after = white_of_portrait(&duel.screen);
-    expect_that(
-        (root_silenced, before, after),
-        root_silenced && after > before + 300,
-        "silenced hero sets Silenced on the HUD root and shows the white portrait mask",
+    let own_silenced = root_has(&duel.screen, "UnitSilenced");
+    let mask_visible = white_of_portrait(&duel.screen) > before + 300;
+    duel.ticks(200);
+
+    let own = duel.own();
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(own),
+        control: ControlKind::Mute,
+        ticks: ModifierTicks::new(60).expect("ticks"),
+    });
+    duel.ticks(10);
+    let own_muted = root_has(&duel.screen, "UnitMuted");
+    duel.ticks(65);
+
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(own),
+        control: ControlKind::Stun,
+        ticks: ModifierTicks::new(60).expect("ticks"),
+    });
+    duel.ticks(10);
+    let own_stunned = root_has(&duel.screen, "UnitStunned");
+    duel.ticks(65);
+
+    // Inspected silenced enemy also sets UnitSilenced on the HUD root.
+    let foe = duel.foe.expect("enemy Axe");
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(foe),
+        control: ControlKind::Silence,
+        ticks: ModifierTicks::new(120).expect("ticks"),
+    });
+    let now = at(duel.screen.now);
+    let stamp = duel
+        .screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, foe))
+        .expect("select silenced enemy");
+    duel.ticks(10);
+    let foe_silenced = root_has(&duel.screen, "UnitSilenced");
+
+    expect(
+        (
+            own_silenced,
+            mask_visible,
+            own_muted,
+            own_stunned,
+            foe_silenced,
+        ),
+        Expected::contract(
+            "HUD root sets UnitSilenced (with portrait mask), UnitMuted, and UnitStunned for own and inspected units",
+            (true, true, true, true, true),
+        ),
     );
 }
 
@@ -790,12 +848,15 @@ fn a_silenced_hero_wears_a_mask_over_its_portrait() {
 #[ignore = "red: GD-G21-013: nothing throws a shadow on a portrait"]
 fn sven_stands_in_his_own_shadow_on_his_portrait_as_he_answers() {
     use super::{
-        hud_heroes::{expect_that, fresh_demo, place, step_ticks},
-        screen::at,
+        hud_heroes::{expect_that, place, roster_pack},
+        roster_sweep::AudioWatch,
+        screen::{Screen, at},
     };
     let _gpu = super::gpu_permit();
-    let mut screen = fresh_demo(HeroId::SVEN);
-    step_ticks(&mut screen, 60);
+    let mut screen = Screen::new(roster_pack(), [1920, 1080]);
+    screen.play_demo(HeroId::SVEN);
+    let mut audio = AudioWatch::attach(&mut screen);
+    audio.wait_quiet(&mut screen, 210);
     let start = screen
         .presenter
         .match_snapshot(at(screen.now))
@@ -806,7 +867,7 @@ fn sven_stands_in_his_own_shadow_on_his_portrait_as_he_answers() {
         .observation()
         .pos;
     let portrait_rect = place(screen.ui(), &["PortraitContainer"]);
-    let flooded = |screen: &super::screen::Screen| {
+    let flooded = |screen: &Screen| {
         let colours = screen.colours(portrait_rect);
         let orange = colours
             .iter()
@@ -814,17 +875,17 @@ fn sven_stands_in_his_own_shadow_on_his_portrait_as_he_answers() {
             .count();
         orange as f64 / colours.len().max(1) as f64
     };
-    screen.forget();
+    audio.forget(&mut screen);
     screen.order(Action::Move(start + Vec2::from_ints(300, 0)));
     let mut shares = Vec::new();
     for _ in 0..6 {
-        step_ticks(&mut screen, 15);
+        audio.ticks(&mut screen, 15);
         shares.push(flooded(&screen));
     }
-    expect_that(
-        screen.peak(),
-        screen.peak() > 0.05,
-        "Sven's answer is audible",
+    let answers = audio.heard_prefix("sven_sven_");
+    expect(
+        (answers, audio.peak > 0.05),
+        Expected::contract("Sven answers the move order once aloud", (1, true)),
     );
     let most = shares.iter().copied().fold(0.0, f64::max);
     expect_that(

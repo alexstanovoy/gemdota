@@ -1951,11 +1951,24 @@ fn whom_lich_gazes_at_is_called_hypnotized() {
     );
     let states = overhead_statuses(&duel.screen);
     let has = |word: &str| states.iter().any(|s| s.eq_ignore_ascii_case(word));
-    expect_that(&states, has("channeling"), "Lich displays CHANNELING");
+    let bars = duel
+        .screen
+        .presenter
+        .client()
+        .world_overlay()
+        .bars()
+        .expect("world bars");
+    let enemy_name_hidden_while_status_shown = bars
+        .shown_plates()
+        .filter(|p| p.kind == gemdota_ui::hud::PlateKind::EnemyHero)
+        .all(|p| p.name.is_none());
     expect_that(
-        &states,
-        has("hypnotized"),
-        "the gazed enemy displays HYPNOTIZED instead of SILENCED",
+        (&states, enemy_name_hidden_while_status_shown),
+        states.len() == 2
+            && has("channeling")
+            && has("hypnotized")
+            && enemy_name_hidden_while_status_shown,
+        "one status label each (CHANNELING and HYPNOTIZED) and the enemy hero name stays hidden while the status label shows",
     );
 }
 
