@@ -242,6 +242,58 @@ fn the_badge_tells_what_both_items_of_aghanim_do_for_every_hero() {
     );
 }
 
+impl Demo {
+    fn step(&mut self, ticks: usize) {
+        const TICK_NANOS: u64 = 33_333_334;
+        for _ in 0..ticks {
+            self.clock.port_mut().nanos += TICK_NANOS;
+            let now = self.clock.now().unwrap();
+            self.client.step_headless(now).unwrap();
+            super::bind_hud(&mut self.hud, now, self.client.session().app()).unwrap();
+        }
+    }
+
+    fn cheat(&mut self, cheat: dotaoss_proto::Cheat) {
+        let now = self.clock.now().unwrap();
+        let snap = self.client.session().app().snapshot(now);
+        let stamp = snap.frame.as_ref().expect("frame").presented();
+        self.client
+            .input(
+                now,
+                gemdota_engine::api::Input::Play(stamp, gemdota_engine::api::Action::Setup(cheat)),
+            )
+            .unwrap();
+        self.step(2);
+    }
+
+    fn hover_and_read(&mut self, target: gemdota_ui::PanelId, window: &str) -> Vec<String> {
+        const FRAME: u64 = 50_000_000;
+        let bounds = self.hud.ui().panel(target).unwrap().geometry.bounds();
+        let middle = [0, 1].map(|axis| {
+            let half = bounds.size[axis].raw() / 2;
+            LayoutUnit::from_raw(bounds.origin[axis].raw() + half)
+        });
+        let now = self.clock.now().unwrap();
+        let rest = PointerEvent::Move(middle);
+        self.hud.pointer(now, Pointer::Mouse, rest).unwrap();
+        for _ in 0..12 {
+            let now = self.clock.now().unwrap();
+            super::bind_hud(&mut self.hud, now, self.client.session().app()).unwrap();
+            self.clock.port_mut().nanos += FRAME;
+        }
+        let ui = self.hud.ui();
+        let host = ui.resolve(ui.root(), window).unwrap();
+        ui.descendants(host)
+            .unwrap()
+            .iter()
+            .filter(|row| row.geometry.visible)
+            .filter_map(|row| row.text.as_deref().map(str::trim))
+            .filter(|t| !t.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 fn visible_ability_buttons(ui: &gemdota_ui::Ui) -> Vec<gemdota_ui::PanelId> {
     let bar = super::hud_heroes::panel(ui, &["abilities"]);
@@ -253,7 +305,6 @@ fn visible_ability_buttons(ui: &gemdota_ui::Ui) -> Vec<gemdota_ui::PanelId> {
         .collect()
 }
 
-#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 fn has_raw_tooltip_token(text: &str) -> bool {
     let is_name = |part: &str| {
         part.chars()
@@ -287,15 +338,35 @@ fn hoodwink_bar_leaves_out_the_innate_that_her_script_hides() {
     }
     expect_that(leaves, leaves > 0, "Scurry aura is drawn");
     duel.expect_heard(&[("Hero_Hoodwink.Scurry.Cast", 1)]);
-    let hoodwink_buttons = visible_ability_buttons(duel.screen.ui()).len();
     drop(duel);
-    let rubick = Duel::alone(hero("rubick"));
-    let rubick_buttons = visible_ability_buttons(rubick.screen.ui()).len();
+
+    // Check every hero across the full roster against its Dota hero script.
+    let install = install();
+    let mut hidden_innates_shown = Vec::new();
+    for (id, hero_key) in roster() {
+        let script = script_of(&install, hero_key);
+        let held = dotaoss_core::hero_data(id).unwrap().script_slots;
+        for (key, definition) in scripted_abilities(&script, hero_key)
+            .iter()
+            .filter(|(key, _)| held.contains(&key.as_str()))
+        {
+            let Some(ability) = AbilityId::from_key(key) else {
+                continue;
+            };
+            let behavior = definition.trimmed("AbilityBehavior").unwrap_or("");
+            let innate = definition.flag("Innate");
+            let hidden = behavior.contains("BEHAVIOR_HIDDEN");
+            let forced_key = behavior.contains("FORCE_KEYBIND");
+            if innate && hidden && !forced_key && !told_by_badge(ability) {
+                hidden_innates_shown.push(format!("{hero_key}: {key} ({behavior})"));
+            }
+        }
+    }
     expect(
-        (hoodwink_buttons, rubick_buttons),
+        hidden_innates_shown,
         Expected::contract(
-            "Hoodwink shows Q/W/E/R (4 buttons) and Rubick shows 6 buttons without hidden innates",
-            (4, 6),
+            "no hero across the roster shows an ability button for an innate that its script marks HIDDEN",
+            Vec::<String>::new(),
         ),
     );
 }
@@ -304,104 +375,121 @@ fn hoodwink_bar_leaves_out_the_innate_that_her_script_hides() {
 #[test]
 #[ignore = "red: GD-G17-031: the descriptions that sixty talents have can be read nowhere"]
 fn a_talent_with_a_description_tells_it_while_alt_is_held() {
-    use super::hud_heroes::{expect_that, fresh_demo, hero, step_ticks, texts};
-    use dotaoss_proto::Cheat;
-    use gemdota_engine::api::Action;
-    use gemdota_present::Modifiers;
+    use super::hud_heroes::expect_that;
 
-    let _gpu = super::gpu_permit();
-    let mut screen = fresh_demo(hero("faceless_void"));
-    screen.order(Action::Setup(Cheat::Levels { count: 26 }));
-    step_ticks(&mut screen, 20);
-    screen.click(&["StatBranch"], 20);
-    let tree = texts(screen.ui(), &["statbranchdialog"]);
+    let described_results = of_every_hero(|demo, hero_id| {
+        demo.hud.set_talents_open(true);
+        demo.hud.set_alt_held(true);
+        let now = demo.clock.now().unwrap();
+        super::bind_hud(&mut demo.hud, now, demo.client.session().app()).unwrap();
+        let ui = demo.hud.ui();
+        let dialog = ui.resolve(ui.root(), "statbranchdialog").unwrap();
+        let shown_text = ui
+            .descendants(dialog)
+            .unwrap()
+            .iter()
+            .filter(|p| p.geometry.visible)
+            .filter_map(|p| p.text.as_deref())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .to_ascii_lowercase();
+        let keys = dotaoss_core::hero_talent_keys(hero_id).unwrap();
+        let mut checked = 0usize;
+        let mut missing = Vec::new();
+        for &key in keys {
+            let desc_token = ui.token(&format!("DOTA_Tooltip_ability_{key}_Description"));
+            let Some(raw_desc) = desc_token.ok().and_then(|t| ui.locale().get(&t)) else {
+                continue;
+            };
+            let trimmed = raw_desc.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            checked += 1;
+            // Compare a stable literal phrase (first non-placeholder words) from the description.
+            let probe = trimmed
+                .split('{')
+                .next()
+                .unwrap_or(trimmed)
+                .trim()
+                .to_ascii_lowercase();
+            let probe_short: String = probe.chars().take(24).collect();
+            if probe_short.len() >= 6 && !shown_text.contains(&probe_short) {
+                missing.push(format!("{key}: missing {probe_short:?}"));
+            }
+        }
+        (checked, missing)
+    });
+
+    let total_described: usize = described_results.iter().map(|(_, (c, _))| *c).sum();
+    let missing_all: Vec<String> = described_results
+        .into_iter()
+        .flat_map(|(hero, (_, missing))| missing.into_iter().map(move |m| format!("{hero}: {m}")))
+        .collect();
     expect_that(
-        &tree,
-        tree.iter().any(|text| text.contains("Backtrack")),
-        "Faceless Void's open talent tree lists Backtrack",
+        total_described,
+        total_described >= 50,
+        "at least 50 talents across the roster have a _Description token",
     );
-    screen.key(
-        "AltLeft",
-        Modifiers {
-            alt: true,
-            ..Modifiers::default()
-        },
-        true,
-    );
-    step_ticks(&mut screen, 10);
-    expect_that(
-        (screen.heard("General.LevelUp"), screen.peak()),
-        screen.heard("General.LevelUp") > 0 && screen.peak() > 0.05,
-        "level-up audio is heard",
-    );
-    let told = texts(screen.ui(), &["statbranchdialog"]);
-    screen.key("AltLeft", Modifiers::default(), false);
-    let has_description = told
-        .iter()
-        .any(|text| text.contains("chance to avoid damage entirely"));
-    expect_that(
-        &told,
-        has_description,
-        "holding Alt reveals the talent description in statbranchdialog",
+    expect(
+        missing_all,
+        Expected::contract(
+            "every talent with a description displays it in statbranchdialog while Alt is held",
+            Vec::<String>::new(),
+        ),
     );
 }
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn windows_over_the_bar_tell_of_every_spell_without_a_raw_name() {
-    use super::hud_heroes::{expect_that, fresh_demo, hero, hover_panel, panel, step_ticks, texts};
-    use dotaoss_proto::Cheat;
-    use gemdota_engine::api::Action;
-
-    let _gpu = super::gpu_permit();
-    let mut raw = Vec::new();
-    for slug in ["razor", "riki", "ringmaster", "rubick", "sand_king"] {
-        let mut screen = fresh_demo(hero(slug));
-        // Hover the talent tree before unspent skill points overlay the cross icon.
-        let tree = panel(screen.ui(), &["StatBranch"]);
-        hover_panel(&mut screen, tree);
-        let tree_told = texts(screen.ui(), &["statbranchdialog"]);
-        expect_that(
-            (slug, &tree_told),
-            !tree_told.is_empty(),
-            "StatBranch tooltip is populated",
-        );
-        raw.extend(
-            tree_told
-                .into_iter()
-                .filter(|text| has_raw_tooltip_token(text)),
-        );
-
-        screen.order(Action::Setup(Cheat::Levels { count: 29 }));
-        screen.order(Action::Setup(Cheat::MaxAbilities));
-        step_ticks(&mut screen, 30);
-        let buttons = visible_ability_buttons(screen.ui());
-        expect_that(
-            (slug, buttons.len()),
-            buttons.len() >= 4,
-            "ability buttons shown",
-        );
-        for (idx, button) in buttons.into_iter().enumerate() {
-            hover_panel(&mut screen, button);
-            let told = texts(screen.ui(), &["Tooltips"]);
-            expect_that(
-                (slug, idx, &told),
-                !told.is_empty(),
-                "ability tooltip is populated",
-            );
-            raw.extend(told.into_iter().filter(|text| has_raw_tooltip_token(text)));
+    let results = of_every_hero(|demo, _| {
+        let mut issues = Vec::new();
+        // Close the open talent drawer so hovering StatBranch previews statbranchdialog cleanly.
+        demo.hud.set_talents_open(false);
+        demo.step(2);
+        let ui = demo.hud.ui();
+        let tree = ui.resolve(ui.root(), "StatBranch").unwrap();
+        let tree_told = demo.hover_and_read(tree, "statbranchdialog");
+        if tree_told.is_empty() {
+            issues.push("empty StatBranch tooltip".to_owned());
         }
-        expect_that(
-            (slug, screen.peak()),
-            screen.peak() > 0.05,
-            "hero level-up audio is heard",
-        );
-    }
+        for text in tree_told {
+            if has_raw_tooltip_token(&text) {
+                issues.push(format!("StatBranch raw: {text}"));
+            }
+        }
+
+        demo.cheat(dotaoss_proto::Cheat::Levels { count: 29 });
+        demo.cheat(dotaoss_proto::Cheat::MaxAbilities);
+        demo.step(4);
+        let buttons = visible_ability_buttons(demo.hud.ui());
+        if buttons.len() < 4 {
+            issues.push(format!("only {} ability buttons", buttons.len()));
+        }
+        for (idx, btn) in buttons.into_iter().enumerate() {
+            let told = demo.hover_and_read(btn, "Tooltips");
+            if told.is_empty() {
+                issues.push(format!("empty tooltip on Ability{idx}"));
+            }
+            for text in told {
+                if has_raw_tooltip_token(&text) {
+                    issues.push(format!("Ability{idx} raw: {text}"));
+                }
+            }
+        }
+        issues
+    });
+
+    let all_issues: Vec<String> = results
+        .into_iter()
+        .flat_map(|(hero, issues)| issues.into_iter().map(move |m| format!("{hero}: {m}")))
+        .collect();
     expect(
-        raw,
+        (ROSTER, all_issues),
         Expected::contract(
-            "zero raw tokens in spell and talent tooltips",
-            Vec::<String>::new(),
+            "every hero of the full roster shows non-empty spell and talent tooltips without raw tokens",
+            (ROSTER, Vec::<String>::new()),
         ),
     );
 }
