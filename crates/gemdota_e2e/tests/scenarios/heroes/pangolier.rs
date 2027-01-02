@@ -77,7 +77,7 @@ fn swashbuckle_shows_and_sounds_every_cut() {
             drawn_cuts,
             cut_sounds,
             hit_sounds,
-            drawn_cuts >= 4 && cut_sounds >= 4 && hit_sounds > 0,
+            drawn_cuts == 4 && cut_sounds == 4 && hit_sounds > 0,
         ),
         Expected::contract(
             "all four Swashbuckle cuts are drawn and sounded, with hit sound on target",
@@ -158,7 +158,9 @@ fn the_mark_of_a_lucky_shot_glows() {
     let glows = |[red, green, blue]: [u8; 3]| {
         red > 170 && red > green.saturating_add(50) && blue.saturating_add(5) >= green
     };
-    let before = count_above(&duel, foe_pos, 340, 45, glows);
+    let reach = 45 * duel.screen.size[1] / 720;
+    let glow_threshold = 80 * (duel.screen.size[1] as usize).pow(2) / (720 * 720);
+    let before = count_above(&duel, foe_pos, 340, reach, glows);
 
     duel.screen.order(Action::Attack(Target::Unit(foe)));
     let mut procced = false;
@@ -183,7 +185,7 @@ fn the_mark_of_a_lucky_shot_glows() {
     for _ in 0..40 {
         duel.ticks(1);
         mark_drawn = mark_drawn.max(duel.screen.drawn("/pangolier_luckyshot_disarm_debuff.vpcf"));
-        most = most.max(count_above(&duel, foe_pos, 340, 45, glows));
+        most = most.max(count_above(&duel, foe_pos, 340, reach, glows));
     }
 
     expect(
@@ -198,7 +200,7 @@ fn the_mark_of_a_lucky_shot_glows() {
         ),
     );
     expect(
-        (most, before, most > before + 80),
+        (most, before, most > before + glow_threshold),
         Expected::contract(
             "the broken sword over the disarmed victim glows red",
             (most, before, true),
