@@ -339,3 +339,137 @@ fn a_body_lies_in_its_form_only_where_the_game_leaves_it_that() {
         }
     }
 }
+
+/// Green, red, blue and black: each level of the dragon comes in its own colour.
+#[test]
+#[ignore = "red: GD-G06-004: a dragon of any level comes in all four colours at once"]
+fn an_elder_dragon_comes_in_the_colour_of_its_level() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId, Target};
+    use gemdota_engine::api::Action;
+
+    const BURSTS: [&str; 4] = [
+        "dragon_knight_transform_green",
+        "dragon_knight_transform_red",
+        "dragon_knight_transform_blue",
+        "dragon_knight_transform_black",
+    ];
+    let mut stage = Stage::demo(HeroId::DRAGON_KNIGHT);
+    stage.cheat(Cheat::Wtf { on: true });
+    stage.order(Action::Hold);
+    let mut results = [([false; 4], 0_usize, false); 4];
+    for (idx, level) in [1_u8, 2, 3, 4].into_iter().enumerate() {
+        match level {
+            1 => stage.cheat(Cheat::Levels { count: 5 }),
+            2 => stage.cheat(Cheat::Levels { count: 6 }),
+            3 => stage.cheat(Cheat::Levels { count: 6 }),
+            _ => stage.cheat(Cheat::ToggleUpgrade { scepter: true }),
+        }
+        stage.ticks(4);
+        stage.cheat(Cheat::MaxAbilities);
+        stage.ticks(10);
+        stage.forget();
+        stage.cast("dragon_knight_elder_dragon_form", Target::None);
+        let film = stage.film_ticks(60);
+        let heard = stage.heard("Hero_DragonKnight.ElderDragonForm");
+        let seen = BURSTS.map(|burst| film.saw(burst));
+        results[idx] = (seen, heard, stage.peak() > 0.05);
+    }
+    let only = |level: usize| (std::array::from_fn(|burst| burst == level), 1, true);
+    expect(
+        results,
+        Expected::contract(
+            "one burst a level, in the order green, red, blue, black, and the roar each time",
+            [only(0), only(1), only(2), only(3)],
+        ),
+    );
+}
+
+/// A red haze is about him for as long as he is a wolf.
+#[test]
+#[ignore = "red: GD-G12-025: Lycan is a wolf without the haze of one"]
+fn lycan_is_seen_in_the_haze_of_a_wolf_and_heard_to_become_one() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = Stage::against(HeroId::LYCAN, HeroId::AXE, [500, 0]);
+    let own = stage.own().id;
+    stage.cast("lycan_shapeshift", Target::None);
+    let film = stage.film_ticks(80);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Lycan.Shapeshift.Cast") > 0,
+        Expected::contract("Shapeshift is heard", true),
+    );
+    expect(
+        film.played(own, "lycan_wolf_idle"),
+        Expected::contract("Lycan takes wolf form", true),
+    );
+    let haze = [
+        "lycan_shapeshift_buff.vpcf",
+        "lycan_shapeshift_portrait.vpcf",
+    ];
+    let unseen: Vec<&str> = haze.into_iter().filter(|name| !film.saw(name)).collect();
+    expect(
+        unseen,
+        Expected::contract("both Shapeshift haze systems draw", Vec::<&str>::new()),
+    );
+}
+
+/// The bitten ally changes as Lycan himself does.
+#[test]
+#[ignore = "red: GD-G12-030: whom Lycan bites becomes a wolf with nothing to be seen of the change"]
+fn whom_a_wolf_bite_turns_is_seen_and_heard_to_become_a_wolf() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = Stage::against(HeroId::LYCAN, HeroId::AXE, [450, 0]);
+    stage.upgrade(true);
+    stage.upgrade(false);
+    let ally = stage.summon(HeroId::LUNA, false, [-250, 0]);
+    stage.ticks(10);
+    stage.forget();
+    stage.cast("lycan_wolf_bite", Target::Unit(ally));
+    let film = stage.film_ticks(75);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Lycan.Shapeshift.Cast") > 0,
+        Expected::contract("Wolf Bite is heard", true),
+    );
+    expect(
+        film.played(ally, "wolf"),
+        Expected::contract("the bitten ally becomes a wolf", true),
+    );
+    let change = ["lycan_shapeshift_cast.vpcf", "lycan_wolfbite_ambient.vpcf"];
+    let unseen: Vec<&str> = change.into_iter().filter(|name| !film.saw(name)).collect();
+    expect(
+        unseen,
+        Expected::contract("the Wolf Bite change and haze draw", Vec::<&str>::new()),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G14-020: no fact starts nightstalker_change or nightstalker_night_buff"]
+fn dusk_is_heard_and_night_stalker_is_seen_to_change() {
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId};
+
+    let mut stage = Stage::alone(HeroId::NIGHT_STALKER);
+    let own = stage.own().id;
+    stage.cheat(Cheat::TimeOfDay { night: true });
+    let film = stage.film_ticks(45);
+    stage.expect_heard(&[("General.Night", 1)]);
+    let seqs = film.sequences_of(own);
+    expect(
+        seqs.iter().any(|name| name.starts_with("night")),
+        Expected::contract("Night Stalker takes his night body", true),
+    );
+    let drawn = [
+        film.saw("nightstalker_change.vpcf"),
+        film.saw("nightstalker_night_buff.vpcf"),
+    ];
+    expect(
+        drawn,
+        Expected::contract("his transformation and night aura draw", [true, true]),
+    );
+}
