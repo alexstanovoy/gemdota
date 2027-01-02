@@ -2037,7 +2037,6 @@ fn build_effect_laying<'a>(
     unit: &UnitView,
     caster: Option<&UnitView>,
     effect: &EffectView,
-    harmful: bool,
     level: Option<u16>,
     values: &'a dyn Fn(&Lv, usize) -> Dec,
 ) -> Laying<'a> {
@@ -2045,7 +2044,8 @@ fn build_effect_laying<'a>(
         .and_then(|l| usize::from(l).checked_sub(1))
         .unwrap_or(0);
     let stacks = effect.stacks.unwrap_or(1).clamp(1, u32::from(u16::MAX)) as u16;
-    let on_caster = effect.caster.map_or(!harmful, |cid| cid == unit.id);
+    // A caster that the match leaves out is out of sight, so it is not the wearer.
+    let on_caster = effect.caster == Some(unit.id);
     let wearer_str_tenths = ((i64::from(unit.attributes.strength.raw) * 10) >> 16) as i32;
     let wearer_health = if unit.max_hp > 0 {
         Fixed::from_raw(((i64::from(unit.hp.max(0)) << 16) / i64::from(unit.max_hp)) as i32)
@@ -2233,8 +2233,7 @@ impl LaidEffect<'_> {
         values: &'v dyn Fn(&Lv, usize) -> Dec,
     ) -> Option<Laying<'v>> {
         let Self { effect, wearer, .. } = self;
-        let is_harmful = self.def.harmful;
-        let laying = build_effect_laying(wearer, self.caster, effect, is_harmful, level, values);
+        let laying = build_effect_laying(wearer, self.caster, effect, level, values);
         let is_near = |radius: &str| {
             let ability = Inflictor::Ability(AbilityId::from_key(self.laid_by?)?);
             let level = level.and_then(|level| u8::try_from(level).ok());
@@ -2618,6 +2617,38 @@ mod tests {
             other_numbers += usize::from(by_itself.1 != by_another.1);
         }
         assert!(other_numbers > 0, "no damage hangs on who laid the effect");
+    }
+
+    /// Every number that hangs on whether the wearer laid the effect itself.
+    #[test]
+    fn a_number_of_an_unseen_caster_is_that_of_another_unit() {
+        let wearer = test_unit(1, Vec::new());
+        let held = HeroBonusContext::of_growth(Growth {
+            hero_level: 10,
+            ..Growth::default()
+        });
+        let values = |value: &Lv, rank| held.value(value.value, rank);
+        let stat = |def: &EffectDef, caster: Option<EntityId>| {
+            let effect = effect_view(def.id, caster, None);
+            let laying = build_effect_laying(&wearer, None, &effect, Some(4), &values);
+            format!("{:?}", dotaoss_core::effect_stat(def.id, &laying))
+        };
+        let mut wrong = Vec::new();
+        let mut hang_on_it = Vec::new();
+        for def in (0..4000).filter_map(|id| dotaoss_core::effect_def(EffectId(id))) {
+            let by_another = stat(def, Some(EntityId::new(2, 0)));
+            if stat(def, Some(wearer.id)) != by_another {
+                hang_on_it.push(def.key);
+            }
+            if stat(def, None) != by_another {
+                wrong.push(def.key);
+            }
+        }
+        assert!(hang_on_it.len() >= 4, "{hang_on_it:?}");
+        assert!(
+            wrong.is_empty(),
+            "told as its own: {wrong:?} of {hang_on_it:?}"
+        );
     }
 
     #[test]
