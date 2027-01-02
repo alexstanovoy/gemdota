@@ -744,3 +744,214 @@ fn numbers_do_not_outlive_the_match_they_belong_to() {
         Expected::owner("gone with the first picture after it", ([1, 1], [0, 0])),
     );
 }
+
+#[test]
+#[ignore = "red: GD-G01-014: a deny is heard and not shown"]
+fn a_deny_is_marked_over_the_creep() {
+    use super::super::{
+        duel::Duel,
+        hud_heroes::{expect_that, hero},
+    };
+    use dotaoss_proto::{Cheat, CheatHp, CheatVitals, Target};
+    use gemdota_engine::api::Action;
+
+    let mut duel = Duel::against(hero("antimage"), HeroId::AXE, [900, 0]);
+    let at = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(-300, 0);
+    duel.cheat(Cheat::CreateCreeps { enemy: false, at });
+    duel.ticks(5);
+    let (creep_id, creep_pos) = duel
+        .units(|u| {
+            u.template
+                .and_then(|t| t.key())
+                .is_some_and(|k| k.contains("creep_goodguys_melee"))
+                .then_some((u.id, u.pos))
+        })
+        .into_iter()
+        .next()
+        .expect("allied melee creep");
+    duel.cheat(Cheat::SetVitals {
+        target: Target::Unit(creep_id),
+        vitals: CheatVitals::Hp(CheatHp::of::<15>()),
+    });
+    duel.screen.forget();
+    duel.screen.order(Action::Attack(Target::Unit(creep_id)));
+    let mut near_deny = false;
+    let mut drawn_deny = 0u32;
+    for _ in 0..48 {
+        duel.ticks(1);
+        drawn_deny = drawn_deny.max(duel.screen.drawn("msg_deny"));
+        for eff in duel.screen.effects("msg_deny") {
+            let [x, y, _] = eff.points[0];
+            let dist = (x - creep_pos.x.to_f32()).hypot(y - creep_pos.y.to_f32());
+            if dist <= 60.0 {
+                near_deny = true;
+            }
+        }
+    }
+    expect_that(
+        (duel.screen.heard("UI.Deny.Melee"), duel.screen.peak()),
+        duel.screen.heard("UI.Deny.Melee") > 0 && duel.screen.peak() > 0.05,
+        "creep deny is heard",
+    );
+    expect(
+        (drawn_deny > 0, near_deny),
+        Expected::contract(
+            "denying a creep draws msg_deny within 60 units of the creep",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G01-022: what a hero blocks of a blow is not told at all"]
+fn a_blow_that_a_hero_blocks_says_how_much() {
+    use super::super::{
+        duel::Duel,
+        hud_heroes::{expect_that, hero},
+    };
+    use dotaoss_proto::Target;
+    use gemdota_engine::api::Action;
+
+    let mut duel = Duel::against(hero("abaddon"), HeroId::AXE, [140, 0]);
+    let foe = duel.foe.expect("enemy Axe");
+    duel.screen.forget();
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    let mut attacks = 0usize;
+    let mut blocked_drawn = 0u32;
+    for _ in 0..400 {
+        duel.ticks(1);
+        blocked_drawn = blocked_drawn.max(duel.screen.drawn("msg_block"));
+        attacks = duel.screen.heard("Hero_Abaddon.Attack");
+        if attacks >= 8 {
+            break;
+        }
+    }
+    expect_that(
+        (attacks, duel.screen.peak()),
+        attacks >= 8 && duel.screen.peak() > 0.05,
+        "eight melee blows land on Axe",
+    );
+    expect_that(
+        blocked_drawn,
+        blocked_drawn > 0,
+        "blocked blows show msg_block with the blocked amount",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G11-015: no number rises over Lifestealer that tells what he has gained from his host"]
+fn what_lifestealer_gains_from_his_host_is_told_over_him() {
+    use super::super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+    };
+    use dotaoss_proto::{Cheat, Target};
+    use gemdota_engine::api::Action;
+
+    let mut duel = Duel::alone(hero("life_stealer"));
+    let at = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(250, 0);
+    duel.cheat(Cheat::CreateCreeps { enemy: true, at });
+    duel.ticks(20);
+    let creep = duel
+        .units(|u| (u.kind == UnitKind::CreepMelee).then_some(u.id))
+        .into_iter()
+        .next()
+        .expect("enemy melee creep");
+    let infest_slot = duel
+        .read(duel.own(), |u| {
+            u.abilities.iter().position(|a| {
+                dotaoss_core::ability_def(a.id).is_some_and(|d| d.key == "life_stealer_infest")
+            })
+        })
+        .expect("Infest slot");
+    duel.screen.order(Action::Cast(
+        dotaoss_proto::AbilitySlot::new(infest_slot as u8).expect("slot"),
+        Target::Unit(creep),
+    ));
+    duel.ticks(60);
+    let max_hp_before = duel.read(duel.own(), |u| u.max_hp);
+    duel.screen.forget();
+    duel.cast("life_stealer_consume", Aim::Nobody);
+    let mut gain_numbers = Vec::new();
+    let mut max_at_once = 0usize;
+    for _ in 0..30 {
+        duel.ticks(1);
+        let active = duel.screen.effects("life_stealer_health_steal");
+        max_at_once = max_at_once.max(active.len());
+        for eff in active {
+            gain_numbers.push(eff.points[1]);
+        }
+    }
+    let max_hp_after = duel.read(duel.own(), |u| u.max_hp);
+    let gained = max_hp_after.saturating_sub(max_hp_before);
+    duel.expect_heard(&[("Hero_LifeStealer.Consume", 1)]);
+    expect_that(
+        (gained, max_at_once, &gain_numbers),
+        gained > 0
+            && max_at_once >= 2
+            && gain_numbers
+                .iter()
+                .any(|cp1| (cp1[1] - gained as f32).abs() < 1.0),
+        "each creep killed by Consume raises life_stealer_health_steal with the gained permanent health",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G15-026: a mend that finds nothing to mend is not told"]
+fn a_mend_is_told_in_full_over_one_who_lacks_no_health() {
+    use super::super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+    };
+    let mut duel = Duel::against(hero("omniknight"), HeroId::AXE, [400, 0]);
+    let (hp, max_hp) = duel.read(duel.own(), |u| (u.hp, u.max_hp));
+    expect(
+        hp,
+        Expected::contract("Omniknight starts at full health", max_hp),
+    );
+    duel.screen.forget();
+    duel.cast("omniknight_purification", Aim::Own);
+    let mut told = Vec::new();
+    for _ in 0..30 {
+        duel.ticks(1);
+        for floater in duel.screen.presenter.client().floaters().shown() {
+            if floater.kind == FloaterKind::Heal {
+                told.push(floater.amount);
+            }
+        }
+    }
+    expect_that(
+        (
+            duel.screen.heard("Hero_Omniknight.Purification"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Omniknight.Purification") > 0 && duel.screen.peak() > 0.05,
+        "Purification is heard",
+    );
+    expect_that(
+        &told,
+        told.contains(&300),
+        "Purification on a full-health hero displays the full +300 heal floater",
+    );
+    drop(duel);
+
+    let mut oracle = Duel::against(hero("oracle"), HeroId::AXE, [400, 0]);
+    oracle.screen.forget();
+    oracle.cast("oracle_purifying_flames", Aim::Own);
+    let mut flames_heals = Vec::new();
+    for _ in 0..45 {
+        oracle.ticks(1);
+        for floater in oracle.screen.presenter.client().floaters().shown() {
+            if floater.kind == FloaterKind::Heal {
+                flames_heals.push(floater.amount);
+            }
+        }
+    }
+    expect(
+        flames_heals,
+        Expected::contract(
+            "Purifying Flames HoT does not emit heal floaters",
+            Vec::<u32>::new(),
+        ),
+    );
+}
