@@ -758,7 +758,7 @@ const EXPLAINED: [(&str, &str); 24] = [
 
 /// The texts of effects that the game showed no icon for when they were laid by hand, with the numbers
 /// of their scripts.
-const UNSEEN: [(&str, &str); 45] = [
+const UNSEEN: [(&str, &str); 42] = [
     ("modifier_item_assault_positive", "5 30"),
     ("modifier_item_dustofappearance", "20"),
     ("modifier_item_ethereal_blade_ethereal", "30"),
@@ -766,10 +766,8 @@ const UNSEEN: [(&str, &str); 45] = [
     ("modifier_item_invisibility_edge_windwalk", "16 175"),
     ("modifier_item_ring_of_basilius_effect", "1.0"),
     ("modifier_orb_of_corrosion_debuff", "18 8 2"),
-    ("modifier_sven_warcry_barrier", "5 6"),
     ("modifier_axe_battle_hunger_self_movespeed", "0"),
     ("modifier_axe_culling_blade_permanent", "1.0"),
-    ("modifier_earthshaker_enchant_totem_leap", "100"),
     ("modifier_luna_lunar_blessing_aura", "1"),
     ("modifier_juggernaut_bladeform", "0 1"),
     ("modifier_lina_fiery_soul", "7 1"),
@@ -787,7 +785,6 @@ const UNSEEN: [(&str, &str); 45] = [
     ("modifier_windrunner_focusfire", "18"),
     ("modifier_troll_warlord_fervor", "15"),
     ("modifier_lycan_summon_wolves_hightail", "100 20"),
-    ("modifier_naga_siren_eelskin", "5"),
     ("modifier_necrolyte_reapers_scythe_respawn_time", "1 1"),
     ("modifier_undying_tombstone_zombie_deathlust", "35"),
     ("modifier_oracle_diviners_deck_death", "40"),

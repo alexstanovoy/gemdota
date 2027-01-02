@@ -76,13 +76,13 @@ GD-G05-019	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hotkeys.rs	scenarios::hot
 GD-G05-020	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hotkeys.rs	scenarios::hotkeys::the_key_of_terrorize_does_not_start_bedlam	934	the key of Terrorize starts Bedlam, and no key starts Terrorize
 GD-G05-021	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dark_willow.rs	scenarios::heroes::dark_willow::bramble_maze_is_heard_to_grow_and_to_stand	237	Bramble Maze brambles play neither Bramble.Spawn nor BrambleLoop
 GD-G05-022	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dark_willow.rs	scenarios::heroes::dark_willow::the_wisp_of_terrorize_hums_as_it_waits	255	the Terrorize wisp plays no Hero_DarkWillow.Fear.Wisp hum
-GD-G05-023	OPEN	hud	crates/gemdota_e2e/tests/scenarios/effect_texts.rs	scenarios::effect_texts::his_own_ion_shell_is_shown_as_a_boon	878	his own Ion Shell is shown in the red ring of a harm
+GD-G05-023	OPEN	hud	crates/gemdota_e2e/tests/scenarios/effect_texts.rs	scenarios::effect_texts::his_own_ion_shell_is_shown_as_a_boon	875	his own Ion Shell is shown in the red ring of a harm
 GD-G05-024	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dawnbreaker.rs	scenarios::heroes::dawnbreaker::the_sweeps_of_fire_wreath_draw_arcs_of_fire	163	Starbreaker sweeps draw no fire arcs from cast animation events
 GD-G05-025	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dawnbreaker.rs	scenarios::heroes::dawnbreaker::both_sweeps_of_fire_wreath_and_their_blows_are_heard	180	Starbreaker's second sweep, second layer, and all three blows are silent
 GD-G05-026	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hud_match.rs	scenarios::hud_match::fire_wreath_does_not_call_her_disarmed	1147	the bar over her says DISARMED during her own Fire Wreath
 GD-G05-027	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dawnbreaker.rs	scenarios::heroes::dawnbreaker::fire_wreath_has_no_glow_of_a_black_king_bar	191	Starbreaker draws Black King Bar avatar glow on Dawnbreaker
 GD-G05-028	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dawnbreaker.rs	scenarios::heroes::dawnbreaker::the_hammer_is_seen_and_heard_to_fall_to_the_ground	207	Celestial Hammer landing is not told, so grounded crater and impact sound are missing
-GD-G05-030	OPEN	hud	crates/gemdota_e2e/tests/scenarios/effect_texts.rs	scenarios::effect_texts::weave_on_himself_is_shown_as_a_boon	902	Weave on himself has the red ring of a harm
+GD-G05-030	OPEN	hud	crates/gemdota_e2e/tests/scenarios/effect_texts.rs	scenarios::effect_texts::weave_on_himself_is_shown_as_a_boon	899	Weave on himself has the red ring of a harm
 GD-G05-031	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dazzle.rs	scenarios::heroes::dazzle::the_number_over_a_foe_under_weave_is_the_armor_it_lost	66	the number over a foe under Weave counts layers
 GD-G05-032	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dazzle.rs	scenarios::heroes::dazzle::weave_is_heard_as_poison_touch_lays_it	74	Weave is silent as Poison Touch lays it
 GD-G05-033	OPEN	fx	crates/gemdota_e2e/tests/scenarios/heroes/dazzle.rs	scenarios::heroes::dazzle::his_soul_goes_in_a_dark_cloud	83	the soul of Dazzle looks like his body
@@ -314,7 +314,7 @@ GD-G15-030	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hud_heroes.rs	scenarios::
 GD-G15-031	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hud_heroes.rs	scenarios::hud_heroes::an_ability_tells_of_no_upgrade_that_is_not_owned	1784	an ability tells of the Scepter to who has none
 GD-G15-032	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hud_heroes.rs	scenarios::hud_heroes::a_spell_that_casts_itself_is_called_so	1742	a spell that casts itself is called a unit target
 GD-G15-033	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hud_heroes.rs	scenarios::hud_heroes::the_chances_of_a_multicast_count_his_strength	1867	the window of Multicast leaves his strength out
-GD-G15-034	OPEN	hud	crates/gemdota_e2e/tests/scenarios/effect_texts.rs	scenarios::effect_texts::an_effect_of_an_item_that_nothing_dispels_says_so	922	an effect of an item never says that nothing dispels it
+GD-G15-034	OPEN	hud	crates/gemdota_e2e/tests/scenarios/effect_texts.rs	scenarios::effect_texts::an_effect_of_an_item_that_nothing_dispels_says_so	919	an effect of an item never says that nothing dispels it
 GD-G15-035	OPEN	hud	crates/gemdota_e2e/tests/scenarios/hud_heroes.rs	scenarios::hud_heroes::an_item_that_comes_apart_says_so	1851	no item tells that it can be taken apart
 GD-G15-037	OPEN	fx	crates/gemdota_e2e/tests/scenarios/aims.rs	scenarios::aims::an_ability_under_the_pointer_draws_how_far_it_reaches	706	the pointer over an ability draws no ring of its range
 GD-G15-038	OPEN	audio	crates/gemdota_e2e/tests/scenarios/sounds/bodies.rs	scenarios::sounds::bodies::nyx_assassin_dies_with_his_own_words_alone	1013	Nyx Assassin plays Hero_NyxAssassin.Death (Sand King's cry) on death
