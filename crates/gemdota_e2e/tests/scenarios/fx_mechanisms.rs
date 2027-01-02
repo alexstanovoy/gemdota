@@ -3834,7 +3834,7 @@ fn grimstroke_brush_sweeps_as_he_strokes() {
     );
     drop(grim);
 
-    // Second row: Earthshaker's animation-started Enchant Totem swirl (`earthshaker_totem_blur`).
+    // Second row: Earthshaker's animation-started Enchant Totem swirl (`earthshaker_totem_blur.vpcf`).
     let mut shaker = Stage::against(HeroId::EARTHSHAKER, HeroId::AXE, [150, 0]);
     let foe = Target::Unit(shaker.foe().id);
     shaker.cast("earthshaker_enchant_totem", Target::None);
@@ -3850,10 +3850,10 @@ fn grimstroke_brush_sweeps_as_he_strokes() {
     expect(
         (
             grim_film.saw("grimstroke_cast2_brush_blur"),
-            shaker_film.saw("earthshaker_totem_blur"),
+            shaker_film.saw("earthshaker_totem_blur.vpcf"),
         ),
         Expected::contract(
-            "Grimstroke's cast sweeps grimstroke_cast2_brush_blur and Earthshaker's totem swing draws earthshaker_totem_blur",
+            "Grimstroke's cast sweeps grimstroke_cast2_brush_blur and Earthshaker's totem swing draws earthshaker_totem_blur.vpcf",
             (true, true),
         ),
     );

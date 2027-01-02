@@ -169,7 +169,7 @@ fn an_infernal_blade_is_swung_burning_and_heard() {
     expect(
         (
             film.played(own, "attack_infernal_blade"),
-            film.saw("doom_infernal_blade"),
+            film.saw("doom_infernal_blade.vpcf"),
             stage.heard("Hero_DoomBringer.InfernalBlade.PreAttack"),
             stage.heard("Hero_DoomBringer.InfernalBlade.Target"),
         ),

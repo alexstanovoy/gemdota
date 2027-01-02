@@ -1510,38 +1510,53 @@ fn capes_shields_and_blades_are_seen_and_heard() {
 #[test]
 #[ignore = "red: GD-G16-038: Parasma splash ignores its colour gradient and draws pink on the victim"]
 fn parasma_splashes_in_green() {
-    let mut stage = Stage::against(hero("npc_dota_hero_phoenix"), HeroId::AXE, [500, 0]);
+    // Start Axe outside Phoenix's auto-attack range so setup never spends the Parasma proc.
+    let mut stage = Stage::against(hero("npc_dota_hero_phoenix"), HeroId::AXE, [1000, 0]);
     stage.cheat(Cheat::Wtf { on: false });
     stage.order(Action::Hold);
     stage.give("item_devastator");
     stage.ticks(30);
+    let foe = stage.foe().id;
+    let stands = stage.foe().pos;
+    stage.focus(stands);
+    stage.ticks(2);
     stage.forget();
+    expect(
+        stage.wears(foe, "modifier_item_witch_blade_slow"),
+        Expected::contract(
+            "Axe is not poisoned before Phoenix is ordered to attack",
+            false,
+        ),
+    );
     let pink = |[red, green, blue]: [u8; 3]| {
         red > 190 && blue > 150 && red > green.saturating_add(20) && blue > green.saturating_add(5)
     };
     let green_splash = |[red, green, blue]: [u8; 3]| {
         green > 140 && green > red.saturating_add(30) && green > blue.saturating_add(30)
     };
-    let foe = stage.foe().id;
-    let stands = stage.foe().pos;
     let before_pink = stage.colored_above(stands, 90, 60, pink);
     let before_green = stage.colored_above(stands, 90, 60, green_splash);
     stage.order(Action::Attack(Target::Unit(foe)));
     let mut film = Film::default();
     let mut poisoned = false;
-    for _ in 0..90 {
+    for _ in 0..180 {
         stage.record_ticks(1, &mut film);
         if stage.wears(foe, "modifier_item_witch_blade_slow") {
             poisoned = true;
             break;
         }
     }
+    // Count green only from tick +9 onward once the green projectile head and trail clear Axe's
+    // capture box, so the incoming shot itself cannot satisfy the splash colour check.
     let mut most_pink = 0;
     let mut most_green = 0;
-    for _ in 0..16 {
+    for tick in 1..=18 {
         stage.record_ticks(1, &mut film);
-        most_pink = most_pink.max(stage.colored_above(stands, 90, 60, pink));
-        most_green = most_green.max(stage.colored_above(stands, 90, 60, green_splash));
+        let pos = stage.unit(foe).pos;
+        most_pink = most_pink.max(stage.colored_above(pos, 90, 60, pink));
+        if tick >= 9 {
+            most_green = most_green.max(stage.colored_above(pos, 90, 60, green_splash));
+        }
     }
     // Let Phoenix finish a follow-up attack so Hero_Phoenix.ProjectileImpact is verified too.
     for _ in 0..70 {

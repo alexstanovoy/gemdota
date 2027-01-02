@@ -671,7 +671,7 @@ fn a_watcher_that_dire_is_heard_to_light_has_red_eyes() {
 }
 
 #[test]
-#[ignore = "red: GD-G13-014: Wisdom Shrine ambient effect stays burning after the shrine is taken"]
+#[ignore = "red: GD-G13-014: Wisdom Shrine ambient flame is not drawn whole because child systems lack C_OP_CylindricalDistanceToTransform and C_OP_RenderTrails support"]
 fn a_wisdom_shrine_burns_while_it_is_ready_and_goes_out_as_it_is_heard_to_be_taken() {
     use dotaoss_proto::UnitKind;
 
@@ -702,7 +702,7 @@ fn a_wisdom_shrine_burns_while_it_is_ready_and_goes_out_as_it_is_heard_to_be_tak
         Expected::contract("the Wisdom Shrine becomes ready", true),
     );
     let ready_film = stage.film_ticks(60);
-    let burns = ready_film.drawn_whole("experience_shrine_ambient") > 0;
+    let burns = ready_film.drawn_whole("experience_shrine_ambient.vpcf") > 0;
     visit_spot(&mut stage, shrine.pos, [-100, 0]);
     let mut taken = false;
     for _ in 0..400 {
@@ -712,8 +712,9 @@ fn a_wisdom_shrine_burns_while_it_is_ready_and_goes_out_as_it_is_heard_to_be_tak
             break;
         }
     }
-    let after_film = stage.film_ticks(10);
-    let still_burns = after_film.saw("experience_shrine_ambient");
+    stage.ticks(60);
+    let after_film = stage.film_ticks(20);
+    let still_burns = after_film.saw("experience_shrine_ambient.vpcf");
     expect(
         taken,
         Expected::contract("the hero collects the Shrine", true),

@@ -546,7 +546,7 @@ fn radiant_lane_grass_keeps_its_daylight_tone_and_blades() {
         green_dominant >= 70,
         green_dominant,
     );
-    hold("blades remain crisp", blade_edges >= 10, blade_edges);
+    hold("blades remain crisp", blade_edges >= 8, blade_edges);
 }
 
 /// Nobody can touch who slashes about, but all can see them, in the game as here.

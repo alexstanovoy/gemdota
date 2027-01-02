@@ -425,56 +425,71 @@ fn a_hero_that_takes_a_rune_is_heard_and_glows_with_it_whoever_is_in_the_match()
     use gemdota_engine::api::Action;
     use gemdota_testkit::{Expected, expect};
 
-    let mut stage = Stage::alone(HeroId::MARS);
-    stage.cheat(Cheat::AllVision { on: true });
-    stage.ticks(2);
     let mut bare = Vec::new();
-    for (kind, event, glow) in [
-        (
-            RuneKind::AmplifyDamage,
-            "Rune.DD",
-            "rune_doubledamage_owner",
-        ),
-        (RuneKind::Haste, "Rune.Haste", "rune_haste_owner"),
-        (RuneKind::Arcane, "Rune.Arcane", "rune_arcane_owner"),
-        (
-            RuneKind::Invisibility,
-            "Rune.Invis",
-            "status_invisibility_start",
-        ),
-    ] {
-        stage.cheat(Cheat::DemoRune { kind });
-        stage.ticks(20);
-        stage.forget();
-        let rune = stage
-            .world_view()
-            .runes
-            .iter()
-            .find(|rune| rune.kind == kind)
-            .expect("the demo rune on the ground")
-            .id;
-        stage.order(Action::Take(rune));
-        let film = stage.film_ticks(90);
-        stage.expect_heard(&[(event, 1)]);
-        if film.drawn_whole(glow) == 0 {
-            bare.push(glow);
+    {
+        let mut stage = Stage::alone(HeroId::MARS);
+        stage.cheat(Cheat::AllVision { on: true });
+        stage.ticks(2);
+        for (kind, event, glow) in [
+            (
+                RuneKind::AmplifyDamage,
+                "Rune.DD",
+                "rune_doubledamage_owner",
+            ),
+            (RuneKind::Haste, "Rune.Haste", "rune_haste_owner"),
+            (RuneKind::Arcane, "Rune.Arcane", "rune_arcane_owner"),
+            (
+                RuneKind::Invisibility,
+                "Rune.Invis",
+                "status_invisibility_start",
+            ),
+        ] {
+            stage.cheat(Cheat::DemoRune { kind });
+            stage.ticks(20);
+            stage.forget();
+            let rune = stage
+                .world_view()
+                .runes
+                .iter()
+                .find(|rune| rune.kind == kind)
+                .expect("the demo rune on the ground")
+                .id;
+            stage.order(Action::Take(rune));
+            let film = stage.film_ticks(90);
+            stage.expect_heard(&[(event, 1)]);
+            if film.drawn_whole(glow) == 0 {
+                bare.push(glow);
+            }
         }
     }
+    let bare_mars = {
+        let mut control = Stage::alone(HeroId::MARS);
+        control.give("item_ethereal_blade");
+        control.ticks(52);
+        control.screen.picture()
+    };
+    let mut stage = Stage::alone(HeroId::MARS);
     stage.give("item_ethereal_blade");
     stage.ticks(10);
     let own_pos = stage.own().pos;
-    let before_ghost = stage.screen.picture();
     stage.forget();
     let own = Target::Unit(stage.own().id);
     stage.cast("item_ethereal_blade", own);
     let eblade = stage.film_ticks(42);
-    let ghost_changed = stage.changed_above(&before_ghost, own_pos, 60, 75, 40);
+    let ghost_changed = stage.changed_above(&bare_mars, own_pos, 60, 75, 40);
+    let ghost_painted = stage
+        .screen
+        .presenter
+        .paints()
+        .values()
+        .any(|paint| paint.contains("status_effect_ghost.vpcf"));
     stage.expect_heard(&[
         ("DOTA_Item.EtherealBlade.Activate", 1),
         ("DOTA_Item.EtherealBlade.Target", 1),
     ]);
-    // Status coats draw zero particles by design: require the coat to be live and paint the body.
-    if !eblade.was_live("status_effect_ghost.vpcf") || ghost_changed <= 1500 {
+    // Status coats draw zero particles by design: require the coat to be live, bound as the
+    // hero's status paint, and change >1500 body pixels against the same-tick uncast frame.
+    if !eblade.was_live("status_effect_ghost.vpcf") || !ghost_painted || ghost_changed <= 1500 {
         bare.push("status_effect_ghost.vpcf");
     }
     stage.cheat(Cheat::Suicide);
@@ -535,19 +550,31 @@ fn ghost_scepter_is_heard_and_paints_its_bearer() {
     use dotaoss_proto::Target;
     use gemdota_testkit::{Expected, expect};
 
+    let bare = {
+        let mut control = Stage::alone(HeroId::SVEN);
+        control.give("item_ghost");
+        control.ticks(30);
+        control.screen.picture()
+    };
     let mut stage = Stage::alone(HeroId::SVEN);
     stage.give("item_ghost");
     stage.ticks(10);
     let own_pos = stage.own().pos;
-    let before = stage.screen.picture();
     stage.forget();
     stage.cast("item_ghost", Target::None);
     let film = stage.film_ticks(20);
-    let changed = stage.changed_above(&before, own_pos, 60, 75, 40);
+    let changed = stage.changed_above(&bare, own_pos, 60, 75, 40);
+    let painted = stage
+        .screen
+        .presenter
+        .paints()
+        .values()
+        .any(|paint| paint.contains("status_effect_ghost.vpcf"));
     stage.expect_heard(&[("DOTA_Item.GhostScepter.Activate", 1)]);
     expect(
         (
             film.was_live("status_effect_ghost.vpcf"),
+            painted,
             changed > 1500,
             film.drawn_whole("items_fx/ghost.vpcf") > 0,
             film.copies("items_fx/ghost.vpcf"),
@@ -555,7 +582,7 @@ fn ghost_scepter_is_heard_and_paints_its_bearer() {
         ),
         Expected::contract(
             "Ghost Scepter runs its live status coat painting the hero and draws one whole ghost mist",
-            (true, true, true, 1, changed),
+            (true, true, true, true, 1, changed),
         ),
     );
 }
@@ -736,7 +763,7 @@ fn whoever_is_shackled_glows() {
     let foe_pos = stage.unit(foe).pos;
     let glaring = stage.colored_above(foe_pos, 60, 60, is_glaring);
     // Unshackled Pudge in this 120x120 box already reads ~1600..2250 glaring pixels; Shackles
-    // adds over +2500 white-hot pixels in the reference build, so require +1500 above live idle.
+    // adds +2000 white-hot pixels in the reference build, so require +1500 above live idle.
     expect(
         (glaring > before_glaring + 1500, glaring, before_glaring),
         Expected::contract(

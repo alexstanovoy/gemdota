@@ -720,14 +720,20 @@ impl Stage {
         self.ear.peak
     }
 
-    /// Sounds dropped for unexpected reasons (ignoring stock repeat/refusal throttling,
-    /// `calc_distant_dsp`, and Axe's absent `Automaton` footstep layer).
+    /// Sounds dropped for unexpected reasons (ignoring stock repeat throttling,
+    /// lane-creep footstep/pre-attack refusals, `calc_distant_dsp`, and Axe's absent `Automaton`
+    /// footstep layer).
     pub fn dropped_sounds_except(&self, ignore_decode_failed: &[&str]) -> Vec<String> {
         self.ear
             .unheard
             .iter()
             .filter(|(_, missed)| match &missed.why {
-                Decision::Repeat | Decision::Refused => false,
+                Decision::Repeat => false,
+                Decision::Refused => {
+                    !(missed.event.starts_with("Creep_")
+                        && (missed.event.ends_with(".Footstep")
+                            || missed.event.ends_with(".PreAttack")))
+                }
                 Decision::Unsupported(why) => {
                     !why.contains("calc_distant_dsp")
                         && !why.contains("Hero_Axe.Footsteps.Automaton")

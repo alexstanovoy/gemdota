@@ -711,7 +711,7 @@ fn the_ancestral_spirit_is_a_ghost_that_one_sees_through() {
     );
 }
 
-/// Lina bursts into flames once when slain by enemies, and not on `Suicide`.
+/// Lina bursts into flames once when slain by enemies.
 #[test]
 fn lina_burns_up_as_she_is_slain() {
     use super::bodies::stage::{Film, Stage};
