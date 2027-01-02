@@ -503,3 +503,53 @@ mod chromium {
         );
     }
 }
+
+#[test]
+fn an_aim_is_drawn_told_by_the_cursor_and_an_illegal_click_is_heard() {
+    use super::super::{duel::Duel, hud_heroes::hero, screen::at};
+    use gemdota_present::Modifiers;
+
+    let mut duel = Duel::alone(hero("death_prophet"));
+    duel.screen.order(Action::Hold);
+    duel.ticks(20);
+    duel.screen.forget();
+    duel.screen.presenter.client_mut().drain_host_commands();
+    for down in [true, false] {
+        duel.screen.key("KeyE", Modifiers::default(), down);
+        duel.screen.settle();
+    }
+    let me = duel.read(duel.own(), |u| u.pos);
+    let own_px = duel
+        .screen
+        .presenter
+        .client()
+        .pixel_of(at(duel.screen.now), me, 40)
+        .expect("own hero on screen");
+    duel.screen.hand(Gesture::Move, own_px);
+    duel.ticks(3);
+    let cursor = duel
+        .screen
+        .presenter
+        .client_mut()
+        .drain_host_commands()
+        .into_iter()
+        .filter_map(|cmd| match cmd {
+            gemdota_present::HostCommand::SetCursor(kind) => Some(kind),
+            _ => None,
+        })
+        .next_back();
+    duel.screen.hand(Gesture::Down, own_px);
+    duel.screen.hand(Gesture::Up, own_px);
+    duel.ticks(20);
+    expect(
+        (
+            cursor,
+            duel.screen.heard("General.Cancel"),
+            duel.screen.peak() > 0.05,
+        ),
+        Expected::contract(
+            "casting Spirit Siphon on oneself shows CursorKind::SpellIllegal and plays General.Cancel once",
+            (Some(CursorKind::SpellIllegal), 1, true),
+        ),
+    );
+}
