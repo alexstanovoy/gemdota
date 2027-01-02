@@ -225,6 +225,7 @@ fn exorcism_shows_its_spirits_and_keeps_their_loop_going() {
     duel.screen.forget();
     duel.ticks(30);
     let after_peak = duel.screen.peak();
+    drop(duel);
     let no_cast_peak = {
         let mut idle = Duel::alone(HeroId::DEATH_PROPHET);
         idle.ticks(30);
