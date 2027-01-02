@@ -80,6 +80,21 @@ fn account(hero: HeroId, listens: usize, ticks: u64, orders: Orders<'_>) -> Acco
     account_of(&mut Duel::new(hero, &keys(orders)), listens, ticks, orders)
 }
 
+fn account_sounds(
+    hero: HeroId,
+    listens: usize,
+    ticks: u64,
+    orders: Orders<'_>,
+    extra: &[&str],
+) -> Account {
+    account_of(
+        &mut Duel::with_sounds(hero, &keys(orders), extra),
+        listens,
+        ticks,
+        orders,
+    )
+}
+
 /// The same from so many ticks after the cast on, when the connection was lost and is there again.
 fn account_after(later: u64, hero: HeroId, listens: usize, orders: Orders<'_>) -> Account {
     let mut duel = Duel::new(hero, &keys(orders));
@@ -1034,6 +1049,282 @@ fn a_blast_out_of_the_fog_is_heard_by_whom_it_strikes() {
         Expected::contract(
             "nobody saw the cast, and the strike is heard as it hits",
             vec!["Hero_Invoker.SunStrike.Ignite".to_owned()],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G06-024: only the first strike of Thunder Strike is heard"]
+fn every_thunder_strike_is_heard() {
+    let sound = "Hero_Disruptor.ThunderStrike.Target";
+    let ours = account_sounds(
+        HeroId::DISRUPTOR,
+        CASTER,
+        240,
+        &[(1, "disruptor_thunder_strike", Aim::Foe)],
+        &[sound],
+    );
+    let struck: Vec<u64> = ours.blows.iter().map(|b| b - ours.casts[0]).collect();
+    let heard = ours.after_cast(sound);
+    let on_time = heard
+        .iter()
+        .zip(&struck)
+        .filter(|(heard, struck)| near(**heard, **struck))
+        .count();
+    expect(
+        (struck.len() >= 4, heard.len(), on_time),
+        Expected::contract(
+            "every Thunder Strike bolt sounds at its strike interval",
+            (true, struck.len(), struck.len()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G06-034: Multishot arrows leave without playing Multishot.Attack"]
+fn every_arrow_of_a_multishot_is_heard() {
+    let multishot = AbilityId::from_key("drow_ranger_multishot").expect("multishot");
+    let sound = "Hero_DrowRanger.Multishot.Attack";
+    let mut duel = Duel::with_sounds(HeroId::DROW_RANGER, &["drow_ranger_multishot"], &[sound]);
+    let mut arrows = BTreeSet::new();
+    let (track, _) = duel.follow(
+        CASTER,
+        90,
+        &[(1, "drow_ranger_multishot", Aim::Ground)],
+        |_, _, client| {
+            for missile in client.frame().projectiles() {
+                if missile.inflictor == Some(Inflictor::Ability(multishot)) {
+                    arrows.insert(missile.id);
+                }
+            }
+        },
+    );
+    let heard = track
+        .commands()
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.action,
+                Action::Start(start)
+                    if start.parent.is_none() && track.catalog().name(start.event) == sound
+            )
+        })
+        .count();
+    expect(
+        (arrows.len() > 5, heard),
+        Expected::contract(
+            "every Multishot arrow plays Hero_DrowRanger.Multishot.Attack",
+            (true, arrows.len()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-021: Echo Slam always plays EchoSlam instead of choosing Small, Single, or EchoSlam plus EchoSlamEcho"]
+fn an_echo_slam_that_strikes_one_hero_sounds_like_that() {
+    let cues = [
+        "Hero_EarthShaker.EchoSlamSmall",
+        "Hero_EarthShaker.EchoSlam.Single",
+        "Hero_EarthShaker.EchoSlam",
+        "Hero_EarthShaker.EchoSlamEcho",
+    ];
+    let slam = |foes: usize| {
+        let mut duel = Duel::with_sounds(HeroId::EARTHSHAKER, &["earthshaker_echo_slam"], &cues);
+        if foes == 0 {
+            duel.teleport(1, [2000, 0]);
+        } else if foes >= 2 {
+            duel.summon_foe(HeroId::AXE, [250, 120]);
+        }
+        let ours = account_of(
+            &mut duel,
+            CASTER,
+            60,
+            &[(1, "earthshaker_echo_slam", Aim::Nobody)],
+        );
+        cues.map(|cue| ours.times(cue))
+    };
+    let [none, one, two] = [slam(0), slam(1), slam(2)];
+    expect(
+        (
+            [none[0], none[1], none[2], none[3]],
+            [one[0], one[1], one[2]],
+            one[3] >= 1,
+            [two[0], two[1], two[2]],
+            two[3] >= 2,
+        ),
+        Expected::contract(
+            "Echo Slam selects Small for 0 heroes, Single for 1, EchoSlam for 2+, and plays EchoSlamEcho per echo",
+            ([1, 0, 0, 0], [0, 1, 0], true, [0, 0, 1], true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-028b: Rocket Barrage omits per-rocket Launch and Impact sounds"]
+fn gyrocopter_rockets_are_each_heard() {
+    let launch = "Hero_Gyrocopter.Rocket_Barrage.Launch";
+    let impact = "Hero_Gyrocopter.Rocket_Barrage.Impact";
+    let ours = account_sounds(
+        HeroId::GYROCOPTER,
+        CASTER,
+        120,
+        &[(1, "gyrocopter_rocket_barrage", Aim::Nobody)],
+        &[launch, impact],
+    );
+    let hits = ours.blows.len();
+    expect(
+        (hits > 5, ours.times(launch), ours.times(impact)),
+        Expected::contract(
+            "every Rocket Barrage missile plays Launch and Impact",
+            (true, hits, hits),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-003: MaleficeTick only fires on the cast instead of every stun"]
+fn enigma_malefice_is_heard_with_every_stun() {
+    let tick = "Hero_Enigma.MaleficeTick";
+    let ours = account_sounds(
+        HeroId::ENIGMA,
+        CASTER,
+        180,
+        &[(1, "enigma_malefice", Aim::Foe)],
+        &[tick],
+    );
+    let struck: Vec<u64> = ours.blows.iter().map(|b| b - ours.casts[0]).collect();
+    let heard = ours.after_cast(tick);
+    let on_time = heard
+        .iter()
+        .zip(&struck)
+        .filter(|(heard, struck)| near(**heard, **struck))
+        .count();
+    expect(
+        (struck.len(), heard.len(), on_time),
+        Expected::contract("Malefice plays MaleficeTick on every stun", (3, 3, 3)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-038: Dual Breath only plays Cast once instead of once for ice and once for fire"]
+fn jakiro_is_heard_to_breathe_ice_and_then_fire() {
+    let cast = "Hero_Jakiro.DualBreath.Cast";
+    let ours = account_sounds(
+        HeroId::JAKIRO,
+        CASTER,
+        90,
+        &[(1, "jakiro_dual_breath", Aim::There)],
+        &[cast],
+    );
+    let heard = ours.after_cast(cast);
+    let delay_ms = dotaoss_core::ability_data("jakiro_dual_breath")
+        .expect("dual breath data")
+        .find("fire_delay")
+        .expect("fire_delay")
+        .at(0)
+        .secs()
+        .0;
+    let delay_ticks = u64::from(delay_ms) * TICKS_PER_SECOND / 1000;
+    let spaced = heard.len() == 2 && near(heard[1] - heard[0], delay_ticks);
+    expect(
+        (heard.len(), spaced),
+        Expected::contract(
+            "Dual Breath plays Cast twice, separated by fire_delay",
+            (2, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-003: Omnislash does not play Hero_Juggernaut.OmniSlash on every slash"]
+fn juggernaut_omni_slash_sounds_with_every_slash() {
+    let sound = "Hero_Juggernaut.OmniSlash";
+    let mut duel = Duel::with_sounds(HeroId::JUGGERNAUT, &["juggernaut_omni_slash"], &[sound]);
+    let mut told = 0usize;
+    let mut slashes = 0usize;
+    let (track, _) = duel.follow(
+        CASTER,
+        140,
+        &[(1, "juggernaut_omni_slash", Aim::Foe)],
+        |_, _, client| {
+            for event in &client.events()[told..] {
+                if matches!(event, EventKind::AttackLaunched { .. }) {
+                    slashes += 1;
+                }
+            }
+            told = client.events().len();
+        },
+    );
+    let heard = track
+        .commands()
+        .iter()
+        .filter(|c| {
+            matches!(
+                c.action,
+                Action::Start(start)
+                    if start.parent.is_none() && track.catalog().name(start.event) == sound
+            )
+        })
+        .count();
+    expect(
+        (slashes > 4, heard >= slashes),
+        Expected::contract(
+            "every Omnislash strike plays Hero_Juggernaut.OmniSlash",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G16-039a: Pulverize slams without playing Pulverize.Impact"]
+fn pulverize_is_heard_to_strike_the_ground() {
+    let impact = "Hero_PrimalBeast.Pulverize.Impact";
+    let ours = account_sounds(
+        HeroId::PRIMAL_BEAST,
+        CASTER,
+        120,
+        &[(1, "primal_beast_pulverize", Aim::Foe)],
+        &[impact],
+    );
+    let hits = ours.blows.len();
+    expect(
+        (hits >= 3, ours.times(impact)),
+        Expected::contract(
+            "each Pulverize slam plays Hero_PrimalBeast.Pulverize.Impact",
+            (true, hits),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G20-023: only the first Mortimer Kisses blob plays Launch, Projectile, and Grunt"]
+fn every_blob_of_mortimer_is_heard_to_be_spat() {
+    let cues = [
+        "Hero_Snapfire.MortimerBlob.Impact",
+        "Hero_Snapfire.MortimerBlob.Launch",
+        "Hero_Snapfire.MortimerBlob.Projectile",
+        "Hero_Snapfire.MortimerGrunt",
+    ];
+    let mut duel = Duel::with_sounds(HeroId::SNAPFIRE, &["snapfire_mortimer_kisses"], &cues);
+    duel.all_vision();
+    duel.teleport(1, [900, 0]);
+    let ours = account_of(
+        &mut duel,
+        CASTER,
+        260,
+        &[(1, "snapfire_mortimer_kisses", Aim::There)],
+    );
+    let landed = ours.times(cues[0]);
+    let spat = [
+        ours.times(cues[1]),
+        ours.times(cues[2]),
+        ours.times(cues[3]),
+    ];
+    expect(
+        (landed >= 7, spat.iter().all(|&times| times >= landed)),
+        Expected::contract(
+            "every spat Mortimer blob plays Launch, Projectile, and MortimerGrunt",
+            (true, true),
         ),
     );
 }
