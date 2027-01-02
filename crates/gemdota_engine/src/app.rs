@@ -1604,6 +1604,24 @@ fn seat_name(lobby: LobbyView<'_>, slot: SlotId) -> String {
         .unwrap_or_else(|| format!("Player {}", usize::from(slot.index()) + 1))
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SeenUnit {
+    kind: UnitKind,
+    team: Team,
+    hero: Option<HeroId>,
+    owner: Option<SlotId>,
+    is_illusion: bool,
+}
+
+impl SeenUnit {
+    fn matches_seat(self, player: &dotaoss_proto::PlayerView) -> bool {
+        !self.is_illusion
+            && self.team == player.team
+            && self.hero == Some(player.hero)
+            && self.owner.is_none_or(|slot| slot == player.slot)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct SkippedFall {
     at: Instant,
@@ -1616,22 +1634,29 @@ struct SkippedFall {
     victim: Option<(SlotId, HeroId, Team)>,
 }
 
+struct FallCandidate {
+    body: EntityId,
+    seen: Option<SeenUnit>,
+    credited: bool,
+    pending_index: Option<usize>,
+}
+
 /// Tracks prior tick's scoreboard counts and visible units so enemy hero deaths (and unseen
 /// enemy killers) resolve accurately when `PlayerView.unit` is withheld for enemies, without
 /// misidentifying dying enemy illusions or lane creeps as hero deaths.
 #[derive(Debug, Default)]
 struct HeroDeathWatch {
+    last_tick: Option<Tick>,
     board: BTreeMap<SlotId, (u16, u16)>,
-    seen: BTreeMap<EntityId, (Option<HeroId>, Option<SlotId>, bool)>,
-    explained_skipped: BTreeMap<SlotId, u16>,
+    seen: BTreeMap<EntityId, SeenUnit>,
     pending: Vec<SkippedFall>,
 }
 
 impl HeroDeathWatch {
     fn clear(&mut self) {
+        self.last_tick = None;
         self.board.clear();
         self.seen.clear();
-        self.explained_skipped.clear();
         self.pending.clear();
     }
 
@@ -1644,48 +1669,82 @@ impl HeroDeathWatch {
         record_skipped: bool,
     ) -> Vec<SkippedFall> {
         let Some(v) = ctx.view() else {
-            for fact in ctx.facts() {
-                if let EventKind::Died {
-                    unit,
-                    killer,
-                    credited_hero,
-                    denied,
-                    ..
-                } = fact.event()
-                {
-                    if let Some((&slot, _)) = known.iter().find(|(_, (id, _, _))| id == unit) {
-                        *self.explained_skipped.entry(slot).or_default() += 1;
-                        continue;
-                    }
-                    if last_seen.party(*unit).is_some() {
-                        continue;
-                    }
-                    if self
-                        .seen
-                        .get(unit)
-                        .is_some_and(|&(hero, _, illusion)| hero.is_none() || illusion)
-                    {
-                        continue;
-                    }
-                    self.pending.push(SkippedFall {
-                        at,
-                        unit: *unit,
-                        killer: *killer,
-                        credited_hero: credited_hero.as_deref().copied(),
-                        denied: *denied,
-                        bounty: kill_bounty(ctx, *unit),
-                        record: record_skipped,
-                        victim: None,
-                    });
-                }
-            }
+            self.buffer_skipped(at, ctx, known, last_seen, record_skipped);
             return Vec::new();
         };
 
         let mut pending = core::mem::take(&mut self.pending);
-        let explained_skipped = core::mem::take(&mut self.explained_skipped);
-        let mut lost: Vec<(&dotaoss_proto::PlayerView, u16)> = v
-            .players
+        let ticks_missing = self.has_missing_ticks(v);
+        let mut lost = self.lost_seats(v);
+        claim_known_falls(v, ctx, known, &mut pending, &mut lost);
+        if !lost.is_empty() {
+            let (ranked, unexplained) = self.collect_candidates(v, ctx, known, last_seen, &pending);
+            match_remaining_falls(
+                ranked,
+                unexplained,
+                ticks_missing,
+                known,
+                &mut pending,
+                &mut lost,
+            );
+        }
+        pending
+    }
+
+    fn buffer_skipped(
+        &mut self,
+        at: Instant,
+        ctx: &TickContext<'_>,
+        known: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+        last_seen: &last_seen::LastSeen,
+        record_skipped: bool,
+    ) {
+        for fact in ctx.facts() {
+            if let EventKind::Died {
+                unit,
+                killer,
+                credited_hero,
+                denied,
+                ..
+            } = fact.event()
+            {
+                let victim = known
+                    .iter()
+                    .find(|(_, (id, _, _))| id == unit)
+                    .map(|(&slot, &(_, hero, team))| (slot, hero, team));
+                if victim.is_none()
+                    && (last_seen.party(*unit).is_some()
+                        || self
+                            .seen
+                            .get(unit)
+                            .is_some_and(|u| u.hero.is_none() || u.is_illusion))
+                {
+                    continue;
+                }
+                self.pending.push(SkippedFall {
+                    at,
+                    unit: *unit,
+                    killer: *killer,
+                    credited_hero: credited_hero.as_deref().copied(),
+                    denied: *denied,
+                    bounty: kill_bounty(ctx, *unit),
+                    record: record_skipped,
+                    victim,
+                });
+            }
+        }
+    }
+
+    fn has_missing_ticks(&self, v: &WorldView) -> bool {
+        self.last_tick.is_none_or(|prev| {
+            v.tick
+                .since(prev)
+                .is_none_or(|gap| (gap.count() as usize) > v.skipped_ticks.len() + 1)
+        })
+    }
+
+    fn lost_seats<'a>(&self, v: &'a WorldView) -> Vec<(&'a dotaoss_proto::PlayerView, u16)> {
+        v.players
             .iter()
             .filter_map(|p| {
                 if p.unit.is_some() {
@@ -1693,79 +1752,67 @@ impl HeroDeathWatch {
                 }
                 let &(_, prev_deaths) = self.board.get(&p.slot)?;
                 let delta = p.deaths.saturating_sub(prev_deaths);
-                let explained = explained_skipped.get(&p.slot).copied().unwrap_or(0);
-                let remaining = delta.saturating_sub(explained);
-                (remaining > 0).then_some((p, remaining))
+                (delta > 0).then_some((p, delta))
             })
-            .collect();
+            .collect()
+    }
 
-        let known_seat = |unit: EntityId, known: &BTreeMap<SlotId, (EntityId, HeroId, Team)>| {
-            if let Some(u) = v.unit(unit) {
-                return crate::world::seat_of(v, u).map(|p| (p.slot, p.hero, p.team));
+    fn classify_candidate(
+        &self,
+        v: &WorldView,
+        last_seen: &last_seen::LastSeen,
+        body: EntityId,
+        credited: bool,
+        pending_index: Option<usize>,
+    ) -> Option<FallCandidate> {
+        if v.unit(body).is_some()
+            || last_seen.party(body).is_some()
+            || v.players.iter().any(|p| p.unit == Some(body))
+        {
+            return None;
+        }
+        let seen = self.seen.get(&body).copied();
+        if seen.is_some_and(|u| u.hero.is_none() || u.is_illusion) {
+            return None;
+        }
+        Some(FallCandidate {
+            body,
+            seen,
+            credited,
+            pending_index,
+        })
+    }
+
+    fn collect_candidates(
+        &self,
+        v: &WorldView,
+        ctx: &TickContext<'_>,
+        known: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+        last_seen: &last_seen::LastSeen,
+        pending: &[SkippedFall],
+    ) -> (Vec<FallCandidate>, Vec<FallCandidate>) {
+        let mut ranked = Vec::new();
+        let mut unexplained = Vec::new();
+        let mut push = |cand: FallCandidate| {
+            if cand.credited || cand.seen.is_some() {
+                ranked.push(cand);
+            } else {
+                unexplained.push(cand);
             }
-            if let Some(p) = v.players.iter().find(|p| p.unit == Some(unit)) {
-                return Some((p.slot, p.hero, p.team));
-            }
-            known
-                .iter()
-                .find(|(_, (id, _, _))| *id == unit)
-                .map(|(&slot, &(_, hero, team))| (slot, hero, team))
         };
-        let claim_lost = |lost: &mut Vec<(&dotaoss_proto::PlayerView, u16)>, slot: SlotId| {
-            if let Some(pos) = lost.iter().position(|(p, _)| p.slot == slot) {
-                lost[pos].1 = lost[pos].1.saturating_sub(1);
-                if lost[pos].1 == 0 {
-                    lost.remove(pos);
-                }
-            }
-        };
-
-        // Pass 1: falls whose body is already known claim their seat before any heuristic runs.
-        for fall in &mut pending {
-            if let Some((slot, hero, team)) = known_seat(fall.unit, known) {
-                fall.victim = Some((slot, hero, team));
-                claim_lost(&mut lost, slot);
-            }
-        }
-        for fact in ctx.facts() {
-            if let EventKind::Died { unit, .. } = fact.event()
-                && let Some((slot, _, _)) = known_seat(*unit, known)
-            {
-                claim_lost(&mut lost, slot);
-            }
-        }
-        if lost.is_empty() {
-            return pending;
-        }
-
-        // Pass 2: rank remaining candidates from skipped ticks and this tick. `credited_hero` is
-        // only ever set for a real hero, so it sorts strictly ahead of `seen`; within each tier,
-        // buffered skipped-tick deaths resolve ahead of this tick's own falls.
-        struct Candidate {
-            body: EntityId,
-            seen: Option<(Option<HeroId>, Option<SlotId>, bool)>,
-            credited: bool,
-            pending_index: Option<usize>,
-        }
-        let mut candidates = Vec::new();
         for (idx, fall) in pending.iter().enumerate() {
-            if fall.victim.is_some()
-                || v.unit(fall.unit).is_some()
-                || last_seen.party(fall.unit).is_some()
-                || v.players.iter().any(|p| p.unit == Some(fall.unit))
-            {
+            if fall.victim.is_some() {
                 continue;
             }
-            let seen = self.seen.get(&fall.unit).copied();
-            if seen.is_some_and(|(hero, _, illusion)| hero.is_none() || illusion) {
-                continue;
+            if let Some(cand) = self.classify_candidate(
+                v,
+                last_seen,
+                fall.unit,
+                fall.credited_hero.is_some(),
+                Some(idx),
+            ) {
+                push(cand);
             }
-            candidates.push(Candidate {
-                body: fall.unit,
-                seen,
-                credited: fall.credited_hero.is_some(),
-                pending_index: Some(idx),
-            });
         }
         for fact in ctx.facts() {
             if let EventKind::Died {
@@ -1773,70 +1820,51 @@ impl HeroDeathWatch {
                 credited_hero,
                 ..
             } = fact.event()
+                && known_seat(v, *unit, known).is_none()
+                && let Some(cand) =
+                    self.classify_candidate(v, last_seen, *unit, credited_hero.is_some(), None)
             {
-                if known_seat(*unit, known).is_some()
-                    || v.unit(*unit).is_some()
-                    || last_seen.party(*unit).is_some()
-                    || v.players.iter().any(|p| p.unit == Some(*unit))
-                {
-                    continue;
-                }
-                let seen = self.seen.get(unit).copied();
-                if seen.is_some_and(|(hero, _, illusion)| hero.is_none() || illusion) {
-                    continue;
-                }
-                candidates.push(Candidate {
-                    body: *unit,
-                    seen,
-                    credited: credited_hero.is_some(),
-                    pending_index: None,
+                push(cand);
+            }
+        }
+        (ranked, unexplained)
+    }
+
+    fn seen_party(
+        &self,
+        entity: EntityId,
+        view: Option<&WorldView>,
+        lobby: LobbyView<'_>,
+    ) -> Option<KillParty> {
+        let u = self.seen.get(&entity)?;
+        if !u.is_illusion
+            && let Some(hero) = u.hero
+        {
+            if let Some(slot) = u.owner {
+                let matches_view = view.is_none_or(|v| {
+                    v.player(slot)
+                        .is_some_and(|p| p.hero == hero && p.team == u.team)
                 });
+                return matches_view.then(|| hero_party(lobby, slot, hero, u.team));
             }
+            let v = view?;
+            let mut matches = v
+                .players
+                .iter()
+                .filter(|p| p.hero == hero && p.team == u.team);
+            let p = matches.next()?;
+            return matches
+                .next()
+                .is_none()
+                .then(|| hero_party(lobby, p.slot, p.hero, p.team));
         }
-        candidates.sort_by_key(|c| (!c.credited, c.seen.is_none(), c.pending_index.is_none()));
-        for idx in 0..candidates.len() {
-            if lost.is_empty() {
-                break;
-            }
-            let cand = &candidates[idx];
-            let seen_matches = |seen: (Option<HeroId>, Option<SlotId>, bool),
-                                p: &dotaoss_proto::PlayerView| {
-                let (hero, owner, illusion) = seen;
-                !illusion && hero == Some(p.hero) && owner.is_none_or(|slot| slot == p.slot)
-            };
-            let fits = |p: &dotaoss_proto::PlayerView| {
-                if let Some(seen) = cand.seen {
-                    seen_matches(seen, p)
-                } else {
-                    // An unseen fall with no `credited_hero` must not overwrite a known seat.
-                    cand.credited || !known.contains_key(&p.slot)
-                }
-            };
-            let claimed_by_later_seen = |p: &dotaoss_proto::PlayerView| {
-                candidates[idx + 1..]
-                    .iter()
-                    .any(|later| later.seen.is_some_and(|s| seen_matches(s, p)))
-            };
-            let chosen_pos = if cand.seen.is_none() {
-                lost.iter()
-                    .position(|(p, _)| fits(p) && !claimed_by_later_seen(p))
-                    .or_else(|| lost.iter().position(|(p, _)| fits(p)))
-            } else {
-                lost.iter().position(|(p, _)| fits(p))
-            };
-            if let Some(pos) = chosen_pos {
-                let player = lost[pos].0;
-                known.insert(player.slot, (cand.body, player.hero, player.team));
-                if let Some(p_idx) = cand.pending_index {
-                    pending[p_idx].victim = Some((player.slot, player.hero, player.team));
-                }
-                lost[pos].1 = lost[pos].1.saturating_sub(1);
-                if lost[pos].1 == 0 {
-                    lost.remove(pos);
-                }
-            }
-        }
-        pending
+        Some(unit_kill_party(
+            u.kind,
+            u.team,
+            u.owner,
+            u.hero,
+            u.is_illusion,
+        ))
     }
 
     fn scorer<'a>(
@@ -1858,6 +1886,7 @@ impl HeroDeathWatch {
 
     fn remember(&mut self, view: Option<&WorldView>) {
         let Some(v) = view else { return };
+        self.last_tick = Some(v.tick);
         self.board = v
             .players
             .iter()
@@ -1866,8 +1895,129 @@ impl HeroDeathWatch {
         self.seen = v
             .units
             .iter()
-            .map(|u| (u.id, (u.hero, u.owner, u.is_illusion)))
+            .map(|u| {
+                (
+                    u.id,
+                    SeenUnit {
+                        kind: u.kind,
+                        team: u.team,
+                        hero: u.hero,
+                        owner: u.owner,
+                        is_illusion: u.is_illusion,
+                    },
+                )
+            })
             .collect();
+    }
+}
+
+fn known_seat(
+    v: &WorldView,
+    unit: EntityId,
+    known: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+) -> Option<(SlotId, HeroId, Team)> {
+    if let Some(u) = v.unit(unit) {
+        return crate::world::seat_of(v, u).map(|p| (p.slot, p.hero, p.team));
+    }
+    if let Some(p) = v.players.iter().find(|p| p.unit == Some(unit)) {
+        return Some((p.slot, p.hero, p.team));
+    }
+    known
+        .iter()
+        .find(|(_, (id, _, _))| *id == unit)
+        .map(|(&slot, &(_, hero, team))| (slot, hero, team))
+}
+
+fn claim_lost(lost: &mut Vec<(&dotaoss_proto::PlayerView, u16)>, slot: SlotId) {
+    if let Some(pos) = lost.iter().position(|(p, _)| p.slot == slot) {
+        lost[pos].1 = lost[pos].1.saturating_sub(1);
+        if lost[pos].1 == 0 {
+            lost.remove(pos);
+        }
+    }
+}
+
+fn claim_known_falls(
+    v: &WorldView,
+    ctx: &TickContext<'_>,
+    known: &BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+    pending: &mut [SkippedFall],
+    lost: &mut Vec<(&dotaoss_proto::PlayerView, u16)>,
+) {
+    for fall in pending {
+        if let Some((slot, _, _)) = fall.victim {
+            claim_lost(lost, slot);
+        } else if let Some((slot, hero, team)) = known_seat(v, fall.unit, known) {
+            fall.victim = Some((slot, hero, team));
+            claim_lost(lost, slot);
+        }
+    }
+    for fact in ctx.facts() {
+        if let EventKind::Died { unit, .. } = fact.event()
+            && let Some((slot, _, _)) = known_seat(v, *unit, known)
+        {
+            claim_lost(lost, slot);
+        }
+    }
+}
+
+fn match_remaining_falls(
+    mut ranked: Vec<FallCandidate>,
+    unexplained: Vec<FallCandidate>,
+    ticks_missing: bool,
+    known: &mut BTreeMap<SlotId, (EntityId, HeroId, Team)>,
+    pending: &mut [SkippedFall],
+    lost: &mut Vec<(&dotaoss_proto::PlayerView, u16)>,
+) {
+    ranked.sort_by_key(|c| (!c.credited, c.seen.is_none(), c.pending_index.is_none()));
+    let mut current_tick_claimed = Vec::new();
+    let mut assign =
+        |cand: &FallCandidate, pos: usize, lost: &mut Vec<(&dotaoss_proto::PlayerView, u16)>| {
+            let player = lost[pos].0;
+            if let Some(p_idx) = cand.pending_index {
+                pending[p_idx].victim = Some((player.slot, player.hero, player.team));
+                if !current_tick_claimed.contains(&player.slot) {
+                    known.insert(player.slot, (cand.body, player.hero, player.team));
+                }
+            } else {
+                known.insert(player.slot, (cand.body, player.hero, player.team));
+                current_tick_claimed.push(player.slot);
+            }
+            lost[pos].1 = lost[pos].1.saturating_sub(1);
+            if lost[pos].1 == 0 {
+                lost.remove(pos);
+            }
+        };
+    for idx in 0..ranked.len() {
+        if lost.is_empty() {
+            break;
+        }
+        let cand = &ranked[idx];
+        let fits = |p: &dotaoss_proto::PlayerView| {
+            cand.seen.map_or(cand.credited, |seen| seen.matches_seat(p))
+        };
+        let claimed_by_later_seen = |p: &dotaoss_proto::PlayerView| {
+            ranked[idx + 1..]
+                .iter()
+                .any(|later| later.seen.is_some_and(|s| s.matches_seat(p)))
+        };
+        let chosen = if cand.seen.is_none() {
+            lost.iter()
+                .position(|(p, _)| fits(p) && !claimed_by_later_seen(p))
+                .or_else(|| lost.iter().position(|(p, _)| fits(p)))
+        } else {
+            lost.iter().position(|(p, _)| fits(p))
+        };
+        if let Some(pos) = chosen {
+            assign(cand, pos, lost);
+        }
+    }
+    // Every hero's fall is told to both sides; when no ticks are missing and one seat's
+    // remaining deaths equal the exact count of remaining unexplained falls, each belongs to it.
+    if !ticks_missing && lost.len() == 1 && unexplained.len() == usize::from(lost[0].1) {
+        for cand in &unexplained {
+            assign(cand, 0, lost);
+        }
     }
 }
 
@@ -2006,6 +2156,58 @@ fn kill_bounty(ctx: &TickContext<'_>, unit: EntityId) -> Option<u32> {
     (sum > 0).then_some(sum as u32)
 }
 
+fn unit_kill_party(
+    unit_kind: UnitKind,
+    team: Team,
+    owner: Option<SlotId>,
+    hero: Option<HeroId>,
+    is_illusion: bool,
+) -> KillParty {
+    let kind = match unit_kind {
+        UnitKind::Roshan => KillPartyKind::Roshan,
+        UnitKind::Courier => KillPartyKind::Courier(team),
+        UnitKind::Tower => KillPartyKind::Tower { team, tier: None },
+        UnitKind::Barracks => KillPartyKind::Barracks(team),
+        UnitKind::Ancient => KillPartyKind::Ancient(team),
+        UnitKind::Outpost => KillPartyKind::Outpost(team),
+        _ => KillPartyKind::Team(team),
+    };
+    KillParty {
+        seat: owner,
+        hero: (!is_illusion).then_some(hero).flatten(),
+        kind,
+        team: Some(team),
+    }
+}
+
+fn resolve_killer_party(
+    fall: &FallRecord,
+    view: Option<&WorldView>,
+    env: KillRecordEnv<'_>,
+) -> Option<KillParty> {
+    fall.credited_hero
+        .or(fall.killer)
+        .and_then(|k| {
+            resolve_hero_party(k, view, env.lobby, env.known_heroes)
+                .or_else(|| {
+                    let u = view?.unit(k)?;
+                    Some(unit_kill_party(
+                        u.kind,
+                        u.team,
+                        u.owner,
+                        u.hero,
+                        u.is_illusion,
+                    ))
+                })
+                .or_else(|| env.death_watch.seen_party(k, view, env.lobby))
+        })
+        .or_else(|| {
+            let fallen_team = fall.victim.hero.and(fall.victim.team)?;
+            let p = env.death_watch.scorer(view?, fallen_team)?;
+            Some(hero_party(env.lobby, p.slot, p.hero, p.team))
+        })
+}
+
 fn push_kill_record(
     at: Instant,
     view: Option<&WorldView>,
@@ -2015,36 +2217,7 @@ fn push_kill_record(
     out: &mut Vec<KillRecord>,
     fall: FallRecord,
 ) {
-    let killer_entity = fall.credited_hero.or(fall.killer);
-    let killer_party = killer_entity
-        .and_then(|k| {
-            resolve_hero_party(k, view, env.lobby, env.known_heroes).or_else(|| {
-                let u = view?.units.iter().find(|u| u.id == k)?;
-                let kind = match u.kind {
-                    UnitKind::Roshan => KillPartyKind::Roshan,
-                    UnitKind::Courier => KillPartyKind::Courier(u.team),
-                    UnitKind::Tower => KillPartyKind::Tower {
-                        team: u.team,
-                        tier: None,
-                    },
-                    UnitKind::Barracks => KillPartyKind::Barracks(u.team),
-                    UnitKind::Ancient => KillPartyKind::Ancient(u.team),
-                    UnitKind::Outpost => KillPartyKind::Outpost(u.team),
-                    _ => KillPartyKind::Team(u.team),
-                };
-                Some(KillParty {
-                    seat: u.owner,
-                    hero: (!u.is_illusion).then_some(u.hero).flatten(),
-                    kind,
-                    team: Some(u.team),
-                })
-            })
-        })
-        .or_else(|| {
-            let fallen_team = fall.victim.hero.and(fall.victim.team)?;
-            let p = env.death_watch.scorer(view?, fallen_team)?;
-            Some(hero_party(env.lobby, p.slot, p.hero, p.team))
-        });
+    let killer_party = resolve_killer_party(&fall, view, env);
     let streak = if fall.victim.hero.is_some()
         && let (Some(seat), Some(gt)) = (killer_party.as_ref().and_then(|k| k.seat), game_time)
     {
@@ -2093,8 +2266,10 @@ fn collect_kill_records(
                 let victim = if let Some(hero) =
                     resolve_hero_party(*unit, view, env.lobby, env.known_heroes)
                 {
-                    // A denial is told in words of its own.
-                    if *denied {
+                    // Skipped-tick hero falls wait for the next whole view so killers and
+                    // chronological order resolve alongside withheld enemies; denials are told
+                    // in words of their own.
+                    if view.is_none() || *denied {
                         continue;
                     }
                     hero
@@ -2544,5 +2719,200 @@ mod death_watch_tests {
             .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
             .collect();
         assert_eq!(told, [(Some(HeroId::GRIMSTROKE), Some(HeroId::AXE))]);
+    }
+
+    fn died_by(victim: u32, killer: Option<u32>, credited_hero: Option<u32>) -> EventKind {
+        EventKind::Died {
+            unit: EntityId::new(victim, 1),
+            killer: killer.map(|k| EntityId::new(k, 1)),
+            denied: false,
+            assists: 0,
+            credited_hero: credited_hero.map(|k| Box::new(EntityId::new(k, 1))),
+            pose: None,
+            audience: None,
+        }
+    }
+
+    fn after_own_death(tick: u32, enemy_unit: Option<u32>, enemy_visible: bool) -> WorldView {
+        let mut view = base_view(tick, enemy_unit);
+        view.units.retain(|u| u.id.index() != OWN);
+        if !enemy_visible {
+            view.units.retain(|u| u.id.index() != ENEMY);
+        }
+        view.players[0].deaths = 1;
+        view.players[0].respawn_left = Ticks::new(200);
+        view.players[1].kills = 1;
+        view
+    }
+
+    fn own_killed_by_enemy(
+        enemy_unit: Option<u32>,
+        skipped: bool,
+    ) -> Vec<(Option<HeroId>, Option<HeroId>)> {
+        let t0 = Clock::new(Manual::default()).now().unwrap();
+        let mut h = WatchHarness::new(t0);
+        h.push_tick(at(t0, 1), base_view(2, enemy_unit), vec![]);
+        let death = died_by(OWN, Some(ENEMY), Some(ENEMY));
+        if skipped {
+            let mut view = after_own_death(4, enemy_unit, true);
+            view.skipped_ticks.push(SkippedTick {
+                tick: Tick::new(3),
+                events: vec![death],
+            });
+            h.push_tick(at(t0, 3), view, vec![]);
+        } else {
+            h.push_tick(at(t0, 2), after_own_death(3, enemy_unit, true), vec![death]);
+        }
+        h.kills
+            .iter()
+            .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+            .collect()
+    }
+
+    #[test]
+    fn own_death_on_skipped_tick_preserves_visible_enemy_killer() {
+        let expected = vec![(Some(HeroId::AXE), Some(HeroId::GRIMSTROKE))];
+        assert_eq!(own_killed_by_enemy(Some(ENEMY), false), expected);
+        assert_eq!(own_killed_by_enemy(None, false), expected);
+        assert_eq!(own_killed_by_enemy(Some(ENEMY), true), expected);
+        assert_eq!(own_killed_by_enemy(None, true), expected);
+
+        // Even when Grimstroke leaves sight after the gap and a second enemy also scores
+        // (making scoreboard-only `scorer` ambiguous), `seen` from the last whole view still
+        // identifies Grimstroke as the killer.
+        let t0 = Clock::new(Manual::default()).now().unwrap();
+        let mut h = WatchHarness::new(t0);
+        let foe2 = SlotId::of::<2>();
+        let mut before = base_view(2, None);
+        before
+            .players
+            .push(player(foe2, Team::Dire, HeroId::PUDGE, None, 0));
+        h.push_tick(at(t0, 1), before, vec![]);
+
+        let mut after = after_own_death(4, None, false);
+        let mut pudge = player(foe2, Team::Dire, HeroId::PUDGE, None, 0);
+        pudge.kills = 1;
+        after.players.push(pudge);
+        after.skipped_ticks.push(SkippedTick {
+            tick: Tick::new(3),
+            events: vec![died_by(OWN, Some(ENEMY), Some(ENEMY))],
+        });
+        h.push_tick(at(t0, 3), after, vec![]);
+        let told: Vec<_> = h
+            .kills
+            .iter()
+            .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+            .collect();
+        assert_eq!(told, expected);
+    }
+
+    #[test]
+    fn skipped_tick_enemy_death_then_own_death_preserves_order() {
+        let t0 = Clock::new(Manual::default()).now().unwrap();
+        let mut h = WatchHarness::new(t0);
+        h.push_tick(at(t0, 1), base_view(2, None), vec![]);
+
+        let mut after = base_view(4, None);
+        after.units.clear();
+        after.players[0].kills = 1;
+        after.players[0].deaths = 1;
+        after.players[0].respawn_left = Ticks::new(200);
+        after.players[1].kills = 1;
+        after.players[1].deaths = 1;
+        after.players[1].respawn_left = Ticks::new(200);
+        after.skipped_ticks.push(SkippedTick {
+            tick: Tick::new(3),
+            events: vec![
+                died_by(ENEMY, Some(OWN), Some(OWN)),
+                died_by(OWN, Some(ENEMY), Some(ENEMY)),
+            ],
+        });
+        h.push_tick(at(t0, 3), after, vec![]);
+
+        let told: Vec<_> = h
+            .kills
+            .iter()
+            .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                (Some(HeroId::GRIMSTROKE), Some(HeroId::AXE)),
+                (Some(HeroId::AXE), Some(HeroId::GRIMSTROKE)),
+            ]
+        );
+    }
+
+    fn respawned_fogged(tick: u32, enemy_unit: Option<u32>, deaths: u16) -> WorldView {
+        let mut view = base_view(tick, enemy_unit);
+        view.units.retain(|u| u.id.index() != ENEMY);
+        view.players[0].kills = 1;
+        view.players[1].deaths = deaths;
+        view
+    }
+
+    #[test]
+    fn second_enemy_death_in_fog_under_rotated_handle_is_recorded() {
+        const ENEMY_ROTATED: u32 = 21;
+        let run = |disclosed: bool| {
+            let t0 = Clock::new(Manual::default()).now().unwrap();
+            let mut h = WatchHarness::new(t0);
+            let first_unit = disclosed.then_some(ENEMY);
+            let second_unit = disclosed.then_some(ENEMY_ROTATED);
+            h.push_tick(at(t0, 1), base_view(2, first_unit), vec![]);
+            let mut dead1 = after_death(3);
+            dead1.players[1].unit = first_unit.map(|i| EntityId::new(i, 1));
+            h.push_tick(at(t0, 2), dead1, vec![died(ENEMY, true)]);
+            h.push_tick(at(t0, 3), respawned_fogged(4, second_unit, 1), vec![]);
+            let mut dead2 = respawned_fogged(5, second_unit, 2);
+            dead2.players[1].respawn_left = Ticks::new(200);
+            h.push_tick(at(t0, 4), dead2, vec![died_by(ENEMY_ROTATED, None, None)]);
+            h.kills
+                .iter()
+                .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+                .collect::<Vec<_>>()
+        };
+
+        let expected = vec![
+            (Some(HeroId::GRIMSTROKE), Some(HeroId::AXE)),
+            (Some(HeroId::GRIMSTROKE), None),
+        ];
+        assert_eq!(run(true), expected);
+        assert_eq!(run(false), expected);
+    }
+
+    #[test]
+    fn ambiguous_fog_falls_and_missing_tick_gaps_refuse_creep_attribution() {
+        const ENEMY_ROTATED: u32 = 21;
+        let after_first_life = |t0: Instant| {
+            let mut h = WatchHarness::new(t0);
+            h.push_tick(at(t0, 1), base_view(2, None), vec![]);
+            h.push_tick(at(t0, 2), after_death(3), vec![died(ENEMY, true)]);
+            h.push_tick(at(t0, 3), respawned_fogged(4, None, 1), vec![]);
+            h
+        };
+
+        // 1. Multiple unseen uncredited falls on the same tick (in either order) remain ambiguous
+        //    and must refuse attribution so a creep never impersonates the enemy hero.
+        for events in [
+            vec![died(CREEP, false), died_by(ENEMY_ROTATED, None, None)],
+            vec![died_by(ENEMY_ROTATED, None, None), died(CREEP, false)],
+        ] {
+            let t0 = Clock::new(Manual::default()).now().unwrap();
+            let mut h = after_first_life(t0);
+            let mut dead2 = respawned_fogged(5, None, 2);
+            dead2.players[1].respawn_left = Ticks::new(200);
+            h.push_tick(at(t0, 4), dead2, events);
+            assert_eq!(h.victims(), [Some(HeroId::GRIMSTROKE)]);
+        }
+
+        // 2. When ticks are missing between the last whole view and this tick (e.g. inbox eviction
+        //    past 30 s dropped the hero's own Died event), a lone unseen creep fall is refused.
+        let t0 = Clock::new(Manual::default()).now().unwrap();
+        let mut h = after_first_life(t0);
+        let mut after_gap = respawned_fogged(1000, None, 2);
+        after_gap.players[1].respawn_left = Ticks::new(200);
+        h.push_tick(at(t0, 4), after_gap, vec![died(CREEP, false)]);
+        assert_eq!(h.victims(), [Some(HeroId::GRIMSTROKE)]);
     }
 }
