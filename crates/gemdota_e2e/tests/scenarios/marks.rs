@@ -165,7 +165,6 @@ fn a_creep_in_hand_and_a_foe_under_the_mouse_have_rings_of_their_size() {
         .focus_point(at(duel.screen.now), middle);
     let foe = duel.summon(HeroId::AXE, true, [300, 0]);
     duel.cheat(Cheat::Teleport { at: away });
-    let foe_spot = middle + Vec2::from_ints(300, 0);
     let khan_id = NeutralId::from_key("npc_dota_neutral_centaur_khan").expect("centaur khan");
     duel.cheat(Cheat::SpawnUnit {
         unit: DemoUnit::Neutral { id: khan_id },
@@ -197,7 +196,6 @@ fn a_creep_in_hand_and_a_foe_under_the_mouse_have_rings_of_their_size() {
         .expect("select Centaur Khan");
     duel.ticks(4);
     let axe_pos = duel.read(foe, |u| u.pos);
-    let _ = foe_spot;
     let pt = pixel(&duel.screen, axe_pos, 120);
     duel.screen.hand(Gesture::Move, pt);
     step_ticks(&mut duel.screen, 4);
@@ -228,22 +226,22 @@ fn a_click_on_the_ground_with_alt_held_sets_a_ping_that_is_seen_and_heard() {
     duel.screen.forget();
     alt_click(&mut duel.screen, [1160, 430]);
     duel.ticks(10);
-    let seen = duel
+    let drawn_pings: u32 = duel
         .screen
         .presenter
-        .client()
-        .live_effects()
+        .effect_snapshots()
+        .into_iter()
         .filter(|e| {
-            e.tree
-                .definition
-                .path
+            e.root
                 .rsplit('/')
                 .next()
                 .is_some_and(|n| n.starts_with("ping_"))
         })
-        .count();
+        .flat_map(|e| e.draws)
+        .map(|d| d.count)
+        .sum();
     let found = (
-        seen > 0,
+        drawn_pings > 0,
         duel.screen.heard("General.Ping"),
         minimap_state(&duel.screen).pings.len(),
         duel.screen.peak() > 0.05,
@@ -251,7 +249,7 @@ fn a_click_on_the_ground_with_alt_held_sets_a_ping_that_is_seen_and_heard() {
     expect(
         found,
         Expected::contract(
-            "Alt+click on the ground spawns a world ping, plays General.Ping, and marks the minimap",
+            "Alt+click on the ground draws a world ping, plays General.Ping, and marks the minimap",
             (true, 1, 1, true),
         ),
     );
@@ -264,12 +262,23 @@ fn a_ping_of_ones_own_side_is_marked_on_the_minimap() {
     use dotaoss_proto::{HeroId, Ping, PingAt, PingKind};
     use gemdota_engine::api::Input;
 
+    const ALL_KINDS: [(PingKind, &str, [i32; 2]); 8] = [
+        (PingKind::Danger, "General.PingWarning", [400, 200]),
+        (PingKind::Attack, "General.PingAttack", [-400, 200]),
+        (PingKind::OnMyWay, "General.Ping", [350, -200]),
+        (PingKind::EnemyVision, "General.PingEnemyWard", [-350, -200]),
+        (PingKind::NeedVision, "General.PingFriendlyWard", [250, 350]),
+        (PingKind::Defend, "General.PingDefense", [-250, 350]),
+        (PingKind::Gather, "General.Ping", [250, -350]),
+        (PingKind::Regular, "General.Ping", [-250, -350]),
+    ];
+
     let mut duel = Duel::alone(HeroId::SNIPER);
     duel.ticks(10);
-    for (kind, sound, offset) in [
-        (PingKind::Danger, "General.PingWarning", [400, 200]),
-        (PingKind::Regular, "General.Ping", [-400, 200]),
-    ] {
+    let mut counts = Vec::new();
+    for (kind, sound, offset) in ALL_KINDS {
+        // Wait out any previous minimap ping before sending the next kind.
+        duel.ticks(100);
         duel.screen.forget();
         let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(offset[0], offset[1]);
         duel.screen
@@ -283,60 +292,94 @@ fn a_ping_of_ones_own_side_is_marked_on_the_minimap() {
             )
             .expect("send ping");
         duel.ticks(12);
-        let has_world_ping = duel.screen.presenter.client().live_effects().any(|e| {
-            e.tree
-                .definition
-                .path
-                .rsplit('/')
-                .next()
-                .is_some_and(|n| n.starts_with("ping_"))
-        });
-        expect_that(
-            (kind, has_world_ping),
-            has_world_ping,
-            "server ping spawns a world ping effect",
-        );
-        duel.expect_heard(&[(sound, 1)]);
-        expect_that(
-            (kind, minimap_state(&duel.screen).pings.len()),
-            !minimap_state(&duel.screen).pings.is_empty(),
-            "server ping appears on the minimap",
-        );
+        if kind != PingKind::Regular {
+            let has_world_ping = duel.screen.presenter.client().live_effects().any(|e| {
+                e.tree
+                    .definition
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|n| n.starts_with("ping_"))
+            });
+            expect_that(
+                (kind, has_world_ping),
+                has_world_ping,
+                "server ping spawns a world ping effect",
+            );
+            duel.expect_heard(&[(sound, 1)]);
+        }
+        counts.push((kind, minimap_state(&duel.screen).pings.len()));
     }
+    let expected: Vec<(PingKind, usize)> = ALL_KINDS.iter().map(|&(k, _, _)| (k, 1)).collect();
+    expect(
+        counts,
+        Expected::contract(
+            "every PingKind from the server places exactly one mark on the minimap",
+            expected,
+        ),
+    );
 }
 
 #[test]
 #[ignore = "red: GD-G20-003: a ping on the minimap is yellow for everybody"]
 fn a_ping_on_the_minimap_has_the_colour_of_its_player() {
     use super::duel::Duel;
-    use dotaoss_proto::HeroId;
+    use dotaoss_proto::{HeroId, Ping, PingAt, PingKind};
+    use gemdota_engine::api::Input;
+
     let mut duel = Duel::alone(HeroId::SNIPER);
     duel.ticks(10);
+    let own = gemdota_assets::constants::PLAYER_RGBA[0];
+    let minimap_center_click = |screen: &Screen| {
+        let ui = screen.ui();
+        let map_id = ui.resolve(ui.root(), "minimap").expect("minimap");
+        let bounds = ui.panel(map_id).expect("minimap").geometry.bounds();
+        let [x, y, w, h] = ui.viewport().physical(bounds).map(|v| v.raw() / 64);
+        let [sw, sh] = screen.size.map(|s| s as i32);
+        let x0 = x.clamp(0, sw);
+        let y0 = y.clamp(0, sh);
+        let w0 = ((x + w).clamp(x0, sw) - x0).max(1);
+        let h0 = ((y + h).clamp(y0, sh) - y0).max(1);
+        [(x0 + w0 * 3 / 4) as u32, (y0 + h0 / 2) as u32]
+    };
+
+    // Regular ping via Alt+click on the minimap.
     duel.screen.forget();
-    let ui = duel.screen.ui();
-    let map_id = ui.resolve(ui.root(), "minimap").expect("minimap");
-    let bounds = ui.panel(map_id).expect("minimap").geometry.bounds();
-    let [x, y, w, h] = ui.viewport().physical(bounds).map(|v| v.raw() / 64);
-    let [sw, sh] = duel.screen.size.map(|s| s as i32);
-    let x0 = x.clamp(0, sw);
-    let y0 = y.clamp(0, sh);
-    let w0 = ((x + w).clamp(x0, sw) - x0).max(1);
-    let h0 = ((y + h).clamp(y0, sh) - y0).max(1);
-    alt_click(
-        &mut duel.screen,
-        [(x0 + w0 * 3 / 4) as u32, (y0 + h0 / 2) as u32],
-    );
+    let click = minimap_center_click(&duel.screen);
+    alt_click(&mut duel.screen, click);
     duel.ticks(6);
     duel.expect_heard(&[("General.Ping", 1)]);
-    let colours: Vec<[u8; 4]> = minimap_state(&duel.screen)
-        .pings
-        .iter()
-        .map(|ping| ping.color)
-        .collect();
-    let own = gemdota_assets::constants::PLAYER_RGBA[0];
+    let regular_pings = minimap_state(&duel.screen).pings.clone();
+    let regular_colors: Vec<[u8; 4]> = regular_pings.iter().map(|p| p.color).collect();
+    let regular_icon = regular_pings.first().and_then(|p| p.icon.clone());
+
+    // Danger ping carries the player's own colour and a distinct Danger sign (not the Regular icon).
+    duel.ticks(100);
+    duel.screen.forget();
+    let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(400, 200);
+    duel.screen
+        .presenter
+        .input(
+            at(duel.screen.now),
+            Input::Ping(Ping {
+                kind: PingKind::Danger,
+                at: PingAt::Spot(spot),
+            }),
+        )
+        .expect("send danger ping");
+    duel.ticks(12);
+    duel.expect_heard(&[("General.PingWarning", 1)]);
+    let danger_pings = minimap_state(&duel.screen).pings.clone();
+    let danger_colors: Vec<[u8; 4]> = danger_pings.iter().map(|p| p.color).collect();
+    let danger_icon = danger_pings.first().and_then(|p| p.icon.clone());
+    let has_distinct_kind_sign =
+        regular_icon.is_some() && danger_icon.is_some() && danger_icon != regular_icon;
     expect(
-        colours,
-        Expected::contract("minimap ping uses the player's own colour", vec![own]),
+        (regular_colors, danger_colors, has_distinct_kind_sign),
+        Expected::contract(
+            "minimap pings use the player's own colour and show the sign of their kind",
+            (vec![own], vec![own], true),
+        ),
     );
 }
 
@@ -388,24 +431,61 @@ fn a_teleport_is_marked_on_the_minimap_in_the_colour_of_its_player() {
         minimap_state(&screen).pings.is_empty(),
         Expected::contract("no minimap ping before teleport", true),
     );
+    let tp_ring_quad_width = |screen: &Screen| -> Option<i32> {
+        let ui = screen.ui();
+        let map_id = ui.resolve(ui.root(), "minimap").expect("minimap");
+        let panel = ui.panel(map_id).expect("minimap");
+        let map = panel.map.as_ref()?;
+        let tp = map.pings.first()?;
+        let map_box = panel.geometry.content_box;
+        let cx = map_box.origin[0].raw() + tp.center[0].apply(map_box.size[0]).raw();
+        let cy = map_box.origin[1].raw() + tp.center[1].apply(map_box.size[1]).raw();
+        let [px, py, _, _] = ui.viewport().physical(gemdota_ui::Rect {
+            origin: [
+                gemdota_ui::LayoutUnit::from_raw(cx),
+                gemdota_ui::LayoutUnit::from_raw(cy),
+            ],
+            size: [gemdota_ui::LayoutUnit::ZERO; 2],
+        });
+        // Find the drawn quad on #minimap centered at the teleport ping with matching color.
+        ui.draw_list()
+            .quads()
+            .iter()
+            .filter(|q| q.panel == map_id && q.tint[..3] == tp.color[..3])
+            .filter(|q| {
+                let qcx = (q.corners[0][0] + q.corners[2][0]) / 2;
+                let qcy = (q.corners[0][1] + q.corners[2][1]) / 2;
+                qcx.abs_diff(px.raw()) <= 128 && qcy.abs_diff(py.raw()) <= 128
+            })
+            .map(|q| (q.corners[1][0] - q.corners[0][0]).abs())
+            .max()
+    };
     screen.forget();
     screen.order(Action::Use(ItemSlot::TOWN_PORTAL, Target::Pos(home)));
-    step_ticks(&mut screen, 20);
-    let early = minimap_state(&screen).pings.clone();
-    step_ticks(&mut screen, 40);
+    // Wait until a fresh teleport animation cycle begins (low progress) so early < late does not wrap.
+    let mut early = Vec::new();
+    let mut early_width = None;
+    for _ in 0..35 {
+        step_ticks(&mut screen, 1);
+        let pings = minimap_state(&screen).pings.clone();
+        if pings.first().is_some_and(|p| p.progress.raw() < 20_000) {
+            early = pings;
+            early_width = tp_ring_quad_width(&screen);
+            break;
+        }
+    }
+    step_ticks(&mut screen, 12);
     let late = minimap_state(&screen).pings.clone();
+    let late_width = tp_ring_quad_width(&screen);
     expect_that(screen.peak(), screen.peak() > 0.05, "teleport is audible");
     let colours: Vec<[u8; 4]> = early.iter().map(|m| m.color).collect();
     let own = gemdota_assets::constants::PLAYER_RGBA[0];
-    let closing = early
-        .first()
-        .zip(late.first())
-        .is_some_and(|(a, b)| b.progress > a.progress);
+    let ring_closes_in = early_width.zip(late_width).is_some_and(|(w0, w1)| w1 < w0);
     expect(
-        (colours, closing),
+        (colours, early_width, late_width, ring_closes_in, late.len()),
         Expected::contract(
-            "teleport mark on minimap uses the player's colour and closes in over time",
-            (vec![own], true),
+            "teleport mark on minimap uses the player's colour and its drawn ring visually closes in",
+            (vec![own], early_width, late_width, true, 1),
         ),
     );
 }

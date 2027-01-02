@@ -2000,6 +2000,66 @@ fn clamped_minimap_rect(screen: &super::screen::Screen) -> [usize; 4] {
 }
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn minimap_sheet_icon_image(
+    minimap: &gemdota_ui::hud::Minimap,
+    icon_name: &str,
+) -> gemdota_ui::Image {
+    let install = gemdota_cooker::Install::open(gemdota_testkit::resolve_dota_dir())
+        .expect("open Dota install");
+    let bytes = install
+        .read("scripts/mod_textures.txt")
+        .expect("read mod_textures.txt");
+    let text = heatel::keyvalues::decode_text(&bytes).expect("decode mod_textures.txt");
+    let root = heatel::keyvalues::parse_ordered(&text).expect("parse mod_textures.txt");
+    let mut region = None;
+    let mut stack = vec![&root];
+    while let Some(block) = stack.pop() {
+        for (name, entry) in block.children() {
+            if name == icon_name
+                && entry.trimmed("file").is_some_and(|f| {
+                    f.eq_ignore_ascii_case("materials/vgui/hud/minimap_sheet.vmat")
+                })
+            {
+                let side = |k| entry.trimmed(k).and_then(|s| s.parse::<u16>().ok());
+                if let [Some(x), Some(y), Some(w), Some(h)] =
+                    [side("x"), side("y"), side("width"), side("height")]
+                {
+                    region = Some([x, y, w, h]);
+                    break;
+                }
+            }
+            stack.push(entry);
+        }
+    }
+    let [x, y, width, height] =
+        region.unwrap_or_else(|| panic!("{icon_name} missing from mod_textures.txt"));
+    // Recover the minimap_sheet texture handle and sheet dimensions from an existing sheet marker.
+    let sample = minimap
+        .markers
+        .iter()
+        .find(|m| m.image.uv_q16().is_some() && m.image.dimensions().is_some())
+        .expect("sheet marker on minimap");
+    let gemdota_ui::ImageSource::Texture(tex) = sample.image.source() else {
+        panic!("sheet marker has no texture");
+    };
+    let [nw, nh] = sample.image.dimensions().expect("sample dimensions");
+    let [u0, v0, u1, v1] = sample.image.uv_q16().expect("sample uv");
+    let du = (u1 - u0).max(1);
+    let dv = (v1 - v0).max(1);
+    let sheet_w = ((u32::from(nw) << 16) + du / 2) / du;
+    let sheet_h = ((u32::from(nh) << 16) + dv / 2) / dv;
+    let at = |edge: u32, span: u32| (edge << 16) / span.max(1);
+    let [xu, yu, wu, hu] = [x, y, width, height].map(u32::from);
+    let uv = [
+        at(xu, sheet_w),
+        at(yu, sheet_h),
+        at(xu + wu, sheet_w),
+        at(yu + hu, sheet_h),
+    ];
+    gemdota_ui::Image::loaded_region(*tex, [width, height], uv).expect("sheet icon image")
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn the_minimap_marks_the_own_hero_and_all_that_stands_on_the_map() {
     use super::hud_heroes::{expect_that, step_ticks};
@@ -2030,45 +2090,38 @@ fn the_minimap_marks_the_own_hero_and_all_that_stands_on_the_map() {
         "bright green allied markers are drawn on the minimap",
     );
     step_ticks(&mut screen, 30);
+    let unheard = screen.presenter.client_mut().take_unheard();
+    expect(
+        unheard.is_empty(),
+        Expected::contract("no sounds were dropped during match-map minimap run", true),
+    );
 }
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 #[ignore = "red: GD-G20-004: Alt does not light the ground that Watchers would see on the minimap"]
 fn alt_lights_the_ground_of_every_watcher_on_the_minimap() {
-    use super::{
-        hud_heroes::{expect_that, step_ticks},
-        screen::at,
-    };
+    use super::hud_heroes::{expect_that, step_ticks};
     use gemdota_present::Modifiers;
 
     let _gpu = super::gpu_permit();
     let mut screen = demo_on_match_map(HeroId::SNIPER);
     screen.order(Action::Setup(Cheat::StartGame));
     step_ticks(&mut screen, 30);
-    let watcher_count = screen
-        .presenter
-        .match_snapshot(at(screen.now))
-        .frame
-        .expect("frame")
-        .units()
-        .filter(|u| u.observation().kind == dotaoss_proto::UnitKind::Watcher)
-        .count();
-    expect_that(
-        watcher_count,
-        watcher_count >= 8,
-        "match map contains Watchers",
-    );
-    let is_watcher_yellow = |[r, g, b]: &[u8; 3]| {
-        r.abs_diff(*g) < 30 && *r > 140 && *g > 140 && *b < 150 && r.min(g).saturating_sub(*b) > 40
-    };
-    let rect = clamped_minimap_rect(&screen);
-    let plain_yellow = screen
-        .colours(rect)
+    let plain_map = minimap_of(&screen);
+    let watcher_icon = minimap_sheet_icon_image(&plain_map, "minimap_watcher");
+    let watcher_places: Vec<[Ratio; 2]> = plain_map
+        .markers
         .iter()
-        .filter(|px| is_watcher_yellow(px))
-        .count();
-    let plain_marks = minimap_of(&screen).markers.len();
+        .filter(|m| m.image == watcher_icon)
+        .map(|m| m.center)
+        .collect();
+    let total_watchers = dotaoss_core::DOTA_WATCHERS.len();
+    expect(
+        watcher_places.len(),
+        Expected::contract("match map minimap marks every Watcher", total_watchers),
+    );
+    let plain_marks = plain_map.markers.clone();
     screen.key(
         "AltLeft",
         Modifiers {
@@ -2078,34 +2131,35 @@ fn alt_lights_the_ground_of_every_watcher_on_the_minimap() {
         true,
     );
     step_ticks(&mut screen, 10);
-    let alt_yellow = screen
-        .colours(rect)
+    let added_on_alt = new_minimap_markers(&screen, &plain_marks);
+    let lit_places = watcher_places
         .iter()
-        .filter(|px| is_watcher_yellow(px))
+        .filter(|&&[wx, wy]| {
+            added_on_alt.iter().any(|m| {
+                m.center[0].raw().abs_diff(wx.raw()) <= 512
+                    && m.center[1].raw().abs_diff(wy.raw()) <= 512
+            })
+        })
         .count();
-    let alt_marks = minimap_of(&screen).markers.len();
     screen.key("AltLeft", Modifiers::default(), false);
     step_ticks(&mut screen, 10);
-    let after_yellow = screen
-        .colours(rect)
-        .iter()
-        .filter(|px| is_watcher_yellow(px))
-        .count();
-    expect_that(
-        (plain_yellow, after_yellow),
-        after_yellow <= plain_yellow + 20,
-        "watcher vision rings clear when Alt is released",
+    let after_release = new_minimap_markers(&screen, &plain_marks);
+    let unheard = screen.presenter.client_mut().take_unheard();
+    expect(
+        unheard.is_empty(),
+        Expected::contract("no sounds were dropped during Watcher Alt test", true),
     );
     expect_that(
-        (
-            plain_yellow,
-            alt_yellow,
-            plain_marks,
-            alt_marks,
-            watcher_count,
+        after_release.len(),
+        after_release.is_empty(),
+        "Watcher vision marks clear when Alt is released",
+    );
+    expect(
+        lit_places,
+        Expected::contract(
+            "holding Alt places a sight marker at every Watcher place on the minimap",
+            total_watchers,
         ),
-        alt_yellow > plain_yellow + 300 || alt_marks >= plain_marks + watcher_count,
-        "holding Alt highlights all Watcher sight regions on the minimap",
     );
 }
 
@@ -2116,6 +2170,7 @@ fn a_skull_marks_where_an_ally_fell() {
     use super::{duel::Duel, hud_heroes::expect_that};
     let mut duel = Duel::alone(HeroId::SNIPER);
     duel.ticks(20);
+    let death_icon = minimap_sheet_icon_image(&minimap_of(&duel.screen), "minimap_death");
     let before_all = minimap_of(&duel.screen).markers.clone();
     let foe = duel.summon(HeroId::AXE, true, [-1500, 300]);
     duel.ticks(15);
@@ -2139,6 +2194,7 @@ fn a_skull_marks_where_an_ally_fell() {
         !alive_marks.is_empty(),
         "living ally Sven is marked on the minimap",
     );
+    let ally_center = alive_marks[0].center;
     duel.screen.forget();
     duel.cheat(Cheat::Destroy {
         target: Target::Unit(ally),
@@ -2150,13 +2206,15 @@ fn a_skull_marks_where_an_ally_fell() {
         "ally death is audible",
     );
     let fallen_marks = new_minimap_markers(&duel.screen, &before_ally);
-    let has_skull = fallen_marks
-        .iter()
-        .any(|m| alive_marks.iter().all(|a| a.image != m.image));
+    let has_skull_at_place = fallen_marks.iter().any(|m| {
+        m.image == death_icon
+            && m.center[0].raw().abs_diff(ally_center[0].raw()) <= 512
+            && m.center[1].raw().abs_diff(ally_center[1].raw()) <= 512
+    });
     expect_that(
-        (&alive_marks, &fallen_marks),
-        !fallen_marks.is_empty() && has_skull,
-        "a death skull marker remains on the minimap where the ally fell",
+        (&death_icon, ally_center, &fallen_marks),
+        has_skull_at_place,
+        "a minimap_death skull marker remains on the minimap at the place where the ally fell",
     );
 }
 
@@ -2170,6 +2228,8 @@ fn creeps_of_ones_own_are_white_on_the_minimap() {
     };
     let mut duel = Duel::alone(hero("lycan"));
     duel.ticks(20);
+    let controlled_icon =
+        minimap_sheet_icon_image(&minimap_of(&duel.screen), "minimap_controlledcreep");
     let before = minimap_of(&duel.screen).markers.clone();
     duel.screen.forget();
     duel.cast("lycan_summon_wolves", Aim::Nobody);
@@ -2193,11 +2253,14 @@ fn creeps_of_ones_own_are_white_on_the_minimap() {
         !wolves.is_empty(),
         "summoned wolves appear on the minimap",
     );
-    let white = wolves.iter().filter(|m| m.tint == [255; 4]).count();
+    let white_controlled = wolves
+        .iter()
+        .filter(|m| m.tint == [255; 4] && m.image == controlled_icon)
+        .count();
     expect(
-        (white, wolves.len()),
+        (white_controlled, wolves.len()),
         Expected::contract(
-            "player-controlled creeps render with white tint on the minimap",
+            "player-controlled creeps render with white tint and minimap_controlledcreep icon",
             (wolves.len(), wolves.len()),
         ),
     );
@@ -2234,7 +2297,7 @@ fn open_demo_scoreboard() -> super::duel::Duel {
 #[test]
 #[ignore = "red: GD-G24-043: the level is a bare number"]
 fn a_level_on_the_scoreboard_stands_in_a_ring() {
-    use super::hud_heroes::{expect_that, panel};
+    use super::hud_heroes::panel;
     let duel = open_demo_scoreboard();
     let ui = duel.screen.ui();
     let row0 = panel(ui, &["scoreboard", "RadiantScore0"]);
@@ -2248,24 +2311,39 @@ fn a_level_on_the_scoreboard_stands_in_a_ring() {
         lb.origin[0].raw() + lb.size[0].raw() / 2,
         lb.origin[1].raw() + lb.size[1].raw() / 2,
     ];
-    let has_level_ring = descendants.iter().any(|p| {
+    let surrounds = |p: &gemdota_ui::Panel| {
         if !p.geometry.visible {
             return false;
         }
         let b = p.geometry.bounds();
-        let surrounds_level = b.origin[0].raw() <= lcx
+        b.origin[0].raw() <= lcx
             && lcx <= b.origin[0].raw() + b.size[0].raw()
             && b.origin[1].raw() <= lcy
-            && lcy <= b.origin[1].raw() + b.size[1].raw();
-        let is_ring = p.kind == "CircularProgressBar" && p.value.is_some_and(|v| v > Ratio::ZERO);
-        let has_disc_bg =
-            p.id != level_label.id && p.parent == level_label.parent && p.image.is_some();
-        surrounds_level && (is_ring || has_disc_bg)
+            && lcy <= b.origin[1].raw() + b.size[1].raw()
+    };
+    let has_ring = descendants.iter().any(|p| {
+        surrounds(p) && p.kind == "CircularProgressBar" && p.value.is_some_and(|v| v > Ratio::ZERO)
     });
-    expect_that(
-        has_level_ring,
-        has_level_ring,
-        "scoreboard level 30 label is framed by a circular disc and bound progress ring",
+    let has_disc = descendants.iter().any(|p| {
+        let drawn_rounded = ui
+            .draw_list()
+            .quads()
+            .iter()
+            .any(|q| q.panel == p.id && (q.radius > 0 || q.radii.iter().any(|&r| r > 0)));
+        surrounds(p)
+            && p.id != level_label.id
+            && p.kind != "CircularProgressBar"
+            && p.parent == level_label.parent
+            && (p.image.is_some()
+                || ((p.style.background.is_some() || p.style.background_gradient.is_some())
+                    && drawn_rounded))
+    });
+    expect(
+        (has_disc, has_ring),
+        Expected::contract(
+            "scoreboard level 30 label is framed by both a circular disc and a bound progress ring",
+            (true, true),
+        ),
     );
 }
 
