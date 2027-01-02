@@ -247,15 +247,19 @@ fn a_courier_obeys_its_buttons_and_bursts_into_speed() {
     );
 }
 
-/// The bottom-right courier bar exposes its four control buttons, and selecting the courier shows
-/// its seven abilities in stock order with hotkeys Q, W, E, D, F on a leveled courier.
+/// The bottom-right courier bar exposes its four control buttons, and selecting a level-1 courier
+/// shows all seven stock abilities in exact stock order with the filmed hotkeys Q, W, E, -, F, -, -.
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
 fn the_courier_shows_its_control_buttons_and_stock_ability_hotkeys() {
-    use super::{duel::Duel, hud_heroes::panel, screen::at};
-    let mut duel = Duel::alone(HeroId::AXE);
-    duel.ticks(20);
-    let ui = duel.screen.ui();
+    use super::{
+        hud_heroes::{fresh_demo, hover_panel, panel, step_ticks, texts},
+        screen::at,
+    };
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::AXE);
+    step_ticks(&mut screen, 20);
+    let ui = screen.ui();
     let controls_visible: Vec<bool> = [
         "SelectCourierButton",
         "DeliverItemsButton",
@@ -276,29 +280,42 @@ fn the_courier_shows_its_control_buttons_and_stock_ability_hotkeys() {
         ),
     );
 
-    let now = at(duel.screen.now);
-    let (stamp, courier_id) = {
-        let snap = duel.screen.presenter.match_snapshot(now);
+    let now = at(screen.now);
+    let (stamp, courier_id, frame_abilities) = {
+        let snap = screen.presenter.match_snapshot(now);
         let frame = snap.frame.as_ref().expect("frame");
         let own = frame.courier(SlotId::of::<0>()).expect("courier");
-        (frame.presented(), own.observation().id)
+        let obs = own.observation();
+        let ids: Vec<dotaoss_proto::AbilityId> =
+            obs.abilities.iter().take(7).map(|a| a.id).collect();
+        (frame.presented(), obs.id, ids)
     };
-    duel.screen
+    expect(
+        frame_abilities,
+        Expected::contract(
+            "level-1 courier carries the seven stock courier ability IDs in exact stock order",
+            dotaoss_core::COURIER_ABILITIES.to_vec(),
+        ),
+    );
+
+    screen
         .presenter
         .input(now, Input::Select(stamp, courier_id))
         .expect("select courier");
-    duel.ticks(10);
-    let ui = duel.screen.ui();
+    step_ticks(&mut screen, 10);
+
+    let ui = screen.ui();
     let bar = panel(ui, &["abilities"]);
-    let button_count = ui
-        .descendants(bar)
-        .expect("ability bar")
-        .iter()
-        .filter(|row| row.name.as_deref() == Some("AbilityButton") && row.geometry.visible)
-        .count();
-    let slot_keys: Vec<String> = (0..button_count)
+    let button_ids: Vec<_> = (0..7)
+        .filter_map(|slot| {
+            let host = ui.resolve(bar, &format!("Ability{slot}")).ok()?;
+            let btn = ui.resolve(host, "AbilityButton").ok()?;
+            ui.panel(btn).ok()?.geometry.visible.then_some(btn)
+        })
+        .collect();
+    let slot_keys: Vec<String> = (0..button_ids.len())
         .map(|slot| {
-            ui.resolve(ui.root(), &format!("Ability{slot}"))
+            ui.resolve(bar, &format!("Ability{slot}"))
                 .ok()
                 .and_then(|btn| ui.resolve(btn, "HotkeyText").ok())
                 .filter(|&txt| ui.is_panel_shown(txt))
@@ -307,15 +324,126 @@ fn the_courier_shows_its_control_buttons_and_stock_ability_hotkeys() {
         })
         .collect();
     expect(
-        (button_count, slot_keys),
+        (button_ids.len(), slot_keys),
         Expected::contract(
-            "selected flying courier exposes 7 stock ability buttons with keys Q, W, E, D, F, _, _",
+            "selected level-1 courier exposes 7 ability buttons with filmed hotkeys Q, W, E, _, F, _, _",
             (
                 7,
-                ["Q", "W", "E", "D", "F", "", ""]
-                    .map(str::to_owned)
-                    .to_vec(),
+                ["Q", "W", "E", "", "F", "", ""].map(str::to_owned).to_vec(),
             ),
+        ),
+    );
+
+    let expected_titles: Vec<String> = dotaoss_core::COURIER_ABILITIES
+        .iter()
+        .map(|&id| {
+            let key = dotaoss_core::ability_def(id).expect("courier ability").key;
+            let token = screen
+                .ui()
+                .token(&format!("DOTA_Tooltip_ability_{key}"))
+                .expect("courier ability token");
+            screen
+                .ui()
+                .locale()
+                .get(&token)
+                .expect("localized courier ability name")
+                .trim()
+                .to_ascii_uppercase()
+        })
+        .collect();
+    let mut hud_titles = Vec::new();
+    for btn in button_ids {
+        hover_panel(&mut screen, btn);
+        hud_titles.push(
+            texts(screen.ui(), &["Tooltips"])
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+                .to_ascii_uppercase(),
+        );
+    }
+    expect(
+        hud_titles,
+        Expected::contract(
+            "courier HUD buttons appear in exact stock ability order",
+            expected_titles,
+        ),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G10-023: a selected courier shows level pips, attack 0, no bounty row, and a dropped health bar"]
+fn a_selected_courier_hud_omits_pips_and_talent_plus_and_shows_attack_bounty_and_bar_height() {
+    use super::{
+        hud_heroes::{fresh_demo, panel, place, step_ticks, texts},
+        screen::at,
+    };
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::AXE);
+    step_ticks(&mut screen, 20);
+    let hero_hp_y = place(screen.ui(), &["health_mana", "HealthProgress"])[1];
+
+    let now = at(screen.now);
+    let (stamp, courier_id) = {
+        let snap = screen.presenter.match_snapshot(now);
+        let frame = snap.frame.as_ref().expect("frame");
+        let own = frame.courier(SlotId::of::<0>()).expect("courier");
+        (frame.presented(), own.observation().id)
+    };
+    screen
+        .presenter
+        .input(now, Input::Select(stamp, courier_id))
+        .expect("select courier");
+    step_ticks(&mut screen, 15);
+
+    let ui = screen.ui();
+    let abilities = panel(ui, &["abilities"]);
+    let visible_pips = ui
+        .descendants(abilities)
+        .expect("ability bar")
+        .iter()
+        .filter(|row| {
+            row.geometry.visible
+                && row
+                    .name
+                    .as_deref()
+                    .and_then(|n| n.strip_prefix("Level"))
+                    .is_some_and(|n| n.parse::<u8>().is_ok())
+        })
+        .count();
+    let stat_branch_shown = ui
+        .resolve(ui.root(), "StatBranch")
+        .is_ok_and(|id| ui.is_panel_shown(id));
+    let level_up_tabs_shown = ui
+        .descendants(abilities)
+        .expect("ability bar")
+        .iter()
+        .any(|row| row.geometry.visible && row.name.as_deref() == Some("LevelUpTab"));
+    let damage_texts = texts(ui, &["stats", "Damage"]);
+    let attack_is_one = damage_texts.iter().any(|t| t == "1");
+    let bounty_shown = ui
+        .resolve(panel(ui, &["stats"]), "Bounty")
+        .is_ok_and(|id| ui.is_panel_shown(id));
+    let bounty_texts = if bounty_shown {
+        texts(ui, &["stats", "Bounty"])
+    } else {
+        Vec::new()
+    };
+    let has_bounty_row = bounty_shown && bounty_texts.iter().any(|t| t.contains("25"));
+    let courier_hp_y = place(ui, &["health_mana", "HealthProgress"])[1];
+
+    expect(
+        (
+            visible_pips,
+            stat_branch_shown || level_up_tabs_shown,
+            attack_is_one,
+            has_bounty_row,
+            courier_hp_y,
+        ),
+        Expected::contract(
+            "selected courier shows no level pips, no gold + upgrade button, attack 1, bounty row, and hero-aligned health bar",
+            (0, false, true, true, hero_hp_y),
         ),
     );
 }
