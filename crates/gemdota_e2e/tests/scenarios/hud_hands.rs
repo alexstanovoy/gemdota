@@ -406,6 +406,21 @@ fn alt_tells_how_long_it_is_until_night() {
 #[ignore = "red: GD-G17-036: the top bar has no sign of the town portal of a hero while Alt is held"]
 fn alt_shows_the_town_portal_of_a_hero_in_the_top_bar() {
     let mut duel = Duel::alone(HeroId::PUCK);
+    duel.give("item_tpscroll");
+    duel.cheat(Cheat::Wtf { on: false });
+    duel.ticks(5);
+    duel.screen.forget();
+    duel.cast("item_tpscroll", Aim::Ground([300, -2800]));
+    duel.ticks(8);
+    duel.screen.order(Action::Stop);
+    duel.ticks(6);
+    let tp_cooling = duel.read(duel.own(), |u| {
+        u.town_portal.and_then(|tp| tp.cooldown()).is_some()
+    });
+    expect(
+        tp_cooling,
+        Expected::contract("canceling Town Portal Scroll puts it on cooldown", true),
+    );
     duel.screen.forget();
     duel.cast("puck_phase_shift", Aim::Nobody);
     hold_alt(&mut duel.screen, true);
@@ -418,10 +433,26 @@ fn alt_shows_the_town_portal_of_a_hero_in_the_top_bar() {
         .iter()
         .filter(|row| row.name.as_deref() == Some("TopBarTPIcon") && row.geometry.visible)
         .collect();
+    let shows_cooldown = tp_icons.iter().any(|icon| {
+        let has_cd_class = icon.classes.iter().any(|c| c == "in_cooldown");
+        let desc = ui.descendants(icon.id).expect("TopBarTPIcon descendants");
+        let has_cd_text = desc.iter().any(|p| {
+            p.geometry.visible
+                && p.text
+                    .as_deref()
+                    .is_some_and(|t| t.trim().parse::<u32>().is_ok_and(|s| s > 0))
+        });
+        let has_cd_sweep = desc.iter().any(|p| {
+            p.geometry.visible
+                && p.name.as_deref() == Some("CooldownOverlay")
+                && p.value.is_some_and(|v| v > gemdota_ui::Ratio::ZERO)
+        });
+        has_cd_class || has_cd_text || has_cd_sweep
+    });
     expect_that(
-        tp_icons.len(),
-        !tp_icons.is_empty(),
-        "holding Alt shows TopBarTPIcon under the hero in the top bar",
+        (tp_icons.len(), shows_cooldown),
+        !tp_icons.is_empty() && shows_cooldown,
+        "holding Alt shows TopBarTPIcon under the hero in the top bar with the scroll's cooldown",
     );
 }
 

@@ -3096,6 +3096,20 @@ fn an_enemy_in_hand_has_a_red_bar_of_health() {
         r > 80 && u32::from(r) * 2 > 3 * u32::from(g.max(b))
     });
     let ui = duel.screen.ui();
+    let regen_id = panel(ui, &["health_mana", "HealthRegenLabel"]);
+    let regen_color = ui
+        .panel(regen_id)
+        .expect("HealthRegenLabel")
+        .style
+        .text
+        .color;
+    let regen_is_red = regen_color[0] > 180
+        && u32::from(regen_color[0]) > 2 * u32::from(regen_color[1].max(regen_color[2]));
+    let inspect_shown = ui
+        .resolve(panel(ui, &["PortraitContainer"]), "InspectButton")
+        .ok()
+        .and_then(|id| ui.panel(id).ok())
+        .is_some_and(|p| p.geometry.visible && p.style.opacity.raw() > 32_768);
     let abilities = panel(ui, &["abilities"]);
     let enemy_pips = ui
         .descendants(abilities)
@@ -3111,9 +3125,9 @@ fn an_enemy_in_hand_has_a_red_bar_of_health() {
         })
         .count();
     expect_that(
-        (red, enemy_pips),
-        red > 0.4 && enemy_pips == 0,
-        "an inspected enemy has a red health bar and no visible level pips under spells",
+        (red, regen_color, regen_is_red, inspect_shown, enemy_pips),
+        red > 0.4 && regen_is_red && inspect_shown && enemy_pips == 0,
+        "an inspected enemy has a red health bar, red regeneration, portrait magnifier, and no level pips under spells",
     );
 }
 
@@ -3156,6 +3170,9 @@ fn the_numbers_beside_the_portrait_stand_where_the_game_has_them() {
     );
     let ui = duel.screen.ui();
     let stats_root = panel(ui, &["stats"]);
+    // Filmed 1080p bottom ink y of all five stat rows beside the portrait (spacings 23, 20, 23, 23,
+    // ending at y=1045): Damage, AttackSpeed, Armor, MagicResistance, MoveSpeed.
+    const FILMED_ROWS: [i32; 5] = [956, 979, 999, 1022, 1045];
     let mut row_ink_bottoms: Vec<(String, i32)> = ui
         .descendants(stats_root)
         .expect("stats descendants")
@@ -3174,11 +3191,24 @@ fn the_numbers_beside_the_portrait_stand_where_the_game_has_them() {
         })
         .collect();
     row_ink_bottoms.sort_by_key(|&(_, y)| y);
-    let last_bottom = row_ink_bottoms.last().map_or(0, |&(_, y)| y);
+    let mut distinct_rows: Vec<i32> = Vec::new();
+    for &(_, y) in &row_ink_bottoms {
+        if distinct_rows
+            .last()
+            .is_none_or(|&prev| y.abs_diff(prev) > 6)
+        {
+            distinct_rows.push(y);
+        }
+    }
+    let all_five_match = distinct_rows.len() == FILMED_ROWS.len()
+        && distinct_rows
+            .iter()
+            .zip(FILMED_ROWS)
+            .all(|(&got, want)| got.abs_diff(want) <= 2);
     expect_that(
-        (last_bottom, &row_ink_bottoms),
-        row_ink_bottoms.len() >= 5 && last_bottom.abs_diff(1045) <= 2,
-        "the five stat rows beside the portrait have glyph ink reaching y=1045 at 1080p",
+        (&distinct_rows, FILMED_ROWS, &row_ink_bottoms),
+        all_five_match,
+        "all five stat rows beside the portrait stand at their filmed 1080p y positions",
     );
 }
 
