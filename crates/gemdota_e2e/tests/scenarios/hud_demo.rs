@@ -2337,3 +2337,264 @@ fn the_words_on_the_buttons_are_as_wide_as_in_the_game() {
         expect_that((seen, wanted), is_there, label);
     }
 }
+
+/// The neutral slot pixels from the middle third of the neutral inventory slot.
+fn neutral_slot_pixels(screen: &Screen) -> Vec<[u8; 3]> {
+    let [x, y, width, height] = place(screen.ui(), &["inventory_neutral_slot"]);
+    screen.colours([
+        x + width / 3,
+        y + height / 3,
+        (width / 3).max(1),
+        (height / 3).max(1),
+    ])
+}
+
+fn neutral_slot_differs(current: &[[u8; 3]], other: &[[u8; 3]]) -> bool {
+    let changed = current
+        .iter()
+        .zip(other)
+        .flat_map(|(a, b)| a.iter().zip(b))
+        .filter(|(a, b)| a.abs_diff(**b) > 24)
+        .count();
+    changed > other.len() * 3 / 4
+}
+
+#[test]
+fn every_artifact_of_the_first_tiers_has_a_picture_of_its_own() {
+    use super::hud_heroes::{fresh_demo, step_ticks};
+    const FIRST_TIERS: [&str; 24] = [
+        "chipped_vest",
+        "ash_legion_shield",
+        "possessed_mask",
+        "dormant_curio",
+        "red_ledger",
+        "weighted_dice",
+        "polliwog_charm",
+        "seeds_of_serenity",
+        "foragers_kit",
+        "kobold_cup",
+        "stonefeather_satchel",
+        "pogo_stick",
+        "psychic_headband",
+        "safety_bubble",
+        "metamorphic_mandible",
+        "jidi_pollen_bag",
+        "brick",
+        "crippling_crossbow",
+        "imp_claw",
+        "gunpowder_gauntlets",
+        "defiant_shell",
+        "partisans_brand",
+        "spellslinger",
+        "mana_draught",
+    ];
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::SVEN);
+    let mut pictures: Vec<(&str, Vec<[u8; 3]>)> =
+        vec![("no artifact", neutral_slot_pixels(&screen))];
+    for key in FIRST_TIERS {
+        let artifact = dotaoss_core::item_by_key(&format!("item_{key}"));
+        expect_that(key, artifact.is_some(), "stock tier 1-2 neutral artifact");
+        screen.order(Action::Setup(Cheat::EquipNeutral {
+            tier: None,
+            artifact,
+            enchantment: None,
+            curio_boost: false,
+        }));
+        step_ticks(&mut screen, 12);
+        let current = neutral_slot_pixels(&screen);
+        for (other, picture) in &pictures {
+            expect_that(
+                (key, *other),
+                neutral_slot_differs(&current, picture),
+                "each neutral artifact renders a distinct icon in the neutral slot",
+            );
+        }
+        pictures.push((key, current));
+    }
+}
+
+#[test]
+fn late_neutral_items_have_their_picture_and_words() {
+    use super::hud_heroes::{fresh_demo, step_ticks};
+    use dotaoss_proto::Vec2;
+    const LATE: [(&str, u8); 24] = [
+        ("item_prophets_pendulum", 3),
+        ("item_dandelion_amulet", 3),
+        ("item_idol_of_screeauk", 3),
+        ("item_balmhook", 3),
+        ("item_rattlecage", 3),
+        ("item_stormcrafter", 3),
+        ("item_enchanters_bauble", 3),
+        ("item_ceremonial_robe", 3),
+        ("item_harmonizer", 3),
+        ("item_vile_phial", 3),
+        ("item_serrated_shiv", 3),
+        ("item_revenants_brooch", 3),
+        ("item_fallen_sky", 4),
+        ("item_flicker", 4),
+        ("item_minotaur_horn", 4),
+        ("item_mind_breaker", 4),
+        ("item_divine_regalia", 4),
+        ("item_heavy_blade", 4),
+        ("item_helm_of_the_hivemind", 4),
+        ("item_dezun_bloodrite", 4),
+        ("item_conjurers_catalyst", 4),
+        ("item_giants_ring", 4),
+        ("item_demonicon", 4),
+        ("item_riftshadow_prism", 4),
+    ];
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::SVEN);
+    let start = hero(&screen, HeroId::SVEN).pos;
+    screen.forget();
+    screen.order(Action::Move(start + Vec2::from_ints(200, 0)));
+    step_ticks(&mut screen, 40);
+    expect_that(
+        screen.peak(),
+        screen.peak() > 0.05,
+        "hero movement is audible",
+    );
+    let mut wordless = Vec::new();
+    for (key, tier) in LATE {
+        let artifact = ItemId::from_key(key);
+        screen.order(Action::Setup(Cheat::EquipNeutral {
+            tier: Some(tier.try_into().expect("tier")),
+            artifact,
+            enchantment: None,
+            curio_boost: false,
+        }));
+        step_ticks(&mut screen, 15);
+        screen.hand(Gesture::Move, [900, 300]);
+        wait(&mut screen, 8);
+        let bare = screen.picture();
+        let slot = screen.middle_of(&["inventory_neutral_slot"]);
+        screen.hand(Gesture::Move, slot);
+        wait(&mut screen, 20);
+        let words = texts(screen.ui(), &["Tooltips"]);
+        if words.len() < 2 || screen.picture() == bare {
+            wordless.push(format!("{key}: {words:?}"));
+        }
+    }
+    expect(
+        wordless,
+        Expected::contract(
+            "all tier 3-4 neutral items render icons and tooltips on hover",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G12-020: the pit of a demo is empty, as its creeps are taken away at the start"]
+fn roshan_is_in_his_pit_when_a_demo_begins() {
+    use super::hud_heroes::{fresh_demo, hero as hero_by_slug, step_ticks};
+    use dotaoss_proto::{UnitKind, Vec2};
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(hero_by_slug("magnataur"));
+    let pit = dotaoss_core::rules::DEMO_ROSHAN_PIT;
+    screen.order(Action::Setup(Cheat::Invulnerable { on: true }));
+    screen.order(Action::Setup(Cheat::Teleport {
+        at: pit + Vec2::from_ints(-250, -150),
+    }));
+    screen.presenter.focus_point(now(&screen), pit);
+    step_ticks(&mut screen, 60);
+    expect_that(screen.peak(), screen.peak() > 0.05, "demo audio is heard");
+    let has_roshan = screen
+        .presenter
+        .match_snapshot(now(&screen))
+        .frame
+        .expect("frame")
+        .units()
+        .any(|u| u.observation().kind == UnitKind::Roshan);
+    expect(
+        has_roshan,
+        Expected::contract("Roshan stands in his pit at the start of a Hero Demo", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-023: the switches of the panel are silent"]
+fn a_switch_of_the_demo_panel_clicks() {
+    use super::hud_heroes::{fresh_demo, hero as hero_by_slug, step_ticks};
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(hero_by_slug("venomancer"));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    step_ticks(&mut screen, 20);
+    let clicks = |screen: &Screen| {
+        screen.heard("UI.Button.Pressed") + screen.heard("ui_generic_button_click")
+    };
+    let mut heard = Vec::new();
+    for handler in ["TowersEnabledButtonPressed", "SpawnCreepsButtonPressed"] {
+        screen.forget();
+        press_control(&mut screen, handler);
+        step_ticks(&mut screen, 10);
+        heard.push(clicks(&screen));
+    }
+    expect(
+        heard,
+        Expected::contract(
+            "each demo panel toggle switch plays a click sound",
+            vec![1, 1],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-024: the demo starts with the gold of a match"]
+fn a_hero_of_the_demo_has_the_gold_for_everything() {
+    use super::hud_heroes::{fresh_demo, hero as hero_by_slug, step_ticks};
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(hero_by_slug("venomancer"));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    step_ticks(&mut screen, 20);
+    expect_that(screen.peak(), screen.peak() > 0.05, "demo audio is heard");
+    let gold = texts(screen.ui(), &["ShopButton"]);
+    let most = gold
+        .iter()
+        .filter_map(|word| word.replace(',', "").parse::<u32>().ok())
+        .max();
+    expect_that(
+        (&gold, most),
+        most.is_some_and(|amount| amount > 90_000),
+        "Hero Demo starts with 99,999 gold shown on ShopButton",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-025: the golden assassin is left out"]
+fn the_demo_offers_every_creep_of_the_small_camps() {
+    use super::hud_heroes::{fresh_demo, hero as hero_by_slug, step_ticks};
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(hero_by_slug("venomancer"));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    step_ticks(&mut screen, 20);
+    screen.forget();
+    press_control(&mut screen, "ToggleAdvancedSettings(0)");
+    step_ticks(&mut screen, 10);
+    expect_that(
+        screen.heard("ui_generic_button_click"),
+        screen.heard("ui_generic_button_click") > 0,
+        "opening the advanced spawn drawer plays a click sound",
+    );
+    let ui = screen.ui();
+    let small_count = ui
+        .descendants(ui.root())
+        .expect("HUD panels")
+        .iter()
+        .filter(|row| {
+            row.geometry.visible
+                && row
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| name.starts_with("DemoNeutralCamp0_"))
+        })
+        .count();
+    expect(
+        small_count,
+        Expected::contract("small camp spawn menu offers all 12 small-camp creeps", 12),
+    );
+}
