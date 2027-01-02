@@ -1,26 +1,40 @@
 //! What Earthshaker shows and sounds like.
-use super::super::duel::{Aim, Duel};
-use dotaoss_proto::{Cheat, HeroId};
+use super::super::{
+    duel::{Aim, Duel},
+    screen::at,
+};
+use dotaoss_proto::{Cheat, HeroId, Vec2};
 use gemdota_testkit::{Expected, expect};
 
 const AFTERSHOCK: &str = "hero_earthshaker/earthshaker_aftershock.vpcf";
 
-fn changed_world_pixels(before: &[u8], after: &[u8], [width, height]: [u32; 2]) -> usize {
-    let (x0, x1) = (width / 6, width * 99 / 100);
-    let (y0, y1) = (height / 18, height * 3 / 4);
-    before
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(after.as_chunks::<4>().0)
-        .enumerate()
-        .filter(|&(index, (a, b))| {
-            let (x, y) = (index as u32 % width, index as u32 / width);
-            (x0..x1).contains(&x)
-                && (y0..y1).contains(&y)
-                && (0..3).map(|c| u32::from(a[c].abs_diff(b[c]))).sum::<u32>() > 60
-        })
-        .count()
+fn changed_near(
+    before: &[u8],
+    after: &[u8],
+    [width, height]: [u32; 2],
+    center: [u32; 2],
+    radius: i32,
+) -> usize {
+    let [cx, cy] = [center[0] as i32, center[1] as i32];
+    let x0 = (cx - radius).max(0) as u32;
+    let x1 = (cx + radius).min(width as i32) as u32;
+    let y0 = (cy - radius).max(0) as u32;
+    let y1 = (cy + radius).min(height as i32) as u32;
+    let mut count = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let dx = x as i32 - cx;
+            let dy = y as i32 - cy;
+            if dx * dx + dy * dy > radius * radius {
+                continue;
+            }
+            let idx = 4 * (y as usize * width as usize + x as usize);
+            if (0..3).any(|c| after[idx + c].abs_diff(before[idx + c]) > 24) {
+                count += 1;
+            }
+        }
+    }
+    count
 }
 
 #[test]
@@ -28,6 +42,8 @@ fn a_fissure_rises_with_its_sounds_and_sinks_again() {
     let mut duel = Duel::alone(HeroId::EARTHSHAKER);
     duel.ticks(30);
     duel.screen.forget();
+    let origin = duel.read(duel.own(), |unit| unit.pos);
+    let fissure_mid = origin + Vec2::from_ints(350, 0);
     let before = duel.screen.picture();
 
     duel.cast("earthshaker_fissure", Aim::Ground([700, 0]));
@@ -41,7 +57,13 @@ fn a_fissure_rises_with_its_sounds_and_sinks_again() {
     }
     duel.ticks(10);
     let risen = duel.screen.picture();
-    let changed = changed_world_pixels(&before, &risen, duel.screen.size);
+    let center = duel
+        .screen
+        .presenter
+        .client()
+        .pixel_of(at(duel.screen.now), fissure_mid, 0)
+        .expect("fissure middle on screen");
+    let changed = changed_near(&before, &risen, duel.screen.size, center, 90);
 
     duel.expect_heard(&[
         ("Hero_EarthShaker.Fissure", 1),
@@ -60,7 +82,7 @@ fn a_fissure_rises_with_its_sounds_and_sinks_again() {
     expect(
         (rises, changed > 1_000, sinks),
         Expected::contract(
-            "Fissure draws visibly on the ground and sinks after its duration",
+            "Fissure draws visibly along its center on the ground and sinks after its duration",
             (true, true, true),
         ),
     );

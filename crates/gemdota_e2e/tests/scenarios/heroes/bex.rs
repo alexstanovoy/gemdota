@@ -13,6 +13,24 @@ fn effect_drawn(effect: &EffectSnapshot) -> u32 {
     effect.draws.iter().map(|draw| draw.count).sum()
 }
 
+fn changed_world_pixels(before: &[u8], after: &[u8], [width, height]: [u32; 2]) -> usize {
+    let (x0, x1) = (width / 6, width * 99 / 100);
+    let (y0, y1) = (height / 18, height * 3 / 4);
+    before
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(after.as_chunks::<4>().0)
+        .enumerate()
+        .filter(|&(index, (a, b))| {
+            let (x, y) = (index as u32 % width, index as u32 / width);
+            (x0..x1).contains(&x)
+                && (y0..y1).contains(&y)
+                && (0..3).any(|c| a[c].abs_diff(b[c]) > 24)
+        })
+        .count()
+}
+
 fn sequences_of(duel: &Duel, template: &str) -> Vec<String> {
     let cast = duel.screen.presenter.client().cast();
     duel.units(|unit| {
@@ -29,6 +47,21 @@ fn sequences_of(duel: &Duel, template: &str) -> Vec<String> {
 #[test]
 #[ignore = "red: GD-G03-001: a Tendril strikes without a swing animation and without windup or impact sounds"]
 fn a_tendril_swings_and_is_heard_as_it_strikes() {
+    let idle_frames: Vec<Vec<u8>> = {
+        let mut idle = Duel::against(bex(), HeroId::AXE, [350, -60]);
+        idle.cheat(Cheat::ToggleUpgrade { scepter: true });
+        idle.ticks(10);
+        idle.screen.forget();
+        let mut frames = Vec::with_capacity(10);
+        for tick in 1..=120 {
+            idle.ticks(1);
+            if tick % 12 == 0 {
+                frames.push(idle.screen.picture());
+            }
+        }
+        frames
+    };
+
     let mut duel = Duel::against(bex(), HeroId::AXE, [350, -60]);
     duel.cheat(Cheat::ToggleUpgrade { scepter: true });
     duel.ticks(10);
@@ -36,10 +69,21 @@ fn a_tendril_swings_and_is_heard_as_it_strikes() {
 
     duel.cast("bex_tendril", Aim::Ground([200, -60]));
     let mut strike_drawn = false;
+    let mut peak_changed = 0;
+    let mut sample_idx = 0;
     let mut sequences = Vec::new();
-    for _ in 0..120 {
+    for tick in 1..=120 {
         duel.ticks(1);
         strike_drawn |= duel.screen.drawn("bex_tendril_strike.vpcf") > 0;
+        if tick % 12 == 0 {
+            let now = duel.screen.picture();
+            peak_changed = peak_changed.max(changed_world_pixels(
+                &idle_frames[sample_idx],
+                &now,
+                duel.screen.size,
+            ));
+            sample_idx += 1;
+        }
         for seq in sequences_of(&duel, "npc_dota_bex_tendril") {
             if sequences.last().is_none_or(|last| last != &seq) {
                 sequences.push(seq);
@@ -50,12 +94,13 @@ fn a_tendril_swings_and_is_heard_as_it_strikes() {
     expect(
         (
             strike_drawn,
+            peak_changed > 2_000,
             duel.screen.peak() > 0.05,
             duel.screen.heard("Hero_Bex.Tendril.Cast") > 0,
         ),
         Expected::contract(
-            "the tendril strikes visually and its cast is heard aloud",
-            (true, true, true),
+            "the tendril strikes visibly on screen relative to idle and its cast is heard aloud",
+            (true, true, true, true),
         ),
     );
     let swung = sequences.iter().any(|name| !name.contains("idle"));
@@ -75,29 +120,53 @@ fn a_tendril_swings_and_is_heard_as_it_strikes() {
 #[test]
 #[ignore = "red: GD-G03-002: Cosmic Horrors lands without its impact splash or impact/spawn sounds"]
 fn a_glob_of_horrors_splashes_and_is_heard_where_it_lands() {
+    let idle_frames: Vec<Vec<u8>> = {
+        let mut idle = Duel::against(bex(), HeroId::AXE, [350, -60]);
+        let mut frames = Vec::with_capacity(5);
+        for tick in 1..=75 {
+            idle.ticks(1);
+            if tick % 15 == 0 {
+                frames.push(idle.screen.picture());
+            }
+        }
+        frames
+    };
+
     let mut duel = Duel::against(bex(), HeroId::AXE, [350, -60]);
     duel.cast("bex_cosmic_horrors", Aim::UnderFoe);
 
     let mut projectile = false;
     let mut impact = false;
     let mut horror_seen = false;
-    for _ in 0..75 {
+    let mut peak_changed = 0;
+    let mut sample_idx = 0;
+    for tick in 1..=75 {
         duel.ticks(1);
         projectile |= duel.screen.drawn("bex_cosmic_horrors_projectile.vpcf") > 0;
         impact |= duel.screen.drawn("bex_cosmic_horrors_impact.vpcf") > 0;
         horror_seen |= !sequences_of(&duel, "npc_dota_bex_cosmic_horror").is_empty();
+        if tick % 15 == 0 {
+            let now = duel.screen.picture();
+            peak_changed = peak_changed.max(changed_world_pixels(
+                &idle_frames[sample_idx],
+                &now,
+                duel.screen.size,
+            ));
+            sample_idx += 1;
+        }
     }
 
     expect(
         (
             projectile,
             horror_seen,
+            peak_changed > 2_000,
             duel.screen.peak() > 0.05,
             duel.screen.heard("Hero_Bex.CosmicHorrors.Cast") > 0,
         ),
         Expected::contract(
-            "the glob flies, spawns a horror, and its cast is heard aloud",
-            (true, true, true, true),
+            "the glob flies, spawns a horror visibly on screen relative to idle, and its cast is heard aloud",
+            (true, true, true, true, true),
         ),
     );
     let silent: Vec<_> = [

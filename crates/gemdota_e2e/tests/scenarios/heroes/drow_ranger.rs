@@ -35,8 +35,7 @@ fn rest(duel: &mut Duel) {
     duel.screen.forget();
 }
 
-#[test]
-fn drow_casts_are_seen_and_heard() {
+fn drow_duel() -> Duel {
     let mut duel = Duel::against(HeroId::DROW_RANGER, HeroId::AXE, [450, 0]);
     let foe = duel.foe.expect("a foe");
     duel.cheat(Cheat::Control {
@@ -45,6 +44,24 @@ fn drow_casts_are_seen_and_heard() {
         ticks: ModifierTicks::new(3_000).expect("valid ticks"),
     });
     duel.screen.order(Action::Hold);
+    rest(&mut duel);
+    duel
+}
+
+#[test]
+fn drow_casts_are_seen_and_heard() {
+    let sample_ticks = [4usize, 14, 18, 24, 60];
+    let idle_frames: Vec<Vec<u8>> = {
+        let mut idle = drow_duel();
+        let mut frames = Vec::with_capacity(sample_ticks.len());
+        for tick in 1..=60 {
+            idle.ticks(1);
+            if sample_ticks.contains(&tick) {
+                frames.push(idle.screen.picture());
+            }
+        }
+        frames
+    };
 
     let casts = [
         (
@@ -67,24 +84,28 @@ fn drow_casts_are_seen_and_heard() {
         ),
     ];
     for (ability, aim, system, sound) in casts {
-        rest(&mut duel);
-        let before = duel.screen.picture();
+        let mut duel = drow_duel();
         duel.cast(ability, aim);
         let mut peak_drawn = 0;
         let mut peak_changed = 0;
+        let mut sample_idx = 0;
         for tick in 1..=60 {
             duel.ticks(1);
             peak_drawn = peak_drawn.max(duel.screen.drawn(system));
-            if [4, 14, 18, 24, 60].contains(&tick) {
+            if sample_ticks.contains(&tick) {
                 let now = duel.screen.picture();
-                peak_changed =
-                    peak_changed.max(changed_world_pixels(&before, &now, duel.screen.size));
+                peak_changed = peak_changed.max(changed_world_pixels(
+                    &idle_frames[sample_idx],
+                    &now,
+                    duel.screen.size,
+                ));
+                sample_idx += 1;
             }
         }
         expect(
             (ability, peak_drawn > 50, peak_changed > 500),
             Expected::contract(
-                "the spell draws its system visibly on screen",
+                "the spell draws its system visibly on screen relative to an identical no-cast baseline",
                 (ability, true, true),
             ),
         );

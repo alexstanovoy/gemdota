@@ -50,10 +50,27 @@ fn rest(duel: &mut Duel) {
     duel.screen.forget();
 }
 
-#[test]
-fn doom_casts_are_seen_and_heard() {
+fn doom_duel() -> Duel {
     let mut duel = Duel::against(HeroId::DOOM_BRINGER, HeroId::AXE, [300, 0]);
     duel.screen.order(Action::Hold);
+    rest(&mut duel);
+    duel
+}
+
+#[test]
+fn doom_casts_are_seen_and_heard() {
+    let sample_ticks = [4usize, 14, 24, 45, 90];
+    let idle_frames: Vec<Vec<u8>> = {
+        let mut idle = doom_duel();
+        let mut frames = Vec::with_capacity(sample_ticks.len());
+        for tick in 1..=90 {
+            idle.ticks(1);
+            if sample_ticks.contains(&tick) {
+                frames.push(idle.screen.picture());
+            }
+        }
+        frames
+    };
 
     let casts = [
         (
@@ -76,24 +93,28 @@ fn doom_casts_are_seen_and_heard() {
         ),
     ];
     for (ability, aim, system, sound) in casts {
-        rest(&mut duel);
-        let before = duel.screen.picture();
+        let mut duel = doom_duel();
         duel.cast(ability, aim);
         let mut peak_drawn = 0;
         let mut peak_changed = 0;
+        let mut sample_idx = 0;
         for tick in 1..=90 {
             duel.ticks(1);
             peak_drawn = peak_drawn.max(duel.screen.drawn(system));
-            if [4, 14, 24, 45, 90].contains(&tick) {
+            if sample_ticks.contains(&tick) {
                 let now = duel.screen.picture();
-                peak_changed =
-                    peak_changed.max(changed_world_pixels(&before, &now, duel.screen.size));
+                peak_changed = peak_changed.max(changed_world_pixels(
+                    &idle_frames[sample_idx],
+                    &now,
+                    duel.screen.size,
+                ));
+                sample_idx += 1;
             }
         }
         expect(
             (ability, peak_drawn > 50, peak_changed > 1_000),
             Expected::contract(
-                "the spell draws its system visibly on screen",
+                "the spell draws its system visibly on screen relative to an identical no-cast baseline",
                 (ability, true, true),
             ),
         );
@@ -210,7 +231,7 @@ fn an_infernal_blade_bashes() {
 }
 
 #[test]
-#[ignore = "red: GD-G06-027: Aghanim's Scepter Doom lays no aura ring around the doomed target or doom on nearby enemies"]
+#[ignore = "red: GD-G06-027: Aghanim's Scepter Doom draws no doom_bringer_doom_aura ring around the doomed target"]
 fn a_scepter_doom_lies_about_the_doomed() {
     let mut duel = Duel::against(HeroId::DOOM_BRINGER, HeroId::AXE, [300, 0]);
     let foe = duel.foe.expect("a foe");

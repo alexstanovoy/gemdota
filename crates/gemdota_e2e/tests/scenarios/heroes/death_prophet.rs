@@ -48,10 +48,27 @@ fn rest(duel: &mut Duel) {
     duel.screen.forget();
 }
 
-#[test]
-fn death_prophet_casts_are_seen_and_heard() {
+fn death_prophet_duel() -> Duel {
     let mut duel = Duel::against(HeroId::DEATH_PROPHET, HeroId::AXE, [450, 0]);
     duel.screen.order(Action::Hold);
+    rest(&mut duel);
+    duel
+}
+
+#[test]
+fn death_prophet_casts_are_seen_and_heard() {
+    let sample_ticks = [4usize, 12, 16, 24, 90];
+    let idle_frames: Vec<Vec<u8>> = {
+        let mut idle = death_prophet_duel();
+        let mut frames = Vec::with_capacity(sample_ticks.len());
+        for tick in 1..=90 {
+            idle.ticks(1);
+            if sample_ticks.contains(&tick) {
+                frames.push(idle.screen.picture());
+            }
+        }
+        frames
+    };
 
     let casts = [
         (
@@ -74,24 +91,28 @@ fn death_prophet_casts_are_seen_and_heard() {
         ),
     ];
     for (ability, aim, system, sound) in casts {
-        rest(&mut duel);
-        let before = duel.screen.picture();
+        let mut duel = death_prophet_duel();
         duel.cast(ability, aim);
         let mut peak_drawn = 0;
         let mut peak_changed = 0;
+        let mut sample_idx = 0;
         for tick in 1..=90 {
             duel.ticks(1);
             peak_drawn = peak_drawn.max(duel.screen.drawn(system));
-            if [4, 12, 16, 24, 90].contains(&tick) {
+            if sample_ticks.contains(&tick) {
                 let now = duel.screen.picture();
-                peak_changed =
-                    peak_changed.max(changed_world_pixels(&before, &now, duel.screen.size));
+                peak_changed = peak_changed.max(changed_world_pixels(
+                    &idle_frames[sample_idx],
+                    &now,
+                    duel.screen.size,
+                ));
+                sample_idx += 1;
             }
         }
         expect(
             (ability, peak_drawn > 20, peak_changed > 2_000),
             Expected::contract(
-                "the spell draws its particle system visibly on screen",
+                "the spell draws its particle system visibly on screen relative to an identical no-cast baseline",
                 (ability, true, true),
             ),
         );
@@ -108,13 +129,29 @@ fn exorcism_shows_its_spirits_and_keeps_their_loop_going() {
     duel.screen.forget();
 
     let own = duel.own();
+    let rank = duel
+        .read(own, |unit| {
+            unit.abilities
+                .iter()
+                .find(|ability| ability.id.key() == Some("death_prophet_exorcism"))
+                .and_then(|ability| ability.level)
+        })
+        .expect("Exorcism is learned");
+    let spirits_value = dotaoss_core::ability_data("death_prophet_exorcism")
+        .expect("Exorcism ability data")
+        .value("spirits");
+    let expected_spirits = spirits_value.levels[(rank as usize)
+        .saturating_sub(1)
+        .min(spirits_value.levels.len() - 1)]
+    .int() as usize;
+
     duel.cast("death_prophet_exorcism", Aim::Nobody);
 
     let mut checkpoints = Vec::new();
     let mut spots_by_check = Vec::new();
-    for tick in 1..=120 {
+    for tick in 1..=300 {
         duel.ticks(1);
-        if [45, 70, 120].contains(&tick) {
+        if [240, 270, 300].contains(&tick) {
             let spirits: Vec<_> = duel
                 .screen
                 .effects("spirit_")
@@ -136,13 +173,15 @@ fn exorcism_shows_its_spirits_and_keeps_their_loop_going() {
                 .is_some_and(|def| def.key == "modifier_death_prophet_exorcism")
         })
     });
-    let all_have_spirits = checkpoints.iter().all(|&count| count >= 8);
+    let all_have_spirits = checkpoints.iter().all(|&count| count == expected_spirits);
     let spirits_moved = spots_by_check.len() >= 2
         && !spots_by_check[0].is_empty()
         && spots_by_check[0] != spots_by_check[1];
     expect(
         (
             is_on,
+            expected_spirits,
+            checkpoints,
             all_have_spirits,
             spirits_moved,
             duel.screen.heard("Hero_DeathProphet.Exorcism.Cast"),
@@ -150,8 +189,43 @@ fn exorcism_shows_its_spirits_and_keeps_their_loop_going() {
             duel.screen.peak() > 0.05,
         ),
         Expected::contract(
-            "Exorcism is active, its spirits draw and move across frames, and cast and loop both sound once",
-            (true, true, true, 1, 1, true),
+            "Exorcism is active, all script-level spirits draw and move across frames, and cast and loop both sound once",
+            (
+                true,
+                expected_spirits,
+                vec![expected_spirits; 3],
+                true,
+                true,
+                1,
+                1,
+                true,
+            ),
+        ),
+    );
+
+    let mut ended = false;
+    for _ in 0..130 {
+        let still_on = duel.read(own, |unit| {
+            unit.effects.iter().any(|effect| {
+                dotaoss_core::effect_def(effect.id)
+                    .is_some_and(|def| def.key == "modifier_death_prophet_exorcism")
+            })
+        });
+        if !still_on {
+            ended = true;
+            break;
+        }
+        duel.ticks(10);
+    }
+    duel.ticks(15);
+    duel.screen.forget();
+    duel.ticks(30);
+    let after_peak = duel.screen.peak();
+    expect(
+        (ended, after_peak, after_peak < 0.01),
+        Expected::contract(
+            "the Exorcism loop ends when modifier_death_prophet_exorcism ends",
+            (true, after_peak, true),
         ),
     );
 }

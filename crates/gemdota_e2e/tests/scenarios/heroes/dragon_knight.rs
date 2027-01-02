@@ -37,26 +37,49 @@ fn rest(duel: &mut Duel) {
 
 #[test]
 fn dragon_knight_breathes_fire_as_a_man() {
+    let sample_ticks = [4usize, 12, 16, 24, 90];
+    let idle_frames: Vec<Vec<u8>> = {
+        let mut idle = Duel::against(HeroId::DRAGON_KNIGHT, HeroId::AXE, [350, 0]);
+        idle.screen.order(Action::Hold);
+        rest(&mut idle);
+        let mut frames = Vec::with_capacity(sample_ticks.len());
+        for tick in 1..=90 {
+            idle.ticks(1);
+            if sample_ticks.contains(&tick) {
+                frames.push(idle.screen.picture());
+            }
+        }
+        frames
+    };
+
     let mut duel = Duel::against(HeroId::DRAGON_KNIGHT, HeroId::AXE, [350, 0]);
     duel.screen.order(Action::Hold);
     rest(&mut duel);
 
-    let before = duel.screen.picture();
     duel.cast("dragon_knight_breathe_fire", Aim::UnderFoe);
     let mut peak_drawn = 0;
     let mut peak_changed = 0;
+    let mut sample_idx = 0;
     for tick in 1..=90 {
         duel.ticks(1);
         peak_drawn = peak_drawn.max(duel.screen.drawn("dragon_knight_breathe_fire"));
-        if [4, 12, 16, 24, 90].contains(&tick) {
+        if sample_ticks.contains(&tick) {
             let now = duel.screen.picture();
-            peak_changed = peak_changed.max(changed_world_pixels(&before, &now, duel.screen.size));
+            peak_changed = peak_changed.max(changed_world_pixels(
+                &idle_frames[sample_idx],
+                &now,
+                duel.screen.size,
+            ));
+            sample_idx += 1;
         }
     }
 
     expect(
         (peak_drawn > 50, peak_changed > 5_000),
-        Expected::contract("Breathe Fire draws visibly on screen", (true, true)),
+        Expected::contract(
+            "Breathe Fire draws visibly on screen relative to an identical no-cast baseline",
+            (true, true),
+        ),
     );
     duel.expect_heard(&[("Hero_DragonKnight.BreathFire", 1)]);
 }
