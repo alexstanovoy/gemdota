@@ -449,3 +449,61 @@ fn a_tick_on_which_nothing_happens_copies_nothing() {
     let forgets = step([(23, 6), (24, 6)], &[]);
     assert_eq!(forgets, [false, true], "the cast is two seconds ago");
 }
+
+#[test]
+fn two_effects_with_different_ids_and_the_same_key_are_told_apart() {
+    let first = EffectView {
+        id: EffectId(5),
+        ..effect(1, Some(2), None)
+    };
+    let second = EffectView {
+        id: EffectId(6),
+        ..effect(1, None, None)
+    };
+    let ticks = vec![
+        (
+            vec![UnitView {
+                effects: vec![first],
+                ..unit(1)
+            }],
+            vec![],
+        ),
+        (
+            vec![UnitView {
+                effects: vec![first, second],
+                ..unit(1)
+            }],
+            vec![],
+        ),
+        (
+            vec![UnitView {
+                effects: vec![second],
+                ..unit(1)
+            }],
+            vec![],
+        ),
+    ];
+    let moments = recorded(ticks);
+    let changes: Vec<_> = moments
+        .changes()
+        .map(|(u, c, at)| (u, c.effect, c.before, c.after, at / TICK_MICROS))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (id(1), EffectId(6), None, Some(0), 1),
+            (id(1), EffectId(5), Some(2), None, 2),
+        ]
+    );
+    let acts: Vec<_> = moments
+        .of(id(1))
+        .map(|(m, at)| (m, at / TICK_MICROS))
+        .collect();
+    assert_eq!(
+        acts,
+        [
+            (Moment::Gained(EffectId(6)), 1),
+            (Moment::Lost(EffectId(5)), 2),
+        ]
+    );
+}

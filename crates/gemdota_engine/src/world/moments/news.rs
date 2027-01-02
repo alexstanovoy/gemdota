@@ -2,8 +2,8 @@
 use super::{CHANGE_KEPT_MICROS, Changed, EffectChange, Entry, Log, Moment};
 use alloc::{collections::BTreeSet, vec::Vec};
 use dotaoss_proto::{
-    ActionPhase, Beat, CooldownView, EntityId, EventKind, Inflictor, TickRate, UnitActionView,
-    UnitView, WorldView,
+    ActionPhase, Beat, CooldownView, EffectView, EntityId, EventKind, Inflictor, TickRate,
+    UnitActionView, UnitView, WorldView,
 };
 
 /// What a tick adds to the log.
@@ -124,11 +124,11 @@ impl News {
         }
         let had = last.map_or(&[][..], |last| &last.effects);
         for worn in had {
-            let still = unit.effects.iter().find(|still| still.key == worn.key);
+            let still = unit.effects.iter().find(|still| same_effect(still, worn));
             self.change(unit.id, EffectChange::between(Some(worn), still), tick.now);
         }
         for worn in &unit.effects {
-            if had.iter().any(|had| had.key == worn.key) {
+            if had.iter().any(|had| same_effect(had, worn)) {
                 continue;
             }
             // Of one on a unit that has just come into view its own clock tells since when. One
@@ -167,7 +167,7 @@ impl News {
             }
         }
         for worn in unit.effects.iter().filter(|worn| worn.time.is_none()) {
-            if !last.effects.iter().any(|had| had.key == worn.key) {
+            if !last.effects.iter().any(|had| same_effect(had, worn)) {
                 self.put(unit.id, Moment::Gained(worn.id), tick.now);
             }
         }
@@ -216,6 +216,11 @@ fn wound_up(
     let beats = Beat::PER_TICK * u64::from(rate.per_second());
     let gone = u128::from(last.phase_zero.until(view.tick)) * 1_000_000 / u128::from(beats.max(1));
     is_it.then_some(i64::try_from(gone).ok()?)
+}
+
+/// Whether two effect views identify the same instance on a unit: `key` is unique per `EffectId`.
+fn same_effect(a: &EffectView, b: &EffectView) -> bool {
+    (a.id, a.key) == (b.id, b.key)
 }
 
 fn took_effect(event: &EventKind) -> Option<(EntityId, Inflictor)> {
