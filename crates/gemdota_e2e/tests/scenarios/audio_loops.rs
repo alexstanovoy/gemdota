@@ -1,21 +1,27 @@
 //! What goes round and round for as long as something lasts: whether it starts with that, where it
 //! is heard, and whether it ends with that and with nothing else.
-use super::audio_casts::{Aim, Duel, stock};
+use super::{
+    audio_casts::{Aim, Duel, stock},
+    sounds::ear::{Ear, times as ear_times},
+};
 use dotaoss_proto::{
-    AbilityId, Angle, EffectId, EffectView, EntityId, Fixed, GroundZoneView, HeroId, Inflictor,
-    ItemId, ProjectileView, Team, Tick, Ticks, Vec2, WorldView,
+    AbilityId, AbilitySlot, Angle, Cheat, EffectId, EffectView, EntityId, Fixed, GroundZoneView,
+    HeroId, Inflictor, ItemId, ProjectileView, Target, Team, Tick, Ticks, Vec2, WorldView,
 };
+use gemdota_assets::Cache;
 use gemdota_audio::{
-    Action, Audience, Definition, End, Epoch, Listener, Media, Perspective, Point, Sample, Seed,
-    SoundBank, Source, Trigger, VoiceId,
+    Action, Audience, AudioGains, Definition, End, Epoch, Listener, Media, Perspective, Point,
+    Sample, Seed, SoundBank, Source, Trigger, VoiceId,
 };
-use gemdota_engine::api::{ClientApp, Clock, Duration, Instant, Soundtrack, TerrainGrid, TickRate};
+use gemdota_engine::api::{
+    Action as Order, ClientApp, Clock, Duration, Instant, Soundtrack, TerrainGrid, TickRate,
+};
 use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_live_seat};
-use gemdota_testkit::{Client, Expected, Manual, Server, expect};
+use gemdota_testkit::{Client, Expected, Manual, Server, expect, resolve_dota_dir};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        Mutex, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
     thread,
@@ -937,7 +943,7 @@ const TO_THE_END: u64 = 1200;
 
 pub(super) struct Course {
     hero: HeroId,
-    holds: Option<&'static str>,
+    holds: Vec<&'static str>,
     orders: Vec<(u64, &'static str, Aim)>,
     sounds: Vec<&'static str>,
 }
@@ -949,10 +955,9 @@ pub(super) fn courses(table: &'static str) -> impl Iterator<Item = Course> {
         let [hero, orders, sounds] = parts[..] else {
             panic!("{line}")
         };
-        let (hero, holds) = match hero.split_once('+') {
-            Some((hero, item)) => (hero, Some(item)),
-            None => (hero, None),
-        };
+        let mut hero_parts = hero.split('+');
+        let hero = hero_parts.next().expect("a hero");
+        let holds: Vec<&'static str> = hero_parts.collect();
         let key = format!("npc_dota_hero_{hero}");
         let order = |order: &'static str| {
             let words: Vec<&str> = order.split(' ').collect();
@@ -964,6 +969,7 @@ pub(super) fn courses(table: &'static str) -> impl Iterator<Item = Course> {
                 "foe" => Aim::Foe,
                 "own" => Aim::Own,
                 "ground" => Aim::Ground,
+                "feet" => Aim::Feet,
                 "there" => Aim::There,
                 _ => panic!("{order}"),
             };
@@ -986,8 +992,8 @@ pub(super) fn run(
     ticks: u64,
 ) -> (Vec<(&'static str, usize)>, Vec<String>) {
     let keys = course.orders.iter().map(|(_, key, _)| *key);
-    let keys: Vec<&str> = keys.chain(course.holds).collect();
-    let mut duel = Duel::new(course.hero, &keys);
+    let keys: Vec<&str> = keys.chain(course.holds.iter().copied()).collect();
+    let mut duel = Duel::with_sounds(course.hero, &keys, &course.sounds);
     let ((started, _), endless) = duel.listen(listens, ticks, &course.orders);
     let times = |name: &str| started.iter().filter(|started| *started == name).count();
     let sounds = course.sounds.iter().map(|name| (*name, times(name)));
@@ -1169,5 +1175,243 @@ fn enigma_black_hole_channel_loop_and_stop_are_audible() {
             "Black Hole plays its audible channel loop and its stop cue when channeling ends",
             (true, true, true, Vec::<String>::new()),
         ),
+    );
+}
+
+/// A line of [`COURSES`] that is a test of its own, for it has a mark of its own.
+#[track_caller]
+fn course(line: &'static str) {
+    let parsed = courses(line).next().expect(line);
+    let (times, endless) = run(&parsed, 0, TO_THE_END);
+    let expected: Vec<(&'static str, usize)> = parsed.sounds.iter().map(|s| (*s, 1)).collect();
+    expect(
+        (times, endless),
+        Expected::contract(
+            "each starts once, and nothing goes on at the end",
+            (expected, Vec::new()),
+        ),
+    );
+}
+
+/// Like [`course`], when a spell starts both once-only loops/stops and repeated blows/ticks.
+#[track_caller]
+fn course_with_ticks(line: &'static str, repeated: &[&'static str]) {
+    let parsed = courses(line).next().expect(line);
+    let keys: Vec<&str> = parsed
+        .orders
+        .iter()
+        .map(|(_, key, _)| *key)
+        .chain(parsed.holds.iter().copied())
+        .collect();
+    let extra: Vec<&str> = parsed
+        .sounds
+        .iter()
+        .copied()
+        .chain(repeated.iter().copied())
+        .collect();
+    let mut duel = Duel::with_sounds(parsed.hero, &keys, &extra);
+    let ((started, _), endless) = duel.listen(0, TO_THE_END, &parsed.orders);
+    let count = |name: &str| started.iter().filter(|s| s.as_str() == name).count();
+    let once: Vec<(&str, usize)> = parsed.sounds.iter().map(|s| (*s, count(s))).collect();
+    let ticks: Vec<(&str, bool)> = repeated.iter().map(|s| (*s, count(s) >= 1)).collect();
+    expect(
+        (once, ticks, endless),
+        Expected::contract(
+            "the loop starts once and ends cleanly, and each repeated sound fires",
+            (
+                parsed.sounds.iter().map(|s| (*s, 1)).collect(),
+                repeated.iter().map(|s| (*s, true)).collect(),
+                Vec::new(),
+            ),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G06-016: animation sound markers on form models such as Elder Dragon wings are not bound"]
+fn a_dragon_is_heard_to_beat_its_wings() {
+    static ROSTER: OnceLock<gemdota_cooker::pack_cache::Roster> = OnceLock::new();
+    let roster = ROSTER.get_or_init(|| {
+        gemdota_cooker::pack_cache::roster(resolve_dota_dir()).expect("the pack of all heroes")
+    });
+    let cache = Cache::new(&roster.directory);
+    let pack = Arc::new(cache.open_current().expect("open the roster pack"));
+    let mut ear = Ear::before(Arc::clone(&pack));
+    ear.client.set_audio_gains(AudioGains {
+        music: 0,
+        ..AudioGains::UNITY
+    });
+    let at = ear.now();
+    ear.client
+        .launch_demo(at, HeroId::DRAGON_KNIGHT)
+        .expect("launch the demo");
+    ear.fetch(&cache, &pack);
+    ear.cheat(Cheat::Levels { count: 29 });
+    ear.cheat(Cheat::MaxAbilities);
+    ear.cheat(Cheat::Wtf { on: true });
+    let form = AbilityId::from_key("dragon_knight_elder_dragon_form").expect("form");
+    let hero = ear.hero();
+    let slot = hero
+        .abilities
+        .iter()
+        .position(|a| a.id == form)
+        .expect("has elder dragon form");
+    ear.order(Order::Cast(
+        AbilitySlot::new(slot as u8).expect("slot"),
+        Target::None,
+    ));
+    ear.fetch(&cache, &pack);
+    ear.frames(60);
+    ear.forget();
+    for _ in 0..120 {
+        ear.fetch(&cache, &pack);
+        ear.frame();
+    }
+    let wings = ear_times(&ear.heard, "Hero_DragonKnight.Wings");
+    expect(
+        (wings > 1, ear.peak > 0.05),
+        Expected::contract(
+            "the dragon beats its wings aloud while idling",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-019: Ancestral Spirit omits its Loop, Damage, and Buff sounds"]
+fn the_ancestral_spirit_is_heard_all_the_while() {
+    course_with_ticks(
+        "elder_titan: 1 elder_titan_ancestral_spirit there, 90 elder_titan_return_spirit nobody: Hero_ElderTitan.AncestralSpirit.Loop Hero_ElderTitan.AncestralSpirit.Buff",
+        &["Hero_ElderTitan.AncestralSpirit.Damage"],
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-003: Flame Guard plays no crackling loop while burning"]
+fn a_flame_guard_crackles_for_as_long_as_it_burns() {
+    course("ember_spirit: 1 ember_spirit_flame_guard nobody: Hero_EmberSpirit.FlameGuard.Loop");
+}
+
+#[test]
+#[ignore = "red: GD-G09-001: Blade Fury omits its BladeFuryStart loop and BladeFuryStop end sound"]
+fn juggernaut_blade_fury_hums_while_he_spins_and_ends_with_its_own_sound() {
+    course(
+        "juggernaut: 1 juggernaut_blade_fury nobody: Hero_Juggernaut.BladeFuryStart Hero_Juggernaut.BladeFuryStop",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-035: Healing Ward omits its Loop and Stop sounds"]
+fn juggernaut_healing_ward_hums_while_it_stands_and_ends_with_its_own_sound() {
+    course(
+        "juggernaut: 1 juggernaut_healing_ward ground: Hero_Juggernaut.HealingWard.Loop Hero_Juggernaut.HealingWard.Stop",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-003: Battery Assault omits its loop and repeated launch and impact sounds"]
+fn rattletrap_battery_assault_is_heard_as_long_as_it_fires() {
+    course_with_ticks(
+        "rattletrap: 1 rattletrap_battery_assault nobody: Hero_Rattletrap.Battery_Assault",
+        &[
+            "Hero_Rattletrap.Battery_Assault_Launch",
+            "Hero_Rattletrap.Battery_Assault_Impact",
+        ],
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G18-003: Static Link omits its loop and end sound"]
+fn razor_static_link_hums_for_as_long_as_it_holds() {
+    course("razor: 1 razor_static_link foe: Ability.static.loop Ability.static.end");
+}
+
+#[test]
+#[ignore = "red: GD-G18-004: Eye of the Storm omits its loop, lightning cracks, and end sound"]
+fn razor_eye_of_the_storm_rumbles_and_its_lightning_cracks() {
+    course_with_ticks(
+        "razor: 1 razor_eye_of_the_storm nobody: Hero_Razor.Storm.Loop Hero_Razor.StormEnd",
+        &["Hero_razor.lightning"],
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G19-001: Shackles plays no loop while holding its victim"]
+fn shackles_hum_for_as_long_as_they_hold() {
+    course("shadow_shaman: 1 shadow_shaman_shackles foe: Hero_ShadowShaman.Shackles");
+}
+
+#[test]
+#[ignore = "red: GD-G21-009: Electric Vortex plays no loop while pulling"]
+fn electric_vortex_is_heard_for_as_long_as_it_pulls() {
+    course("storm_spirit: 1 storm_spirit_electric_vortex foe: Hero_StormSpirit.ElectricVortex");
+}
+
+#[test]
+#[ignore = "red: GD-G22-012: Dead in the Water plays no drag loop"]
+fn dragged_anchor_is_heard() {
+    course(
+        "tidehunter+item_aghanims_shard: 1 tidehunter_dead_in_the_water foe: Hero_Tidehunter.DeadInTheWater.Drag",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-037: Aether Remnant plays no spawn loop and Resonant Pulse plays no hit sound"]
+fn the_remnant_hums_and_the_pulse_is_heard_to_hit() {
+    let mut duel = Duel::with_sounds(
+        HeroId::VOID_SPIRIT,
+        &["void_spirit_resonant_pulse", "void_spirit_aether_remnant"],
+        &[
+            "Hero_VoidSpirit.Pulse.Target",
+            "Hero_VoidSpirit.AetherRemnant.Spawn_lp",
+        ],
+    );
+    let ((started, loud), endless) = duel.listen(
+        0,
+        700,
+        &[
+            (1, "void_spirit_resonant_pulse", Aim::Nobody),
+            (
+                30,
+                "void_spirit_aether_remnant",
+                Aim::Drag([-200, -100], [-500, -100]),
+            ),
+        ],
+    );
+    let count = |name: &str| started.iter().filter(|s| s.as_str() == name).count();
+    expect(
+        (
+            count("Hero_VoidSpirit.Pulse.Target") >= 1,
+            count("Hero_VoidSpirit.AetherRemnant.Spawn_lp"),
+            loud,
+            endless,
+        ),
+        Expected::contract(
+            "Resonant Pulse strikes aloud and Aether Remnant hums once until it ends",
+            (true, 1, true, Vec::new()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-038: Shadow Word plays no lasting whisper loop"]
+fn shadow_word_whispers_for_as_long_as_it_lasts() {
+    course("warlock: 1 warlock_shadow_word foe: Hero_Warlock.ShadowWord");
+}
+
+#[test]
+#[ignore = "red: GD-G25-009a: Maledict plays neither its loop nor its periodic burst ticks"]
+fn a_maledict_hums_on_its_victim_and_is_heard_as_it_bursts() {
+    course_with_ticks(
+        "witch_doctor: 1 witch_doctor_maledict there: Hero_WitchDoctor.Maledict_Loop",
+        &["Hero_WitchDoctor.Maledict_Tick"],
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-009b: Voodoo Restoration plays no loop while toggled on"]
+fn voodoo_restoration_hums_while_it_is_on() {
+    course(
+        "witch_doctor: 1 witch_doctor_voodoo_restoration nobody, 60 witch_doctor_voodoo_restoration nobody: Hero_WitchDoctor.Voodoo_Restoration.Loop",
     );
 }
