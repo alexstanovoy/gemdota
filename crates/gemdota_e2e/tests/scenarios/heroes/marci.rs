@@ -1,1 +1,179 @@
-//! What marci shows and sounds like.
+//! What Marci shows and sounds like.
+use super::super::duel::{Aim, Duel};
+use dotaoss_proto::{AbilitySlot, HeroId, Target, Vec2};
+use gemdota_engine::api::Action;
+use gemdota_testkit::{Expected, expect};
+
+fn against_axe(away: i32) -> Duel {
+    Duel::against(HeroId::MARCI, HeroId::AXE, [away, 0])
+}
+
+#[test]
+#[ignore = "red: GD-G12-002: Dispose landing impact and stun sounds are silent"]
+fn whom_a_grapple_throws_is_seen_and_heard_to_land() {
+    let mut duel = against_axe(200);
+    duel.cast("marci_grapple", Aim::Foe);
+    let (mut throw_drawn, mut land_drawn) = (0, 0);
+    for _ in 0..40 {
+        duel.ticks(1);
+        throw_drawn = throw_drawn.max(duel.screen.drawn("/marci_grapple.vpcf"));
+        land_drawn = land_drawn.max(duel.screen.drawn("/marci_dispose_land_aoe.vpcf"));
+    }
+    expect(
+        (throw_drawn > 0, land_drawn > 0),
+        Expected::contract(
+            "Dispose throw and landing shock wave are drawn",
+            (true, true),
+        ),
+    );
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_Marci.Grapple.Cast") > 0,
+            duel.screen.heard("Hero_Marci.Grapple.Target") > 0,
+        ),
+        Expected::contract(
+            "Dispose cast and target sounds are heard aloud",
+            (true, true, true),
+        ),
+    );
+    expect(
+        (
+            duel.screen.heard("Hero_Marci.Grapple.Impact") > 0,
+            duel.screen.heard("Hero_Marci.Grapple.Stun") > 0,
+        ),
+        Expected::contract("Dispose landing impact and stun are heard", (true, true)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G12-003: Rebound leap and landing blast and sounds are missing"]
+fn a_rebound_is_seen_and_heard_to_leap_and_to_land() {
+    let mut duel = against_axe(1500);
+    let ally = duel.summon(HeroId::LUNA, false, [-400, 0]);
+    duel.ticks(10);
+    duel.screen.forget();
+    let ally_pos = duel.read(ally, |unit| unit.pos);
+    let end = ally_pos + Vec2::from_ints(780, 0);
+    let slot = duel
+        .read(duel.own(), |unit| {
+            unit.abilities
+                .iter()
+                .position(|ab| ab.id.key() == Some("marci_companion_run"))
+        })
+        .expect("Marci has Rebound");
+    duel.screen.order(Action::Cast(
+        AbilitySlot::new(slot as u8).expect("valid slot"),
+        Target::VectorUnit { unit: ally, end },
+    ));
+    let (mut bounce_drawn, mut bounce_whole, mut impact_drawn) = (0, 0, 0);
+    for _ in 0..30 {
+        duel.ticks(1);
+        bounce_drawn = bounce_drawn.max(duel.screen.drawn("/marci_rebound_bounce.vpcf"));
+        bounce_whole = bounce_whole.max(duel.screen.drawn_whole("/marci_rebound_bounce.vpcf"));
+        impact_drawn = impact_drawn.max(duel.screen.drawn("/marci_rebound_bounce_impact.vpcf"));
+    }
+    expect(
+        bounce_drawn > 0,
+        Expected::contract("Rebound bounce is drawn", true),
+    );
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_Marci.Rebound.Cast") > 0,
+        ),
+        Expected::contract("Rebound cast is heard aloud", (true, true)),
+    );
+    expect(
+        (
+            duel.screen.heard("Hero_Marci.Rebound.Leap") > 0,
+            duel.screen.heard("Hero_Marci.Rebound.Ally") > 0,
+            duel.screen.heard("Hero_Marci.Rebound.Impact") > 0,
+            impact_drawn > 0,
+            bounce_whole > 0,
+        ),
+        Expected::contract(
+            "Rebound leap, ally, and landing blast are seen whole and heard",
+            (true, true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G12-004: Unleash final flurry pulse is seen but silent"]
+fn the_last_punch_of_an_unleash_is_seen_and_heard_to_pulse() {
+    let mut duel = against_axe(150);
+    duel.cast("marci_unleash", Aim::Nobody);
+    duel.ticks(20);
+    duel.screen.forget();
+    let foe = duel.foe.expect("a foe");
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    let mut pulse_drawn = 0;
+    for _ in 0..30 {
+        duel.ticks(1);
+        pulse_drawn = pulse_drawn.max(duel.screen.drawn("/marci_unleash_pulse.vpcf"));
+    }
+    expect(
+        pulse_drawn > 0,
+        Expected::contract("Unleash final pulse wave is drawn", true),
+    );
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_Marci.Flurry.Attack") > 0,
+        ),
+        Expected::contract("Unleash flurry punches are heard aloud", (true, true)),
+    );
+    expect(
+        duel.screen.heard("Hero_Marci.Unleash.Pulse") > 0,
+        Expected::contract("Unleash pulse sound is heard", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G12-016: Unleash flurry stack counter over Marci stays at zero"]
+fn the_count_over_an_unleashed_marci_tells_how_many_punches_are_left() {
+    let mut duel = against_axe(150);
+    let read_counter = |duel: &Duel| {
+        duel.screen
+            .effects("/marci_unleash_stack.vpcf")
+            .into_iter()
+            .next()
+            .map(|effect| {
+                let p = effect.points[1];
+                if p[1] > 0.0 {
+                    p[0].round() as i32 * 10 + p[1].round() as i32
+                } else {
+                    p[0].round() as i32
+                }
+            })
+    };
+    duel.cast("marci_unleash", Aim::Nobody);
+    duel.ticks(12);
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_Marci.Unleash.Cast") > 0,
+        ),
+        Expected::contract("Unleash cast is heard aloud", (true, true)),
+    );
+    let initial = read_counter(&duel).expect("the Unleash stack counter is live");
+    let foe = duel.foe.expect("a foe");
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    let mut after_punch = None;
+    for _ in 0..20 {
+        duel.ticks(1);
+        if duel.screen.heard("Hero_Marci.Flurry.Attack") > 0 {
+            after_punch = read_counter(&duel);
+            break;
+        }
+    }
+    let after = after_punch.unwrap_or(initial);
+    expect(
+        (initial, after, initial == 5 && after < initial),
+        Expected::contract(
+            "the counter starts at five punches and drops after a punch",
+            (initial, after, true),
+        ),
+    );
+}
