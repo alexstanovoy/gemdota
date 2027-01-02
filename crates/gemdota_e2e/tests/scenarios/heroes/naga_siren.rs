@@ -18,8 +18,10 @@ fn an_illusion_is_heard_as_it_is_seen_to_appear() {
     duel.screen.forget();
     duel.cast("naga_siren_mirror_image", Aim::Nobody);
     let mut flashes: BTreeMap<(i64, usize), u32> = BTreeMap::new();
+    let mut flash_whole = 0;
     for _ in 0..40 {
         duel.ticks(1);
+        flash_whole = flash_whole.max(duel.screen.drawn_whole("/illusion_created.vpcf"));
         let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
         for effect in duel.screen.effects("/illusion_created.vpcf") {
             let turn = turns.entry(effect.started_micros).or_default();
@@ -37,10 +39,10 @@ fn an_illusion_is_heard_as_it_is_seen_to_appear() {
         Expected::contract("Mirror Image is heard aloud", true),
     );
     expect(
-        (illusions > 0, flash_count > 0),
+        (illusions > 0, flash_count > 0, flash_whole > 0),
         Expected::contract(
-            "illusions and their creation flashes are drawn",
-            (true, true),
+            "illusions and their creation flashes render whole",
+            (true, true, true),
         ),
     );
     expect(
@@ -59,15 +61,27 @@ fn mirror_image_is_heard_and_splashes_about_its_caster() {
     duel.ticks(10);
     duel.screen.forget();
     duel.cast("naga_siren_mirror_image", Aim::Nobody);
-    let mut splash_drawn = 0;
+    let mut splashes: BTreeMap<(i64, usize), u32> = BTreeMap::new();
+    let mut splash_whole = 0;
     for _ in 0..40 {
         duel.ticks(1);
-        splash_drawn = splash_drawn.max(duel.screen.drawn("/naga_siren_mirror_image.vpcf"));
+        splash_whole = splash_whole.max(duel.screen.drawn_whole("/naga_siren_mirror_image.vpcf"));
+        let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
+        for effect in duel.screen.effects("/naga_siren_mirror_image.vpcf") {
+            let turn = turns.entry(effect.started_micros).or_default();
+            *turn += 1;
+            let entry = splashes.entry((effect.started_micros, *turn)).or_default();
+            *entry = (*entry).max(drawn(&effect));
+        }
     }
+    let splash_count = splashes.values().filter(|&&count| count > 0).count();
     duel.expect_heard(&[("Hero_NagaSiren.MirrorImage", 1)]);
     expect(
-        splash_drawn > 0,
-        Expected::contract("Mirror Image splashes around Naga Siren", true),
+        (splash_count, splash_whole > 0),
+        Expected::contract(
+            "one Mirror Image splash renders whole around Naga Siren",
+            (1, true),
+        ),
     );
 }
 
@@ -78,8 +92,10 @@ fn rip_tide_is_heard_with_each_wave_that_is_seen() {
     let foe = duel.foe.expect("a foe");
     duel.screen.order(Action::Attack(Target::Unit(foe)));
     let mut seen: BTreeMap<i64, u32> = BTreeMap::new();
+    let mut wave_whole = 0;
     for _ in 0..120 {
         duel.ticks(1);
+        wave_whole = wave_whole.max(duel.screen.drawn_whole("/naga_siren_riptide.vpcf"));
         for effect in duel.screen.effects("/naga_siren_riptide.vpcf") {
             let entry = seen.entry(effect.started_micros).or_default();
             *entry = (*entry).max(drawn(&effect));
@@ -94,8 +110,8 @@ fn rip_tide_is_heard_with_each_wave_that_is_seen() {
         Expected::contract("Naga Siren's attacks are heard aloud", (true, true)),
     );
     expect(
-        waves > 0,
-        Expected::contract("at least one Rip Tide wave is drawn", true),
+        (waves > 0, wave_whole > 0),
+        Expected::contract("at least one Rip Tide wave renders whole", (true, true)),
     );
     expect(
         duel.screen.heard("Hero_NagaSiren.Riptide.Cast"),
@@ -114,19 +130,29 @@ fn the_song_is_heard_and_seen_to_be_called_off() {
     duel.expect_heard(&[("Hero_NagaSiren.SongOfTheSiren", 1)]);
 
     duel.cast("naga_siren_song_of_the_siren_cancel", Aim::Nobody);
-    let mut end_drawn = 0;
+    let mut ends: BTreeMap<(i64, usize), u32> = BTreeMap::new();
+    let mut end_whole = 0;
     for _ in 0..15 {
         duel.ticks(1);
-        end_drawn = end_drawn.max(duel.screen.drawn("/naga_siren_siren_song_end.vpcf"));
+        end_whole = end_whole.max(duel.screen.drawn_whole("/naga_siren_siren_song_end.vpcf"));
+        let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
+        for effect in duel.screen.effects("/naga_siren_siren_song_end.vpcf") {
+            let turn = turns.entry(effect.started_micros).or_default();
+            *turn += 1;
+            let entry = ends.entry((effect.started_micros, *turn)).or_default();
+            *entry = (*entry).max(drawn(&effect));
+        }
     }
+    let end_count = ends.values().filter(|&&count| count > 0).count();
     expect(
         (
             duel.screen.heard("Hero_NagaSiren.SongOfTheSiren.Cancel"),
-            end_drawn > 0,
+            end_count,
+            end_whole > 0,
         ),
         Expected::contract(
-            "cancelling Song of the Siren plays its cancel sound and end effect",
-            (1, true),
+            "cancelling Song of the Siren plays its cancel sound once and renders one whole end effect",
+            (1, 1, true),
         ),
     );
 }
