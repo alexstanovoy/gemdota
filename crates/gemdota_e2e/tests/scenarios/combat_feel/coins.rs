@@ -346,26 +346,15 @@ fn coins_rise_over_the_map_around_them() {
 #[ignore = "red: GD-G01-010: what the greed pays looks like any other gold"]
 fn what_greed_pays_has_coins_and_a_number_of_its_own() {
     use super::super::{
-        duel::Duel,
-        hud_heroes::{expect_that, hero},
-        screen::at,
+        hud_heroes::{expect_that, hero, roster_pack},
+        screen::{Screen, at},
     };
-    use dotaoss_proto::{Cheat, CheatHp, CheatVitals, Target, UnitTemplateId, Vec2};
-    use gemdota_engine::api::Action;
+    use dotaoss_proto::{
+        AbilityId, Cheat, CheatHp, CheatVitals, Role, Target, UnitTemplateId, Vec2,
+    };
+    use gemdota_engine::api::{Action, Duration, Input};
     use gemdota_particles::CpIndex;
-
-    let own_gold = |duel: &Duel| -> i32 {
-        duel.screen
-            .presenter
-            .match_snapshot(at(duel.screen.now))
-            .frame
-            .expect("frame")
-            .players()
-            .iter()
-            .find(|p| p.slot == PLAYER)
-            .and_then(|p| p.own.as_ref())
-            .map_or(0, |o| o.gold)
-    };
+    use gemdota_testkit::{Client as TestClient, Server};
 
     // Case 1: Flagbearer creep bonus gold plays alchemist_lasthit_coins and
     // alchemist_lasthit_msg_gold with CP1.y equal to the bonus gold paid.
@@ -421,88 +410,160 @@ fn what_greed_pays_has_coins_and_a_number_of_its_own() {
     );
     drop(stage);
 
-    // Case 2: Alchemist's Greevil's Greed plays the same bonus coins and number equal to the bonus gold paid.
-    let mut duel = Duel::against(hero("alchemist"), HeroId::AXE, [900, 0]);
-    let at_spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(-250, 0);
-    duel.cheat(Cheat::CreateCreeps {
-        enemy: true,
-        at: at_spot,
-    });
-    duel.ticks(5);
-    let creep = duel
-        .units(|u| {
-            u.template
+    // Case 2: Alchemist's Greevil's Greed plays the same bonus coins and number equal to the
+    // actual bonus gold paid on the EventKind::Paid event.
+    let server = Server::demo();
+    let [mut own, mut other] =
+        server.playing_with([hero("alchemist"), HeroId::AXE], TestClient::record_network);
+    let play = |own: &mut TestClient, action: Action| {
+        let stamp = own.frame().presented();
+        own.act(Input::Play(stamp, action));
+    };
+    play(&mut own, Action::Setup(Cheat::CreepSpawning { on: false }));
+    play(&mut own, Action::Setup(Cheat::Levels { count: 29 }));
+    for _ in 0..4 {
+        TestClient::step(&mut own, &mut other);
+    }
+    play(&mut own, Action::Setup(Cheat::MaxAbilities));
+    for _ in 0..4 {
+        TestClient::step(&mut own, &mut other);
+    }
+    let own_pos = own
+        .frame()
+        .hero(PLAYER)
+        .expect("Alchemist")
+        .observation()
+        .pos;
+    let at_spot = own_pos + Vec2::from_ints(-250, 0);
+    play(
+        &mut own,
+        Action::Setup(Cheat::CreateCreeps {
+            enemy: true,
+            at: at_spot,
+        }),
+    );
+    for _ in 0..6 {
+        TestClient::step(&mut own, &mut other);
+    }
+    let creep = own
+        .frame()
+        .units()
+        .find_map(|u| {
+            let obs = u.observation();
+            obs.template
                 .and_then(|t| t.key())
                 .is_some_and(|k| k.contains("creep_badguys_melee"))
-                .then_some(u.id)
+                .then_some(obs.id)
         })
-        .into_iter()
-        .next()
         .expect("enemy melee creep");
-    duel.cheat(Cheat::SetVitals {
-        target: Target::Unit(creep),
-        vitals: CheatVitals::Hp(CheatHp::of::<10>()),
-    });
-    let mut prev_gold = own_gold(&duel);
-    duel.screen.forget();
-    duel.screen.order(Action::Attack(Target::Unit(creep)));
+    play(
+        &mut own,
+        Action::Setup(Cheat::SetVitals {
+            target: Target::Unit(creep),
+            vitals: CheatVitals::Hp(CheatHp::of::<10>()),
+        }),
+    );
+    for _ in 0..2 {
+        TestClient::step(&mut own, &mut other);
+    }
+    let attack_tick = own.frame().header().tick;
+    let events_before = own.events().len();
+    play(&mut own, Action::Attack(Target::Unit(creep)));
+    for _ in 0..48 {
+        TestClient::step(&mut own, &mut other);
+    }
+    own.elapse(Duration::from_nanos(500_000_000));
+    let mut base_bounty_paid = 0i32;
+    let mut greed_bonus_paid = 0i32;
+    for event in &own.events()[events_before..] {
+        if let EventKind::Paid {
+            to,
+            payment: Payment::Gold { gross, why, .. },
+            ..
+        } = event
+            && *to == PLAYER
+        {
+            match why {
+                GoldWhy::KillBounty => base_bounty_paid += *gross,
+                GoldWhy::Ability(ab) if *ab == AbilityId::GOBLINS_GREED => {
+                    greed_bonus_paid += *gross;
+                }
+                _ => {}
+            }
+        }
+    }
+    let told = own.take_network();
+    drop(server);
+
+    let _gpu = super::super::gpu_permit();
+    let mut screen = Screen::with_menu(roster_pack(), [1920, 1080]);
+    screen.listen();
+    screen
+        .presenter
+        .input(
+            at(screen.now),
+            Input::Connect {
+                name: "alchemist".into(),
+                role: Role::Player,
+            },
+        )
+        .expect("connect as Alchemist");
+    let begun = screen.now;
+    let mut first = None;
+    let mut watching = false;
     let mut plain_coins = 0u32;
     let mut greed_coins = 0u32;
     let mut greed_gold = 0u32;
     let mut greed_numbers = Vec::new();
-    let mut base_floater = None;
-    let mut kill_gold_gain = 0i32;
-    for _ in 0..48 {
-        duel.ticks(1);
-        let cur_gold = own_gold(&duel);
-        let delta = cur_gold - prev_gold;
-        if kill_gold_gain == 0 && delta >= 30 {
-            kill_gold_gain = delta;
+    let mut sample = |screen: &mut Screen| {
+        if !watching && screen.tick() >= attack_tick {
+            screen.presenter.focus_point(at(screen.now), own_pos);
+            screen.forget();
+            watching = true;
         }
-        prev_gold = cur_gold;
-        for f in duel.screen.presenter.client().floaters().shown() {
-            if f.kind == gemdota_ui::hud::FloaterKind::Gold && base_floater.is_none() {
-                base_floater = Some(f.amount as i32);
+        if watching {
+            plain_coins = plain_coins.max(screen.drawn("generic_gameplay/lasthit_coins"));
+            greed_coins = greed_coins.max(screen.drawn("alchemist_lasthit_coins"));
+            greed_gold = greed_gold.max(screen.drawn("alchemist_lasthit_msg_gold"));
+            for eff in screen.effects("alchemist_lasthit_msg_gold") {
+                greed_numbers.push(eff.points[1][1].round() as i32);
             }
         }
-        plain_coins = plain_coins.max(duel.screen.drawn("generic_gameplay/lasthit_coins"));
-        greed_coins = greed_coins.max(duel.screen.drawn("alchemist_lasthit_coins"));
-        greed_gold = greed_gold.max(duel.screen.drawn("alchemist_lasthit_msg_gold"));
-        for eff in duel.screen.effects("alchemist_lasthit_msg_gold") {
-            greed_numbers.push(eff.points[1][1].round() as i32);
+    };
+    for (due, bytes) in told.deliveries(|_| Duration::from_nanos(0)) {
+        let first = *first.get_or_insert(due.nanos());
+        while screen.now < begun + (due.nanos() - first) {
+            screen.settle();
+            sample(&mut screen);
         }
+        screen
+            .presenter
+            .on_server_frame(at(screen.now), bytes)
+            .expect("server frame");
+        sample(&mut screen);
     }
-    // On the first kill, Greevil's Greed pays its base bonus (2) and advances its stack counter
-    // by the same step (to 4), while combat_floaters combines base bounty + bonus into one floater.
-    let greed_stacks = duel
-        .read(duel.own(), |u| {
-            u.effects
-                .iter()
-                .find(|e| e.id == dotaoss_proto::EffectId::GOBLINS_GREED)
-                .and_then(|e| e.stacks)
-        })
-        .unwrap_or(0) as i32;
-    let expected_bonus = greed_stacks / 2;
+    for _ in 0..30 {
+        screen.settle();
+        sample(&mut screen);
+    }
     expect_that(
         (
-            duel.screen.heard("General.Coins"),
+            screen.heard("General.Coins"),
             plain_coins,
-            duel.screen.peak(),
-            kill_gold_gain,
-            base_floater,
-            greed_stacks,
-            expected_bonus,
+            screen.peak(),
+            base_bounty_paid,
+            greed_bonus_paid,
         ),
-        duel.screen.heard("General.Coins") >= 2
+        screen.heard("General.Coins") >= 2
             && plain_coins > 0
-            && duel.screen.peak() > 0.05
-            && kill_gold_gain >= 36
-            && expected_bonus > 0,
+            && screen.peak() > 0.05
+            && base_bounty_paid > 0
+            && greed_bonus_paid > 0,
         "last-hitting a creep pays both base bounty and Greevil's Greed bonus gold",
     );
     expect_that(
-        (greed_coins, greed_gold, expected_bonus, &greed_numbers),
-        greed_coins > 0 && greed_gold > 0 && greed_numbers.contains(&expected_bonus),
+        (greed_coins, greed_gold, greed_bonus_paid, &greed_numbers),
+        greed_coins > 0 && greed_gold > 0 && greed_numbers.contains(&greed_bonus_paid),
         "Greevil's Greed draws alchemist_lasthit_coins and alchemist_lasthit_msg_gold with CP1.y equal to the bonus gold paid",
     );
 }

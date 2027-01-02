@@ -51,6 +51,11 @@ fn a_passive_innate_has_no_button_unless_its_script_asks_for_one() {
             let behavior = definition.trimmed("AbilityBehavior").unwrap_or("");
             let innate = definition.flag("Innate");
             innates += usize::from(innate);
+            // Hidden innates are governed by GD-G09-004 (never drawn as bar buttons regardless
+            // of FORCE_NO_INNATE_UI); this green check only pins non-hidden innates.
+            if innate && behavior.contains("BEHAVIOR_HIDDEN") {
+                continue;
+            }
             let badge_alone = innate
                 && behavior.contains("BEHAVIOR_PASSIVE")
                 && !behavior.contains("FORCE_KEYBIND")
@@ -338,42 +343,98 @@ fn hoodwink_bar_leaves_out_the_innate_that_her_script_hides() {
     }
     expect_that(leaves, leaves > 0, "Scurry aura is drawn");
     duel.expect_heard(&[("Hero_Hoodwink.Scurry.Cast", 1)]);
+    let hoodwink_duel_buttons = visible_ability_buttons(duel.screen.ui()).len();
     drop(duel);
 
-    // Check every hero across the full roster against its Dota hero script.
-    let install = install();
-    let mut hidden_innates_shown = Vec::new();
-    for (id, hero_key) in roster() {
-        let script = script_of(&install, hero_key);
-        let held = dotaoss_core::hero_data(id).unwrap().script_slots;
-        for (key, definition) in scripted_abilities(&script, hero_key)
+    // Count visible ability buttons on the real mounted HUD bar across the full 128-hero roster.
+    let scripts_by_hero: std::collections::BTreeMap<&'static str, Vec<(String, String, bool)>> = {
+        let install = install();
+        roster()
+            .map(|(_, hero_key)| {
+                let script = script_of(&install, hero_key);
+                let defs = scripted_abilities(&script, hero_key)
+                    .iter()
+                    .map(|(key, def)| {
+                        (
+                            key.clone(),
+                            def.trimmed("AbilityBehavior").unwrap_or("").to_owned(),
+                            def.flag("Innate"),
+                        )
+                    })
+                    .collect();
+                (hero_key, defs)
+            })
+            .collect()
+    };
+    let bar_counts = of_every_hero(|demo, id| {
+        let shown = visible_ability_buttons(demo.hud.ui()).len();
+        let now = demo.clock.now().unwrap();
+        let snap = demo.client.session().app().snapshot(now);
+        let unit = snap
+            .frame
+            .as_ref()
+            .expect("frame")
+            .hero(dotaoss_proto::SlotId::of::<0>())
+            .expect("own hero")
+            .observation();
+        let hero_key = dotaoss_core::hero_data(id).expect("hero data").key;
+        let defs = &scripts_by_hero[hero_key];
+        let expected = unit
+            .abilities
             .iter()
-            .filter(|(key, _)| held.contains(&key.as_str()))
-        {
-            let Some(ability) = AbilityId::from_key(key) else {
-                continue;
-            };
-            let behavior = definition.trimmed("AbilityBehavior").unwrap_or("");
-            let innate = definition.flag("Innate");
-            let hidden = behavior.contains("BEHAVIOR_HIDDEN");
-            let forced_key = behavior.contains("FORCE_KEYBIND");
-            if innate && hidden && !forced_key && !told_by_badge(ability) {
-                hidden_innates_shown.push(format!("{hero_key}: {key} ({behavior})"));
-            }
-        }
-    }
+            .enumerate()
+            .filter(|&(slot, ability)| {
+                let Some(def) = dotaoss_core::ability_def(ability.id) else {
+                    return gemdota_engine::api::placeholder(Some(id), slot).is_some();
+                };
+                let Some((_, behavior, innate)) = defs.iter().find(|(k, _, _)| k == def.key) else {
+                    return true;
+                };
+                let hidden_innate = *innate
+                    && behavior.contains("BEHAVIOR_HIDDEN")
+                    && !behavior.contains("FORCE_KEYBIND");
+                let badge_only = *innate
+                    && behavior.contains("BEHAVIOR_PASSIVE")
+                    && !behavior.contains("FORCE_KEYBIND")
+                    && !behavior.contains("FORCE_NO_INNATE_UI");
+                !hidden_innate && !badge_only
+            })
+            .count();
+        (shown, expected)
+    });
+
+    let hoodwink_buttons = bar_counts
+        .iter()
+        .find(|(k, _)| *k == "npc_dota_hero_hoodwink")
+        .map_or(0, |(_, (shown, _))| *shown);
+    let rubick_buttons = bar_counts
+        .iter()
+        .find(|(k, _)| *k == "npc_dota_hero_rubick")
+        .map_or(0, |(_, (shown, _))| *shown);
+    let wrong_bars: Vec<String> = bar_counts
+        .iter()
+        .filter(|(_, (shown, expected))| shown != expected)
+        .map(|(hero_key, (shown, expected))| {
+            format!("{hero_key}: shown={shown}, expected={expected}")
+        })
+        .collect();
     expect(
-        hidden_innates_shown,
+        (
+            hoodwink_duel_buttons,
+            hoodwink_buttons,
+            rubick_buttons,
+            wrong_bars,
+        ),
         Expected::contract(
-            "no hero across the roster shows an ability button for an innate that its script marks HIDDEN",
-            Vec::<String>::new(),
+            "Hoodwink shows 4 buttons, Rubick shows 6 buttons, and no hero across the roster draws a button for a hidden innate",
+            (4, 4, 6, Vec::<String>::new()),
         ),
     );
 }
 
 #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
 #[test]
-#[ignore = "red: GD-G17-031: the descriptions that sixty talents have can be read nowhere"]
+#[ignore = "red: GD-G17-031: the descriptions that fifty-five talents have can be read nowhere"]
 fn a_talent_with_a_description_tells_it_while_alt_is_held() {
     use super::hud_heroes::expect_that;
 

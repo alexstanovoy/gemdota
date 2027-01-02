@@ -2321,10 +2321,14 @@ fn a_level_on_the_scoreboard_stands_in_a_ring() {
             && b.origin[1].raw() <= lcy
             && lcy <= b.origin[1].raw() + b.size[1].raw()
     };
-    let has_ring = descendants.iter().any(|p| {
+    let xp_host = level_label.parent.expect("level label parent");
+    let xp_parts = ui.descendants(xp_host).expect("scoreboard XP descendants");
+    let has_ring = xp_parts.iter().any(|p| {
         surrounds(p) && p.kind == "CircularProgressBar" && p.value.is_some_and(|v| v > Ratio::ZERO)
     });
-    let has_disc = descendants.iter().any(|p| {
+    // Stock scoreboard draws the dark circular disc on `#CircularXPProgress_BG` inside the
+    // progress bar (`#LevelBackground` stays collapsed outside `#center_block #xp`).
+    let has_disc = xp_parts.iter().any(|p| {
         let drawn_rounded = ui
             .draw_list()
             .quads()
@@ -2333,7 +2337,6 @@ fn a_level_on_the_scoreboard_stands_in_a_ring() {
         surrounds(p)
             && p.id != level_label.id
             && p.kind != "CircularProgressBar"
-            && p.parent == level_label.parent
             && (p.image.is_some()
                 || ((p.style.background.is_some() || p.style.background_gradient.is_some())
                     && drawn_rounded))

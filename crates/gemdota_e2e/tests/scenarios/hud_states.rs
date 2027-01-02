@@ -1075,7 +1075,7 @@ fn huskar_pays_for_items_with_health_and_none_of_them_turns_blue() {
 #[test]
 #[ignore = "red: GD-G09-018: no slot is told that its owner is silenced, so nothing lies over the abilities"]
 fn a_silenced_hero_sees_it_on_every_ability() {
-    let mut duel = Duel::against(HeroId::ANTIMAGE, HeroId::AXE, [450, 0]);
+    let mut duel = Duel::against(HeroId::ANTIMAGE, HeroId::LION, [450, 0]);
     duel.give("item_mask_of_madness");
     duel.ticks(10);
     duel.screen.forget();
@@ -1083,7 +1083,10 @@ fn a_silenced_hero_sees_it_on_every_ability() {
     duel.ticks(20);
     duel.expect_heard(&[("DOTA_Item.MaskOfMadness.Activate", 1)]);
 
-    // Own hero silenced: active slots (Ability1..=Ability3) carry `silenced`.
+    // Own hero silenced: all active slots (Ability1..=Ability3) carry `silenced`.
+    // Ability0 (Mana Break) is a pure passive: Silence does not disable passives (Break sets
+    // `passives_disabled` below), and stock `dota_hud_ability_panel.vcss_c` paints
+    // `spells_silenced_psd.vtex` unconditionally on `.silenced` with no `:not(.is_passive)` guard.
     let own_silenced = (1..4).all(|slot| {
         has_panel_class(
             duel.screen.ui(),
@@ -1092,7 +1095,7 @@ fn a_silenced_hero_sees_it_on_every_ability() {
         )
     });
 
-    // Inspected silenced enemy hero also carries `silenced` on its active slots.
+    // Inspected silenced enemy hero (Lion: all 4 slots active) carries `silenced` on every slot.
     let foe = duel.foe.expect("foe");
     duel.cheat(Cheat::Control {
         target: Target::Unit(foe),
@@ -1115,7 +1118,7 @@ fn a_silenced_hero_sees_it_on_every_ability() {
         duel.ticks(10);
     };
     select(&mut duel, foe);
-    let foe_silenced = [0usize, 1, 3].into_iter().all(|slot| {
+    let foe_silenced = (0..4).all(|slot| {
         has_panel_class(
             duel.screen.ui(),
             &["abilities", &format!("Ability{slot}")],
@@ -1136,7 +1139,7 @@ fn a_silenced_hero_sees_it_on_every_ability() {
     let muted = has_panel_class(duel.screen.ui(), &["inventory_slot_0"], "unitmuted");
     duel.ticks(65);
 
-    // Hexed: active abilities `silenced`, items `unitmuted`, breakable passive `passives_disabled`.
+    // Hexed: active abilities `silenced` and items `unitmuted` (Hex does not break passives).
     duel.cheat(Cheat::Control {
         target: Target::Unit(own),
         control: ControlKind::Hex,
@@ -1144,12 +1147,7 @@ fn a_silenced_hero_sees_it_on_every_ability() {
     });
     duel.ticks(10);
     let hexed = has_panel_class(duel.screen.ui(), &["abilities", "Ability1"], "silenced")
-        && has_panel_class(duel.screen.ui(), &["inventory_slot_0"], "unitmuted")
-        && has_panel_class(
-            duel.screen.ui(),
-            &["abilities", "Ability0"],
-            "passives_disabled",
-        );
+        && has_panel_class(duel.screen.ui(), &["inventory_slot_0"], "unitmuted");
     duel.ticks(65);
 
     // Rooted: Blink (Ability1) carries `rooted_or_leashed`.

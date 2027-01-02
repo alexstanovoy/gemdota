@@ -275,46 +275,51 @@ fn a_ping_of_ones_own_side_is_marked_on_the_minimap() {
 
     let mut duel = Duel::alone(HeroId::SNIPER);
     duel.ticks(10);
+    let minimap_click = duel.screen.middle_of(&["minimap"]);
     let mut counts = Vec::new();
     for (kind, sound, offset) in ALL_KINDS {
         // Wait out any previous minimap ping before sending the next kind.
         duel.ticks(100);
         duel.screen.forget();
-        let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(offset[0], offset[1]);
-        duel.screen
-            .presenter
-            .input(
-                at(duel.screen.now),
-                Input::Ping(Ping {
-                    kind,
-                    at: PingAt::Spot(spot),
-                }),
-            )
-            .expect("send ping");
-        duel.ticks(12);
-        if kind != PingKind::Regular {
-            let has_world_ping = duel.screen.presenter.client().live_effects().any(|e| {
-                e.tree
-                    .definition
-                    .path
-                    .rsplit('/')
-                    .next()
-                    .is_some_and(|n| n.starts_with("ping_"))
-            });
-            expect_that(
-                (kind, has_world_ping),
-                has_world_ping,
-                "server ping spawns a world ping effect",
-            );
-            duel.expect_heard(&[(sound, 1)]);
+        if kind == PingKind::Regular {
+            // The client intentionally ignores the server echo of the player's own Regular ping
+            // because it shows it immediately on Alt+click; trigger it the same way a player does.
+            alt_click(&mut duel.screen, minimap_click);
+        } else {
+            let spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(offset[0], offset[1]);
+            duel.screen
+                .presenter
+                .input(
+                    at(duel.screen.now),
+                    Input::Ping(Ping {
+                        kind,
+                        at: PingAt::Spot(spot),
+                    }),
+                )
+                .expect("send ping");
         }
+        duel.ticks(12);
+        let has_world_ping = duel.screen.presenter.client().live_effects().any(|e| {
+            e.tree
+                .definition
+                .path
+                .rsplit('/')
+                .next()
+                .is_some_and(|n| n.starts_with("ping_"))
+        });
+        expect_that(
+            (kind, has_world_ping),
+            has_world_ping,
+            "ping spawns a world ping effect",
+        );
+        duel.expect_heard(&[(sound, 1)]);
         counts.push((kind, minimap_state(&duel.screen).pings.len()));
     }
     let expected: Vec<(PingKind, usize)> = ALL_KINDS.iter().map(|&(k, _, _)| (k, 1)).collect();
     expect(
         counts,
         Expected::contract(
-            "every PingKind from the server places exactly one mark on the minimap",
+            "every PingKind places exactly one mark on the minimap",
             expected,
         ),
     );

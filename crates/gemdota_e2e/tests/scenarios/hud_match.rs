@@ -1024,11 +1024,31 @@ fn health_just_lost_is_white_for_a_moment() {
     let expected_trail =
         ((f64::from(bar_width) * f64::from(lost)) / f64::from(max_hp.max(1))).round() as i32;
     let trail_width = |screen: &Screen| -> i32 {
-        bar_panels(screen, "HPDamageBar")
-            .into_iter()
-            .map(|panel| panel.geometry.bounds().size[0].raw() / 64)
-            .max()
-            .unwrap_or(0)
+        let bars = world_bars(screen);
+        let Some(plate) = bars
+            .shown_plates()
+            .find(|p| p.kind == gemdota_ui::hud::PlateKind::OwnHero)
+        else {
+            return 0;
+        };
+        let hp = plate.hp_bar.value.map_or(0, gemdota_ui::Ratio::raw);
+        let width = plate.hp_bar.geometry.bounds().size[0].raw() / 64;
+        let Ok(children) = bars.ui().descendants(plate.frame.id) else {
+            return 0;
+        };
+        children
+            .iter()
+            .find(|panel| {
+                panel.name.as_deref() == Some("HPDamageBar")
+                    && panel.geometry.visible
+                    && panel.geometry.bounds().size[0].raw() > 0
+            })
+            .map_or(0, |panel| {
+                let damage = panel.value.map_or(0, gemdota_ui::Ratio::raw);
+                let white = (damage - hp).max(0);
+                ((f64::from(width) * f64::from(white)) / f64::from(gemdota_ui::Ratio::ONE.raw()))
+                    .round() as i32
+            })
     };
     let immediate = trail_width(&screen);
     audio.ticks(&mut screen, 60);
@@ -1036,7 +1056,7 @@ fn health_just_lost_is_white_for_a_moment() {
     expect_that(
         (immediate, expected_trail, bar_width, lost, max_hp, later),
         immediate.abs_diff(expected_trail) <= 4 && later == 0,
-        "HPDamageBar matches the width of the health lost immediately after a hit and disappears later",
+        "HPDamageBar white trail matches the width of the health lost immediately after a hit and disappears later",
     );
 }
 
