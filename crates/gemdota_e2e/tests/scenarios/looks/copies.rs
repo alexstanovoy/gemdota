@@ -1,11 +1,15 @@
 //! What illusions are painted with, on their own side and on the other.
 use super::{Area, Group, count, hold, pixels, worn::name_of};
-use gemdota_testkit::capture::{
-    FrameCapture,
-    looks::{
-        LookMoment, LookStage,
-        copies::{COAT_STAGES, COPY_STAGES, SIDES},
+use gemdota_testkit::{
+    Expected,
+    capture::{
+        FrameCapture,
+        looks::{
+            LookMoment, LookStage,
+            copies::{COAT_STAGES, COPY_STAGES, SIDES},
+        },
     },
+    expect,
 };
 use std::collections::BTreeMap;
 
@@ -338,4 +342,272 @@ fn a_dial_beside_the_bar_of_an_own_illusion_tells_the_time_it_has() {
         }
     }
     hold("those of three spells are free", told >= 7, told);
+}
+
+struct DoubleComing {
+    stage: super::super::bodies::stage::Stage,
+    double: dotaoss_proto::UnitView,
+    light: usize,
+    moves: Vec<String>,
+}
+
+fn tempest_double_comes() -> DoubleComing {
+    use dotaoss_proto::{Cheat, HeroId, Target};
+
+    let mut stage = super::super::bodies::stage::Stage::alone(HeroId::ARC_WARDEN);
+    let stand = stage.spot([0, -500]);
+    let look_at = stage.spot([0, -625]);
+    let double_at = stage.spot([0, -750]);
+    stage.cheat(Cheat::Teleport { at: stand });
+    stage.ticks(8);
+    stage.focus(look_at);
+    stage.ticks(4);
+    stage.forget();
+    stage.cast("arc_warden_tempest_double", Target::Pos(double_at));
+    let own_id = stage.own().id;
+    let mut light = 0_usize;
+    let mut moves = Vec::new();
+    for _ in 0..60 {
+        stage.ticks(1);
+        light += stage.effects("generic_hero_status/respawn").len();
+        if let Some(double) = stage
+            .units()
+            .into_iter()
+            .find(|unit| unit.hero == Some(HeroId::ARC_WARDEN) && unit.id != own_id)
+        {
+            let cast = stage.screen.presenter.client().cast();
+            if let Some(seq) = cast.sequence(double.id) {
+                moves.push(seq.to_owned());
+            }
+        }
+    }
+    moves.dedup();
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_ArcWarden.TempestDouble") > 0,
+        Expected::contract("Tempest Double is heard", true),
+    );
+    let double = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.hero == Some(HeroId::ARC_WARDEN) && unit.id != own_id)
+        .expect("a Tempest Double");
+    DoubleComing {
+        stage,
+        double,
+        light,
+        moves,
+    }
+}
+
+/// In the game it comes wrapped in white light, with the leap of a spawn.
+#[test]
+#[ignore = "red: GD-G02-012: a double is there at once: no light, and no leap of a spawn"]
+fn a_double_leaps_out_of_a_light_as_it_comes() {
+    let coming = tempest_double_comes();
+    let leaps = coming.moves.iter().any(|name| name.contains("spawn"));
+    expect(
+        (coming.light > 0, leaps),
+        Expected::contract(
+            "Tempest Double arrives in white light with a spawn sequence",
+            (true, true),
+        ),
+    );
+}
+
+fn bar_bottom_centers(stage: &super::super::bodies::stage::Stage) -> Vec<[u32; 2]> {
+    let client = stage.screen.presenter.client();
+    let bars = client.world_overlay().bars().expect("bars over units");
+    let viewport = bars.ui().viewport();
+    let mut places: Vec<[u32; 2]> = bars
+        .shown_plates()
+        .filter(|plate| plate.kind.is_hero())
+        .map(|plate| {
+            let frame = viewport.physical(plate.frame.geometry.bounds());
+            let [x, y, width, height] = frame.map(|edge| edge.raw() / 64);
+            [x + width / 2, y + height].map(|edge| edge.max(0) as u32)
+        })
+        .collect();
+    places.sort_by_key(|[_, y]| *y);
+    places
+}
+
+fn body_darkness(stage: &super::super::bodies::stage::Stage, at: [u32; 2]) -> usize {
+    let [width, height] = stage.screen.size;
+    let left = at[0].saturating_sub(40).min(width - 80) as usize;
+    let top = at[1].min(height - 80) as usize;
+    let pixels = stage.screen.colours([left, top, 80, 80]);
+    let dark = pixels
+        .iter()
+        .filter(|pixel| pixel.iter().all(|&channel| channel < 70))
+        .count();
+    dark * 100 / pixels.len()
+}
+
+/// The game paints its body black, with a violet shine.
+#[test]
+#[ignore = "red: GD-G02-011: its body is painted as his own, and not black"]
+fn a_double_is_as_dark_as_a_shadow() {
+    let coming = tempest_double_comes();
+    let _double_id = coming.double.id;
+    let places = bar_bottom_centers(&coming.stage);
+    expect(places.len(), Expected::contract("two hero bars in view", 2));
+    let [own, other] = [places[0], places[1]].map(|place| body_darkness(&coming.stage, place));
+    expect(
+        (other, own, other > own + 10),
+        Expected::contract(
+            "the Tempest Double is much darker than Arc Warden himself",
+            (other, own, true),
+        ),
+    );
+}
+
+/// The hero face, level, and timer dial on Arc Warden and his Tempest Double.
+#[test]
+#[ignore = "red: GD-G02-013: its bar has the face and the level of the hero, and no dial of its time"]
+fn the_bar_of_a_double_has_a_face_and_a_dial_of_its_own() {
+    let coming = tempest_double_comes();
+    let client = coming.stage.screen.presenter.client();
+    let bars = client.world_overlay().bars().expect("bars over units");
+    let mut levels = 0_usize;
+    let mut dials = 0_usize;
+    let mut faces = Vec::new();
+    for root in (0..).map_while(|index| bars.plate_root(index)) {
+        let ui = bars.ui();
+        let Ok(panel) = ui.panel(root) else {
+            continue;
+        };
+        if !panel.geometry.visible {
+            continue;
+        }
+        let level = ui
+            .panel(ui.resolve(root, "LevelLabel").expect("LevelLabel"))
+            .expect("panel");
+        levels += usize::from(level.geometry.visible && level.text.is_some());
+        dials += usize::from(panel.classes.iter().any(|class| class == "HasDial"));
+        if let Ok(face_id) = ui.resolve(root, "HeroIcon")
+            && let Ok(face) = ui.panel(face_id)
+            && face.geometry.visible
+        {
+            faces.push(format!("{:?}", face.image));
+        }
+    }
+    faces.sort();
+    faces.dedup();
+    expect(
+        (faces.len(), [levels, dials]),
+        Expected::contract(
+            "Tempest Double shows its own face and a duration dial without a hero level",
+            (2, [1, 1]),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G04-023: illusions come into being without a sound"]
+fn each_illusion_of_a_phantasm_is_heard_as_it_appears() {
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = super::super::bodies::stage::Stage::alone(HeroId::CHAOS_KNIGHT);
+    stage.cast("chaos_knight_phantasm", Target::None);
+    let film = stage.film_ticks(60);
+    let illusions = stage.units().iter().filter(|unit| unit.is_illusion).count();
+    expect(
+        (film.saw("illusion_created"), illusions > 0),
+        Expected::contract("Phantasm spawns visible illusions", (true, true)),
+    );
+    stage.expect_heard(&[("Hero_ChaosKnight.Phantasm", 1)]);
+    expect(
+        stage.heard("General.Illusion.Create"),
+        Expected::contract("one illusion creation sound per illusion", illusions),
+    );
+}
+
+/// The illusions of a hero outlive it, and nothing happens to them as it dies.
+#[test]
+#[ignore = "red: GD-G16-028: every illusion bursts as if it were destroyed when its hero dies"]
+fn illusions_live_on_through_the_death_of_their_hero() {
+    use dotaoss_proto::{Cheat, HeroId, Target};
+
+    let mut stage =
+        super::super::bodies::stage::Stage::against(HeroId::PHANTOM_LANCER, HeroId::AXE, [1500, 0]);
+    let aside = Target::Pos(stage.spot([100, 0]));
+    stage.cast("phantom_lancer_doppelwalk", aside);
+    stage.ticks(90);
+    let copies = |stage: &super::super::bodies::stage::Stage| {
+        stage
+            .units()
+            .iter()
+            .filter(|unit| unit.is_illusion && unit.hp > 0)
+            .count()
+    };
+    let before = copies(&stage);
+    expect(
+        (before, before >= 2),
+        Expected::contract(
+            "Doppelganger creates at least two living illusions",
+            (before, true),
+        ),
+    );
+    stage.forget();
+    stage.cheat(Cheat::Suicide);
+    let film = stage.film_ticks(36);
+    stage.expect_heard(&[("Hero_PhantomLancer.Death", 1)]);
+    expect(
+        (copies(&stage), film.saw("illusion_killed.vpcf")),
+        Expected::contract(
+            "illusions stay alive and do not burst when their hero dies",
+            (before, false),
+        ),
+    );
+}
+
+/// All illusions of his own doing are golden, and those of everything else blue.
+#[test]
+#[ignore = "red: GD-G16-019: the illusion that a Spirit Lance leaves is blue"]
+fn spirit_lance_leaves_a_golden_illusion() {
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage =
+        super::super::bodies::stage::Stage::against(HeroId::PHANTOM_LANCER, HeroId::AXE, [700, 0]);
+    let known: Vec<_> = stage.units().into_iter().map(|unit| unit.id).collect();
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("phantom_lancer_spirit_lance", foe);
+    let film = stage.film_ticks(78);
+    stage.expect_heard(&[
+        ("Hero_PhantomLancer.SpiritLance.Throw", 1),
+        ("Hero_PhantomLancer.SpiritLance.Impact", 1),
+    ]);
+    let copy_pos = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.is_illusion && !known.contains(&unit.id))
+        .expect("Spirit Lance spawns an illusion")
+        .pos;
+    let [cx, cy] = stage.pixel_of(copy_pos, 60);
+    let area = [
+        cx.saturating_sub(45) as usize,
+        cy.saturating_sub(45) as usize,
+        90,
+        90,
+    ];
+    let patch = stage.screen.colours(area);
+    let golden = patch
+        .iter()
+        .filter(|&&[r, g, b]| r > 110 && g > 80 && b < r / 3)
+        .count();
+    let azure = patch
+        .iter()
+        .filter(|&&[r, _, b]| b > 110 && r < b / 2)
+        .count();
+    expect(
+        (
+            film.saw("status_effect_phantom_lancer_illusion.vpcf"),
+            golden > azure,
+        ),
+        Expected::contract(
+            "Spirit Lance illusion uses Phantom Lancer's golden illusion coat",
+            (true, true),
+        ),
+    );
 }
