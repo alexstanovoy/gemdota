@@ -115,6 +115,37 @@ fn scatterblast_is_seen_to_leave_the_gun() {
 }
 
 #[test]
+#[ignore = "red: GD-G20-028: Scatterblast impact on struck enemies is alive but draws no particles"]
+fn scatterblast_is_seen_to_strike_its_target() {
+    let mut duel = against_axe(500);
+    let foe = duel.foe.expect("a foe");
+    let before_hp = duel.read(foe, |unit| unit.hp);
+    duel.cast("snapfire_scatterblast", Aim::UnderFoe);
+    let (mut fired, mut struck, mut debuff, mut impact) = (false, false, 0u32, 0u32);
+    for _ in 0..60 {
+        duel.ticks(1);
+        fired |= duel.screen.heard("Hero_Snapfire.Shotgun.Fire") > 0;
+        struck |= duel.read(foe, |unit| unit.hp) < before_hp;
+        debuff = debuff.max(duel.screen.drawn("hero_snapfire_shotgun_debuff"));
+        impact = impact.max(duel.screen.drawn("hero_snapfire_shotgun_impact"));
+    }
+    expect(
+        (fired, struck, debuff > 0, duel.screen.peak() > 0.05),
+        Expected::contract(
+            "Scatterblast fires aloud and strikes the enemy",
+            (true, true, true, true),
+        ),
+    );
+    expect(
+        impact > 0,
+        Expected::contract(
+            "Scatterblast draws its impact effect on the struck enemy",
+            true,
+        ),
+    );
+}
+
+#[test]
 #[ignore = "red: GD-G20-016: Firesnap Cookie without the Shard sends a Mortimer Kisses blob after it"]
 fn a_cookie_without_the_shard_sends_no_blob_after_it() {
     let mut duel = against_axe(900);
