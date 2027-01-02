@@ -562,52 +562,171 @@ fn illusions_live_on_through_the_death_of_their_hero() {
     );
 }
 
-/// All illusions of his own doing are golden, and those of everything else blue.
+/// All illusions of his own doing (Spirit Lance, Doppelganger, Juxtapose) are golden with
+/// `status_effect_phantom_lancer_illusion`, and those of an Illusion Rune are blue.
 #[test]
 #[ignore = "red: GD-G16-019: the illusion that a Spirit Lance leaves is blue"]
 fn spirit_lance_leaves_a_golden_illusion() {
-    use dotaoss_proto::{HeroId, Target};
+    use super::super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId, RuneKind, Target};
+    use gemdota_engine::api::Action;
 
-    let mut stage =
-        super::super::bodies::stage::Stage::against(HeroId::PHANTOM_LANCER, HeroId::AXE, [700, 0]);
-    let known: Vec<_> = stage.units().into_iter().map(|unit| unit.id).collect();
-    let foe = Target::Unit(stage.foe().id);
-    stage.cast("phantom_lancer_spirit_lance", foe);
-    let film = stage.film_ticks(78);
-    stage.expect_heard(&[
-        ("Hero_PhantomLancer.SpiritLance.Throw", 1),
-        ("Hero_PhantomLancer.SpiritLance.Impact", 1),
-    ]);
-    let copy_pos = stage
-        .units()
-        .into_iter()
-        .find(|unit| unit.is_illusion && !known.contains(&unit.id))
-        .expect("Spirit Lance spawns an illusion")
-        .pos;
-    let [cx, cy] = stage.pixel_of(copy_pos, 60);
-    let area = [
-        cx.saturating_sub(45) as usize,
-        cy.saturating_sub(45) as usize,
-        90,
-        90,
-    ];
-    let patch = stage.screen.colours(area);
-    let golden = patch
-        .iter()
-        .filter(|&&[r, g, b]| r > 110 && g > 80 && b < r / 3)
-        .count();
-    let azure = patch
-        .iter()
-        .filter(|&&[r, _, b]| b > 110 && r < b / 2)
-        .count();
+    const COAT: &str = "status_effect_phantom_lancer_illusion.vpcf";
+    let measure_tint = |stage: &Stage, pos: dotaoss_proto::Vec2| -> (usize, usize) {
+        let [cx, cy] = stage.pixel_of(pos, 60);
+        let [width, height] = stage.screen.size;
+        let left = cx.saturating_sub(45) as usize;
+        let top = cy.saturating_sub(45) as usize;
+        let w = 90usize.min(width as usize - left);
+        let h = 90usize.min(height as usize - top);
+        let patch = stage.screen.colours([left, top, w, h]);
+        let golden = patch
+            .iter()
+            .filter(|&&[r, g, b]| r > 110 && g > 80 && b < r / 3)
+            .count();
+        let azure = patch
+            .iter()
+            .filter(|&&[r, _, b]| b > 110 && r < b / 2)
+            .count();
+        (golden, azure)
+    };
+
+    // 1. Spirit Lance -> golden with live PL status coat.
+    let (lance_ok, lance_gold, lance_blue) = {
+        let mut lance_stage = Stage::against(HeroId::PHANTOM_LANCER, HeroId::AXE, [700, 0]);
+        let known: Vec<_> = lance_stage
+            .units()
+            .into_iter()
+            .map(|unit| unit.id)
+            .collect();
+        let foe = Target::Unit(lance_stage.foe().id);
+        lance_stage.cast("phantom_lancer_spirit_lance", foe);
+        let lance_film = lance_stage.film_ticks(78);
+        lance_stage.expect_heard(&[
+            ("Hero_PhantomLancer.SpiritLance.Throw", 1),
+            ("Hero_PhantomLancer.SpiritLance.Impact", 1),
+        ]);
+        let lance_copy = lance_stage
+            .units()
+            .into_iter()
+            .find(|unit| unit.is_illusion && !known.contains(&unit.id))
+            .expect("Spirit Lance spawns an illusion");
+        let (lance_gold, lance_blue) = measure_tint(&lance_stage, lance_copy.pos);
+        (
+            lance_film.was_live(COAT) && lance_gold > lance_blue && lance_gold > 100,
+            lance_gold,
+            lance_blue,
+        )
+    };
+
+    // 2. Doppelganger -> golden with live PL status coat.
+    let (doppel_ok, doppel_gold, doppel_blue) = {
+        let mut doppel_stage = Stage::against(HeroId::PHANTOM_LANCER, HeroId::AXE, [1200, 0]);
+        let known: Vec<_> = doppel_stage.units().into_iter().map(|u| u.id).collect();
+        let aside = Target::Pos(doppel_stage.spot([120, 0]));
+        doppel_stage.cast("phantom_lancer_doppelwalk", aside);
+        let doppel_film = doppel_stage.film_ticks(70);
+        doppel_stage.expect_aloud(0.05);
+        let doppel_copy = doppel_stage
+            .units()
+            .into_iter()
+            .find(|unit| unit.is_illusion && !known.contains(&unit.id))
+            .expect("Doppelganger spawns illusions");
+        let (doppel_gold, doppel_blue) = measure_tint(&doppel_stage, doppel_copy.pos);
+        (
+            doppel_film.was_live(COAT) && doppel_gold > doppel_blue && doppel_gold > 100,
+            doppel_gold,
+            doppel_blue,
+        )
+    };
+
+    // 3. Juxtapose -> golden with live PL status coat.
+    let (jux_ok, jux_gold, jux_blue) = {
+        let mut jux_stage = Stage::against(HeroId::PHANTOM_LANCER, HeroId::AXE, [180, 0]);
+        let known: Vec<_> = jux_stage.units().into_iter().map(|u| u.id).collect();
+        let foe = Target::Unit(jux_stage.foe().id);
+        jux_stage.order(Action::Attack(foe));
+        let mut jux_film = super::super::bodies::stage::Film::default();
+        let mut jux_copy_pos = None;
+        for _ in 0..180 {
+            jux_stage.record_ticks(2, &mut jux_film);
+            if let Some(copy) = jux_stage
+                .units()
+                .into_iter()
+                .find(|unit| unit.is_illusion && !known.contains(&unit.id))
+            {
+                jux_copy_pos = Some(copy.pos);
+                break;
+            }
+        }
+        let jux_pos = jux_copy_pos.expect("Juxtapose spawns an illusion on attacks");
+        let (jux_gold, jux_blue) = measure_tint(&jux_stage, jux_pos);
+        (
+            jux_film.was_live(COAT) && jux_gold > jux_blue && jux_gold > 100,
+            jux_gold,
+            jux_blue,
+        )
+    };
+
+    // 4. Illusion Rune -> blue, without PL's golden status coat.
+    let (rune_ok, rune_gold, rune_blue) = {
+        let mut rune_stage = Stage::alone(HeroId::PHANTOM_LANCER);
+        rune_stage.cheat(Cheat::AllVision { on: true });
+        rune_stage.cheat(Cheat::DemoRune {
+            kind: RuneKind::Illusion,
+        });
+        rune_stage.ticks(20);
+        let known: Vec<_> = rune_stage.units().into_iter().map(|u| u.id).collect();
+        let rune = rune_stage
+            .world_view()
+            .runes
+            .iter()
+            .find(|rune| rune.kind == RuneKind::Illusion)
+            .expect("Illusion Rune on the ground")
+            .id;
+        rune_stage.forget();
+        rune_stage.order(Action::Take(rune));
+        let rune_film = rune_stage.film_ticks(90);
+        let rune_copy = rune_stage
+            .units()
+            .into_iter()
+            .find(|unit| unit.is_illusion && !known.contains(&unit.id))
+            .expect("Illusion Rune spawns illusions");
+        let (rune_gold, rune_blue) = measure_tint(&rune_stage, rune_copy.pos);
+        (
+            !rune_film.was_live(COAT) && rune_blue > rune_gold,
+            rune_gold,
+            rune_blue,
+        )
+    };
+
     expect(
         (
-            film.saw("status_effect_phantom_lancer_illusion.vpcf"),
-            golden > azure,
+            lance_ok,
+            doppel_ok,
+            jux_ok,
+            rune_ok,
+            [
+                (lance_gold, lance_blue),
+                (doppel_gold, doppel_blue),
+                (jux_gold, jux_blue),
+                (rune_gold, rune_blue),
+            ],
         ),
         Expected::contract(
-            "Spirit Lance illusion uses Phantom Lancer's golden illusion coat",
-            (true, true),
+            "Spirit Lance, Doppelganger, and Juxtapose illusions wear live golden PL status coats while Illusion Rune copies are blue",
+            (
+                true,
+                true,
+                true,
+                true,
+                [
+                    (lance_gold, lance_blue),
+                    (doppel_gold, doppel_blue),
+                    (jux_gold, jux_blue),
+                    (rune_gold, rune_blue),
+                ],
+            ),
         ),
     );
 }

@@ -336,7 +336,7 @@ fn heroes_glow_on_their_pages_as_in_the_game() {
     }
 }
 
-/// The fire of his blades and his body burns on while he lies dead.
+/// The fire of his blades and his body burns on until his corpse is gone.
 #[test]
 #[ignore = "red: GD-G07-027: his flames go out the moment he dies"]
 fn his_flames_burn_on_while_he_lies_dead() {
@@ -351,18 +351,32 @@ fn his_flames_burn_on_while_he_lies_dead() {
         Expected::contract("Ember Spirit burns while alive", (alive, true)),
     );
     stage.cheat(Cheat::Suicide);
-    stage.ticks(20);
+    stage.ticks(8);
+    let mut corpse_ticks = 0_usize;
+    let mut dark_corpse_ticks = 0_usize;
+    for _ in 0..240 {
+        stage.ticks(1);
+        if stage.screen.presenter.client().cast().active_corpse_count() == 0 {
+            if corpse_ticks > 0 {
+                break;
+            }
+            continue;
+        }
+        corpse_ticks += 1;
+        if stage.screen.drawn("ember_spirit_ambient") == 0 {
+            dark_corpse_ticks += 1;
+        }
+    }
     stage.expect_aloud(0.05);
     expect(
         stage.heard("Hero_EmberSpirit.Death") > 0,
         Expected::contract("Ember Spirit death is heard", true),
     );
-    let dead = stage.screen.drawn("ember_spirit_ambient");
     expect(
-        (dead, dead > 0),
+        (corpse_ticks > 20, dark_corpse_ticks, corpse_ticks),
         Expected::contract(
-            "Ember Spirit ambient flames keep burning on his corpse",
-            (dead, true),
+            "Ember Spirit ambient flames keep burning on his corpse until the corpse is gone",
+            (true, 0, corpse_ticks),
         ),
     );
 }
@@ -389,11 +403,14 @@ fn luna_is_seen_in_her_lights_and_heard_to_attack() {
         "luna_ambient_lunar_blessing.vpcf",
         "luna_ambient_moon_glaive.vpcf",
     ];
-    let unseen: Vec<&str> = lights.into_iter().filter(|name| !film.saw(name)).collect();
+    let unseen: Vec<&str> = lights
+        .into_iter()
+        .filter(|name| film.drawn_whole(name) == 0)
+        .collect();
     expect(
         unseen,
         Expected::contract(
-            "Luna draws both her Lunar Blessing and Moon Glaive ambient lights",
+            "Luna draws both her Lunar Blessing and Moon Glaive ambient lights whole",
             Vec::<&str>::new(),
         ),
     );
@@ -439,20 +456,25 @@ fn a_hero_that_takes_a_rune_is_heard_and_glows_with_it_whoever_is_in_the_match()
         stage.order(Action::Take(rune));
         let film = stage.film_ticks(90);
         stage.expect_heard(&[(event, 1)]);
-        if !film.saw(glow) {
+        if film.drawn_whole(glow) == 0 {
             bare.push(glow);
         }
     }
     stage.give("item_ethereal_blade");
+    stage.ticks(10);
+    let own_pos = stage.own().pos;
+    let before_ghost = stage.screen.picture();
     stage.forget();
     let own = Target::Unit(stage.own().id);
     stage.cast("item_ethereal_blade", own);
     let eblade = stage.film_ticks(42);
+    let ghost_changed = stage.changed_above(&before_ghost, own_pos, 60, 75, 40);
     stage.expect_heard(&[
         ("DOTA_Item.EtherealBlade.Activate", 1),
         ("DOTA_Item.EtherealBlade.Target", 1),
     ]);
-    if !eblade.saw("status_effect_ghost.vpcf") {
+    // Status coats draw zero particles by design: require the coat to be live and paint the body.
+    if !eblade.was_live("status_effect_ghost.vpcf") || ghost_changed <= 1500 {
         bare.push("status_effect_ghost.vpcf");
     }
     stage.cheat(Cheat::Suicide);
@@ -470,13 +492,13 @@ fn a_hero_that_takes_a_rune_is_heard_and_glows_with_it_whoever_is_in_the_match()
             stage.focus(hero.pos);
         }
     }
-    if !respawn.saw("generic_hero_status/respawn") {
+    if respawn.drawn_whole("generic_hero_status/respawn") == 0 {
         bare.push("generic_hero_status/respawn");
     }
     expect(
         bare,
         Expected::contract(
-            "all rune glows, Ethereal Blade ghost coat, and respawn light draw for any hero",
+            "all rune glows and respawn light draw whole, and Ethereal Blade ghost coat is live and paints the body",
             Vec::<&str>::new(),
         ),
     );
@@ -500,8 +522,8 @@ fn medusa_wears_the_bubble_of_her_mana_shield_while_she_shoots_and_is_heard() {
         Expected::contract("Medusa's bow is heard", true),
     );
     expect(
-        film.saw("medusa_mana_shield"),
-        Expected::contract("Medusa's Mana Shield bubble draws around her", true),
+        film.drawn_whole("medusa_mana_shield") > 0,
+        Expected::contract("Medusa's Mana Shield bubble draws whole around her", true),
     );
 }
 
@@ -515,18 +537,25 @@ fn ghost_scepter_is_heard_and_paints_its_bearer() {
 
     let mut stage = Stage::alone(HeroId::SVEN);
     stage.give("item_ghost");
+    stage.ticks(10);
+    let own_pos = stage.own().pos;
+    let before = stage.screen.picture();
     stage.forget();
     stage.cast("item_ghost", Target::None);
     let film = stage.film_ticks(20);
+    let changed = stage.changed_above(&before, own_pos, 60, 75, 40);
     stage.expect_heard(&[("DOTA_Item.GhostScepter.Activate", 1)]);
     expect(
-        [
-            film.saw("status_effect_ghost.vpcf"),
-            film.saw("items_fx/ghost.vpcf"),
-        ],
+        (
+            film.was_live("status_effect_ghost.vpcf"),
+            changed > 1500,
+            film.drawn_whole("items_fx/ghost.vpcf") > 0,
+            film.copies("items_fx/ghost.vpcf"),
+            changed,
+        ),
         Expected::contract(
-            "Ghost Scepter draws both its status coat and ghost mist",
-            [true, true],
+            "Ghost Scepter runs its live status coat painting the hero and draws one whole ghost mist",
+            (true, true, true, 1, changed),
         ),
     );
 }
@@ -656,6 +685,8 @@ fn ringmaster_box_is_of_gold() {
     let ringmaster = dotaoss_core::hero_by_key("npc_dota_hero_ringmaster").expect("Ringmaster");
     let mut stage = Stage::against(ringmaster, HeroId::AXE, [450, 0]);
     let own = stage.own().id;
+    let is_gold = |[r, g, b]: [u8; 3]| r > 190 && g > 140 && i32::from(b) < i32::from(r) - 60;
+    let before_gold = stage.colored_above(stage.own().pos, 60, 100, is_gold);
     stage.cast("ringmaster_the_box", Target::Unit(own));
     let mut boxed = false;
     for _ in 0..60 {
@@ -673,12 +704,14 @@ fn ringmaster_box_is_of_gold() {
         Expected::contract("Escape Act sound is heard", true),
     );
     let pos = stage.own().pos;
-    let gold = stage.colored_above(pos, 60, 100, |[r, g, b]| {
-        r > 190 && g > 140 && i32::from(b) < i32::from(r) - 60
-    });
+    let gold = stage.colored_above(pos, 60, 100, is_gold);
+    // Require a clear gold increase above idle Ringmaster at this 200x200 capture box.
     expect(
-        (gold, gold > 300),
-        Expected::contract("the closed Escape Act box shines bright gold", (gold, true)),
+        (gold > before_gold + 500, gold, before_gold),
+        Expected::contract(
+            "the closed Escape Act box adds >500 bright gold pixels over idle Ringmaster",
+            (true, gold, before_gold),
+        ),
     );
 }
 
@@ -691,6 +724,8 @@ fn whoever_is_shackled_glows() {
 
     let mut stage = Stage::against(HeroId::SHADOW_SHAMAN, HeroId::PUDGE, [400, 0]);
     let foe = stage.foe().id;
+    let is_glaring = |[r, g, b]: [u8; 3]| r > 230 && g > 190 && b > 150;
+    let before_glaring = stage.colored_above(stage.unit(foe).pos, 60, 60, is_glaring);
     stage.cast("shadow_shaman_shackles", Target::Unit(foe));
     let film = stage.film_ticks(60);
     stage.expect_heard(&[("Hero_ShadowShaman.Shackles.Cast", 1)]);
@@ -699,12 +734,14 @@ fn whoever_is_shackled_glows() {
         Expected::contract("Shackles ropes draw", true),
     );
     let foe_pos = stage.unit(foe).pos;
-    let glaring = stage.colored_above(foe_pos, 60, 60, |[r, g, b]| r > 230 && g > 190 && b > 150);
+    let glaring = stage.colored_above(foe_pos, 60, 60, is_glaring);
+    // Unshackled Pudge in this 120x120 box already reads ~1600..2250 glaring pixels; Shackles
+    // adds over +2500 white-hot pixels in the reference build, so require +1500 above live idle.
     expect(
-        (glaring, glaring > 1100),
+        (glaring > before_glaring + 1500, glaring, before_glaring),
         Expected::contract(
-            "the shackled victim glows brightly under Shackles",
-            (glaring, true),
+            "the shackled victim adds >1500 white-hot glare pixels above unshackled idle",
+            (true, glaring, before_glaring),
         ),
     );
 }

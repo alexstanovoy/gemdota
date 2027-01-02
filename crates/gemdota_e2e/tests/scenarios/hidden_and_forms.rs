@@ -711,10 +711,10 @@ fn the_ancestral_spirit_is_a_ghost_that_one_sees_through() {
     );
 }
 
-/// Lina bursts into flames when slain by enemies.
+/// Lina bursts into flames once when slain by enemies, and not on `Suicide`.
 #[test]
 fn lina_burns_up_as_she_is_slain() {
-    use super::bodies::stage::Stage;
+    use super::bodies::stage::{Film, Stage};
     use dotaoss_proto::{CheatHp, CheatVitals};
 
     let mut stage = Stage::alone(HeroId::LINA);
@@ -727,16 +727,14 @@ fn lina_burns_up_as_she_is_slain() {
         vitals: CheatVitals::Hp(low_hp),
     });
     stage.forget();
-    let mut flames = false;
+    let mut film = Film::default();
     for _ in 0..30 {
-        let film = stage.film_ticks(10);
-        flames |= film.saw("lina_death");
+        stage.record_ticks(10, &mut film);
         if stage.screen.presenter.client().cast().active_corpse_count() > 0 {
             break;
         }
     }
-    let tail = stage.film_ticks(30);
-    flames |= tail.saw("lina_death");
+    stage.record_ticks(30, &mut film);
     let cries = stage
         .heard_events()
         .iter()
@@ -744,10 +742,14 @@ fn lina_burns_up_as_she_is_slain() {
         .count();
     stage.expect_aloud(0.05);
     expect(
-        (cries, flames),
+        (
+            cries,
+            film.drawn_whole("lina_death") > 0,
+            film.copies("lina_death"),
+        ),
         Expected::contract(
-            "Lina cries out once as she is slain and burns up in lina_death",
-            (1, true),
+            "Lina cries out once as she is slain and burns up once in whole lina_death",
+            (1, true, 1),
         ),
     );
 }
@@ -773,18 +775,21 @@ fn a_wolf_that_falls_turns_back_into_lycan_on_the_way() {
     expect(
         (
             film.played(own, "die_forward_transform"),
-            film.saw("lycan_shapeshift_death_fwd.vpcf"),
+            film.drawn_whole("lycan_shapeshift_death_fwd.vpcf") > 0,
         ),
         Expected::contract(
-            "a falling wolf plays die_forward_transform and draws lycan_shapeshift_death_fwd",
+            "a falling wolf plays die_forward_transform and draws lycan_shapeshift_death_fwd whole",
             (true, true),
         ),
     );
 }
 
-#[test]
-#[ignore = "red: GD-G13-013: nothing hides Meepo in the ground, and a mound that has no sequences is not drawn"]
-fn meepo_petrify_puts_him_under_a_mound_where_he_is_heard_to_dig() {
+fn cast_meepo_petrify() -> (
+    super::bodies::stage::Stage,
+    super::bodies::stage::Film,
+    bool,
+    bool,
+) {
     use super::bodies::stage::Stage;
     use dotaoss_proto::AbilityListIndex;
 
@@ -809,17 +814,34 @@ fn meepo_petrify_puts_him_under_a_mound_where_he_is_heard_to_dig() {
     let film = stage.film_ticks(45);
     let is_hidden = !body_drawn(&stage);
     stage.expect_heard(&[("Hero_Meepo.Petrify.Cast", 1)]);
+    (stage, film, stood, is_hidden)
+}
+
+#[test]
+#[ignore = "red: GD-G13-013a: meepo_burrow lacks named-model-sequence operators so its mound is not drawn whole"]
+fn meepo_petrify_puts_him_under_a_mound_where_he_is_heard_to_dig() {
+    let (_stage, film, stood, _is_hidden) = cast_meepo_petrify();
     expect(
-        (stood, film.saw("meepo_burrow")),
+        (
+            stood,
+            film.drawn_whole("meepo_burrow.vpcf") > 0,
+            film.saw_any_part("meepo_burrow_model"),
+        ),
         Expected::contract(
-            "Meepo stood before and earth flies up as he digs",
-            (true, true),
+            "Meepo stood before and meepo_burrow draws whole with its meepo_burrow_model mound",
+            (true, true, true),
         ),
     );
+}
+
+#[test]
+#[ignore = "red: GD-G13-013b: nothing hides Meepo's body underground during Petrify"]
+fn meepo_petrify_hides_his_body_underground() {
+    let (_stage, _film, stood, is_hidden) = cast_meepo_petrify();
     expect(
-        (film.saw("meepo_burrow_model"), is_hidden),
+        (stood, is_hidden),
         Expected::contract(
-            "a burrow mound is drawn while Meepo himself is hidden underground",
+            "Meepo's body is drawn before Petrify and hidden underground while burrowed",
             (true, true),
         ),
     );
@@ -828,22 +850,26 @@ fn meepo_petrify_puts_him_under_a_mound_where_he_is_heard_to_dig() {
 #[test]
 #[ignore = "red: GD-G13-017: what a hero wears overhead stays there while he is disguised, and gives him away"]
 fn monkey_king_in_disguise_has_no_flare_above_him_when_he_is_heard_to_change() {
-    use super::bodies::stage::Stage;
+    use super::bodies::stage::{Film, Stage};
 
     let mut stage = Stage::against(HeroId::MONKEY_KING, HeroId::AXE, [200, 0]);
     let foe = Target::Unit(stage.foe().id);
     stage.order(Action::Attack(foe));
+    let mut mastery_film = Film::default();
     let mut has_mastery = false;
     for _ in 0..400 {
-        stage.ticks(1);
-        if !stage.effects("monkey_king_quad_tap_overhead").is_empty() {
+        stage.record_ticks(1, &mut mastery_film);
+        if mastery_film.drawn_whole("monkey_king_quad_tap_overhead") > 0 {
             has_mastery = true;
             break;
         }
     }
     expect(
         has_mastery,
-        Expected::contract("four blows activate Jingu Mastery overhead", true),
+        Expected::contract(
+            "four blows activate Jingu Mastery overhead drawn whole",
+            true,
+        ),
     );
     stage.order(Action::Stop);
     stage.ticks(30);
@@ -870,14 +896,22 @@ fn morphling_is_heard_and_seen_to_turn_back() {
     use super::bodies::stage::Stage;
 
     let mut stage = Stage::against(HeroId::MORPHLING, HeroId::AXE, [350, 0]);
-    let foe = Target::Unit(stage.foe().id);
-    stage.cast("morphling_replicate", foe);
+    let own = stage.own().id;
+    let foe_id = stage.foe().id;
+    let morph_model = stage.actor_model(own).expect("Morphling model staged");
+    let axe_model = stage.actor_model(foe_id).expect("Axe model staged");
+    stage.cast("morphling_replicate", Target::Unit(foe_id));
     stage.ticks(40);
+    let morphed_model = stage.actor_model(own);
     expect(
-        (stage.heard("Hero_Morphling.Replicate"), stage.own().hero),
+        (
+            stage.heard("Hero_Morphling.Replicate"),
+            stage.own().hero,
+            morphed_model == Some(axe_model) && morphed_model != Some(morph_model),
+        ),
         Expected::contract(
-            "Morphling replicates Axe and plays Replicate sound",
-            (1, Some(HeroId::MORPHLING)),
+            "Morphling replicates Axe, is drawn as Axe, and plays Replicate sound",
+            (1, Some(HeroId::MORPHLING), true),
         ),
     );
     stage.cast("morphling_morph_replicate", Target::None);
@@ -889,21 +923,64 @@ fn morphling_is_heard_and_seen_to_turn_back() {
     );
 }
 
-fn hero_dies_in_effect(hero: HeroId, words_prefix: &str, system: &str) {
+#[test]
+fn morphling_is_drawn_as_a_foe_who_has_learned_nothing() {
+    use super::bodies::stage::Stage;
+    use gemdota_engine::api::InstanceKey;
+
+    let mut stage = Stage::alone(HeroId::MORPHLING);
+    let own = stage.own().id;
+    // Unlevelled enemy Axe has learned zero abilities.
+    let foe_id = stage.summon(HeroId::AXE, true, [350, 0]);
+    stage.ticks(30);
+    expect(
+        stage
+            .unit(foe_id)
+            .abilities
+            .iter()
+            .all(|a| a.level.unwrap_or(0) == 0),
+        Expected::contract("the summoned Axe has learned zero abilities", true),
+    );
+    let axe_model = stage.actor_model(foe_id).expect("unlevelled Axe model");
+    stage.forget();
+    stage.cast("morphling_replicate", Target::Unit(foe_id));
+    stage.ticks(40);
+    stage.expect_heard(&[("Hero_Morphling.Replicate", 1)]);
+    let own_key = InstanceKey {
+        slot: own.index(),
+        generation: own.generation(),
+    };
+    let drawn = stage.screen.presenter.body_of(own_key)[0];
+    let morphed_model = stage.actor_model(own);
+    expect(
+        (drawn, morphed_model == Some(axe_model)),
+        Expected::contract(
+            "Morphling stays drawn as Axe even when the replicated Axe has learned no abilities",
+            (true, true),
+        ),
+    );
+}
+
+fn hero_dies_in_effect(
+    hero: HeroId,
+    words_prefix: &str,
+    system: &str,
+    ignore_decode_failed: &[&str],
+) {
     use super::bodies::stage::Stage;
 
     let mut stage = Stage::against(hero, HeroId::AXE, [400, 0]);
     stage.forget();
     stage.cheat(Cheat::Suicide);
     let film = stage.film_ticks(50);
-    stage.expect_aloud(0.05);
+    stage.expect_aloud_ignoring(0.05, ignore_decode_failed);
     expect(
         stage.heard_prefix(words_prefix),
         Expected::contract("hero death voice line plays once", 1),
     );
     expect(
-        (system, film.saw(system)),
-        Expected::contract("hero death particle system draws", (system, true)),
+        (system, film.drawn_whole(system) > 0),
+        Expected::contract("hero death particle system draws whole", (system, true)),
     );
 }
 
@@ -911,49 +988,87 @@ fn hero_dies_in_effect(hero: HeroId, words_prefix: &str, system: &str) {
 #[ignore = "red: GD-G15-023: Oracle dies as any other body"]
 fn oracle_goes_back_to_the_stars_as_he_dies() {
     let hero = dotaoss_core::hero_by_key("npc_dota_hero_oracle").expect("Oracle");
-    hero_dies_in_effect(hero, "oracle_orac_death", "oracle_death.vpcf");
+    hero_dies_in_effect(hero, "oracle_orac_death", "oracle_death.vpcf", &[]);
 }
 
 #[test]
 #[ignore = "red: GD-G15-022: Outworld Destroyer dies as any other body"]
 fn outworld_destroyer_goes_up_in_smoke_as_he_dies() {
+    // `Hero_ObsidianDestroyer.Death` currently hits `DecodeFailed` in the audio mixer (a separate
+    // product audio fault); exclude only that clip here so other drops remain caught.
     hero_dies_in_effect(
         HeroId::OBSIDIAN_DESTROYER,
         "outworld_destroyer_odest_death",
         "obsidian_death_swap.vpcf",
+        &["Hero_ObsidianDestroyer.Death"],
     );
 }
 
-/// Nobody hears the wings of a bird that is inside of an egg.
+/// Nobody hears animation-marker sounds from any body hidden by a modifier (Supernova egg,
+/// Astral Imprisonment, Disruption).
 #[test]
-#[ignore = "red: GD-G16-014: the wings of Phoenix flap on inside of its egg"]
+#[ignore = "red: GD-G16-014: animation-marker sounds like Phoenix wings keep playing while a hero's body is hidden"]
 fn no_wings_are_heard_from_inside_the_egg() {
     use super::bodies::stage::Stage;
 
     let phoenix = dotaoss_core::hero_by_key("npc_dota_hero_phoenix").expect("Phoenix");
-    let mut stage = Stage::against(phoenix, HeroId::AXE, [600, 0]);
-    stage.cast("phoenix_supernova", Target::None);
-    let begin = stage.film_ticks(20);
+    let shadow_demon =
+        dotaoss_core::hero_by_key("npc_dota_hero_shadow_demon").expect("Shadow Demon");
+
+    // 1. Phoenix inside Supernova egg.
+    let egg_flaps = {
+        let mut egg_stage = Stage::against(phoenix, HeroId::AXE, [600, 0]);
+        egg_stage.cast("phoenix_supernova", Target::None);
+        let begin = egg_stage.film_ticks(20);
+        expect(
+            (
+                begin.saw("phoenix_supernova_egg.vpcf"),
+                egg_stage.heard("Hero_Phoenix.SuperNova.Begin"),
+            ),
+            Expected::contract("Supernova egg draws and begin sound plays", (true, 1)),
+        );
+        egg_stage.forget();
+        egg_stage.ticks(120);
+        egg_stage.expect_aloud(0.05);
+        egg_stage.heard("Hero_Phoenix.Flap")
+    };
+
+    // 2. Phoenix hidden inside Outworld Destroyer's Astral Imprisonment.
+    let astral_flaps = {
+        let mut astral_stage = Stage::against(HeroId::OBSIDIAN_DESTROYER, phoenix, [450, 0]);
+        let astral_phoenix = astral_stage.foe().id;
+        astral_stage.cast(
+            "obsidian_destroyer_astral_imprisonment",
+            Target::Unit(astral_phoenix),
+        );
+        astral_stage.ticks(15);
+        astral_stage.forget();
+        astral_stage.ticks(95);
+        astral_stage.heard("Hero_Phoenix.Flap")
+    };
+
+    // 3. Phoenix hidden inside Shadow Demon's Disruption.
+    let disrupt_flaps = {
+        let mut disrupt_stage = Stage::against(shadow_demon, phoenix, [450, 0]);
+        let disrupt_phoenix = disrupt_stage.foe().id;
+        disrupt_stage.cast("shadow_demon_disruption", Target::Unit(disrupt_phoenix));
+        disrupt_stage.ticks(15);
+        disrupt_stage.forget();
+        disrupt_stage.ticks(65);
+        disrupt_stage.heard("Hero_Phoenix.Flap")
+    };
+
     expect(
-        (
-            begin.saw("phoenix_supernova_egg.vpcf"),
-            stage.heard("Hero_Phoenix.SuperNova.Begin"),
-        ),
-        Expected::contract("Supernova egg draws and begin sound plays", (true, 1)),
-    );
-    stage.forget();
-    stage.ticks(120);
-    stage.expect_aloud(0.05);
-    expect(
-        stage.heard("Hero_Phoenix.Flap"),
+        (egg_flaps, astral_flaps, disrupt_flaps),
         Expected::contract(
-            "Phoenix wings do not flap while hidden inside Supernova egg",
-            0,
+            "Phoenix wings stay silent under every body-hiding modifier (Supernova, Astral Imprisonment, Disruption)",
+            (0, 0, 0),
         ),
     );
 }
 
-/// A Hex on the enemy first shows that another body has other bones.
+/// A Hex on the enemy first shows that another body has other bones; Fowl Play must put the
+/// chicken on Shadow Shaman and on both of his images.
 #[test]
 #[ignore = "red: GD-G19-041: whom Fowl Play saves keeps his own body instead of a chicken's"]
 fn shadow_shaman_cheats_death_as_a_chicken() {
@@ -974,8 +1089,9 @@ fn shadow_shaman_cheats_death_as_a_chicken() {
     let [hero_bones, foe_bones] = [bones(&stage, own), bones(&stage, foe)];
     stage.cast("shadow_shaman_voodoo", Target::Unit(foe));
     stage.ticks(20);
+    let chicken_bones = bones(&stage, foe);
     expect(
-        bones(&stage, foe) != foe_bones,
+        chicken_bones != foe_bones && chicken_bones > 0,
         Expected::contract("hexing the foe swaps its skeleton to a chicken", true),
     );
     stage.ticks(120);
@@ -1000,11 +1116,27 @@ fn shadow_shaman_cheats_death_as_a_chicken() {
         Expected::contract("Fowl Play labels Shadow Shaman HEXED", true),
     );
     let after_bones = bones(&stage, own);
+    let image_bones: Vec<usize> = stage
+        .units()
+        .into_iter()
+        .filter(|unit| unit.is_illusion && unit.hero == Some(HeroId::SHADOW_SHAMAN))
+        .map(|unit| bones(&stage, unit.id))
+        .collect();
+    let all_images_chicken = image_bones.len() >= 2
+        && image_bones
+            .iter()
+            .all(|&count| count == chicken_bones && count != hero_bones);
     expect(
-        (after_bones != hero_bones, after_bones, hero_bones),
+        (
+            after_bones == chicken_bones && after_bones != hero_bones,
+            all_images_chicken,
+            after_bones,
+            chicken_bones,
+            &image_bones,
+        ),
         Expected::contract(
-            "Fowl Play transforms Shadow Shaman into a chicken body",
-            (true, after_bones, hero_bones),
+            "Fowl Play transforms Shadow Shaman and both of his images into chicken bodies",
+            (true, true, after_bones, chicken_bones, &image_bones),
         ),
     );
 }

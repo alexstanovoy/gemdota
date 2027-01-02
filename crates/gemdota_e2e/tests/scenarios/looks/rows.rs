@@ -385,7 +385,7 @@ fn an_elder_dragon_comes_in_the_colour_of_its_level() {
     );
 }
 
-/// A red haze is about him for as long as he is a wolf.
+/// A red haze is about him for as long as he is a wolf, and ends with the form.
 #[test]
 #[ignore = "red: GD-G12-025: Lycan is a wolf without the haze of one"]
 fn lycan_is_seen_in_the_haze_of_a_wolf_and_heard_to_become_one() {
@@ -409,10 +409,35 @@ fn lycan_is_seen_in_the_haze_of_a_wolf_and_heard_to_become_one() {
         "lycan_shapeshift_buff.vpcf",
         "lycan_shapeshift_portrait.vpcf",
     ];
-    let unseen: Vec<&str> = haze.into_iter().filter(|name| !film.saw(name)).collect();
+    let unseen: Vec<&str> = haze
+        .into_iter()
+        .filter(|name| film.drawn_whole(name) == 0)
+        .collect();
     expect(
         unseen,
-        Expected::contract("both Shapeshift haze systems draw", Vec::<&str>::new()),
+        Expected::contract(
+            "both Shapeshift haze systems draw whole",
+            Vec::<&str>::new(),
+        ),
+    );
+    // Shapeshift lasts 25 s (750 ticks); once wolf form expires, both haze effects must end.
+    for _ in 0..840 {
+        stage.ticks(1);
+        if !stage.wears(own, "modifier_lycan_shapeshift") {
+            break;
+        }
+    }
+    stage.ticks(10);
+    let lingering: Vec<&str> = haze
+        .into_iter()
+        .filter(|name| !stage.effects(name).is_empty())
+        .collect();
+    expect(
+        (stage.wears(own, "modifier_lycan_shapeshift"), lingering),
+        Expected::contract(
+            "Shapeshift ends and its haze clears with the form",
+            (false, Vec::<&str>::new()),
+        ),
     );
 }
 
@@ -441,10 +466,16 @@ fn whom_a_wolf_bite_turns_is_seen_and_heard_to_become_a_wolf() {
         Expected::contract("the bitten ally becomes a wolf", true),
     );
     let change = ["lycan_shapeshift_cast.vpcf", "lycan_wolfbite_ambient.vpcf"];
-    let unseen: Vec<&str> = change.into_iter().filter(|name| !film.saw(name)).collect();
+    let unseen: Vec<&str> = change
+        .into_iter()
+        .filter(|name| film.drawn_whole(name) == 0)
+        .collect();
     expect(
         unseen,
-        Expected::contract("the Wolf Bite change and haze draw", Vec::<&str>::new()),
+        Expected::contract(
+            "the Wolf Bite change and haze draw whole",
+            Vec::<&str>::new(),
+        ),
     );
 }
 
@@ -457,19 +488,42 @@ fn dusk_is_heard_and_night_stalker_is_seen_to_change() {
     let mut stage = Stage::alone(HeroId::NIGHT_STALKER);
     let own = stage.own().id;
     stage.cheat(Cheat::TimeOfDay { night: true });
-    let film = stage.film_ticks(45);
+    let dusk = stage.film_ticks(45);
     stage.expect_heard(&[("General.Night", 1)]);
-    let seqs = film.sequences_of(own);
+    let seqs = dusk.sequences_of(own);
     expect(
         seqs.iter().any(|name| name.starts_with("night")),
         Expected::contract("Night Stalker takes his night body", true),
     );
-    let drawn = [
-        film.saw("nightstalker_change.vpcf"),
-        film.saw("nightstalker_night_buff.vpcf"),
-    ];
     expect(
-        drawn,
-        Expected::contract("his transformation and night aura draw", [true, true]),
+        [
+            (
+                dusk.drawn_whole("nightstalker_change.vpcf") > 0,
+                dusk.copies("nightstalker_change.vpcf"),
+            ),
+            (
+                dusk.drawn_whole("nightstalker_night_buff.vpcf") > 0,
+                dusk.copies("nightstalker_night_buff.vpcf"),
+            ),
+        ],
+        Expected::contract(
+            "at dusk his transformation and night aura each draw whole once",
+            [(true, 1), (true, 1)],
+        ),
+    );
+    stage.forget();
+    stage.cheat(Cheat::TimeOfDay { night: false });
+    let dawn = stage.film_ticks(45);
+    stage.expect_heard(&[("General.Morning", 1)]);
+    expect(
+        (
+            dawn.drawn_whole("nightstalker_change.vpcf") > 0,
+            dawn.copies("nightstalker_change.vpcf"),
+            stage.effects("nightstalker_night_buff.vpcf").is_empty(),
+        ),
+        Expected::contract(
+            "at dawn his transformation draws whole once and his night aura ends",
+            (true, 1, true),
+        ),
     );
 }
