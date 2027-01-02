@@ -1423,6 +1423,7 @@ struct HeardScreen {
     block: Vec<f32>,
     heard: Vec<(u32, Sounded)>,
     peak: f32,
+    tick_peak: f32,
     _gpu: Permit,
 }
 
@@ -1449,18 +1450,19 @@ impl HeardScreen {
             block: vec![0.0; 2 * SAMPLE_RATE as usize / 60],
             heard: Vec::new(),
             peak: 0.0,
+            tick_peak: 0.0,
             _gpu: gpu,
         }
     }
 
     fn ticks(&mut self, count: usize) {
+        self.tick_peak = 0.0;
         for _ in 0..2 * count {
             self.screen.settle();
             self.device.fill(&mut self.block);
-            self.peak = self
-                .block
-                .iter()
-                .fold(self.peak, |peak, v| peak.max(v.abs()));
+            let frame_peak = self.block.iter().fold(0.0f32, |peak, v| peak.max(v.abs()));
+            self.tick_peak = self.tick_peak.max(frame_peak);
+            self.peak = self.peak.max(frame_peak);
             let tick = self.screen.tick();
             let sounded = self.screen.presenter.client_mut().take_sounded();
             self.heard
@@ -1472,6 +1474,7 @@ impl HeardScreen {
         self.screen.presenter.client_mut().take_sounded();
         self.heard.clear();
         self.peak = 0.0;
+        self.tick_peak = 0.0;
     }
 
     fn own(&self) -> UnitView {
@@ -1630,20 +1633,8 @@ fn huskar_is_heard_once_for_each_throw_while_his_health_comes_back() {
     }
     let started = times(&demo.ear.heard, "Hero_Huskar.PreAttack");
     let impacts = times(&demo.ear.heard, "Hero_Huskar.ProjectileImpact");
-    expect(
-        (
-            throws.len() > 2,
-            impacts > 2,
-            demo.ear.peak > LOUD_FLOOR,
-            started,
-        ),
-        Expected::contract(
-            "Huskar plays PreAttack once per throw even while health regeneration shifts attack speed",
-            (true, true, true, throws.len()),
-        ),
-    );
 
-    // Invoker's Wex shifts attack speed mid-swing in the same way.
+    // Invoker's Wex/Quas swaps shift attack speed mid-swing in the same way.
     let mut invoker = SoundDemo::open(HeroId::INVOKER);
     let axe = invoker.spawn_foe(HeroId::AXE, [450, 0]);
     invoker.cast("invoker_quas", Target::None);
@@ -1653,29 +1644,47 @@ fn huskar_is_heard_once_for_each_throw_while_his_health_comes_back() {
     invoker.ear.order(Action::Attack(Target::Unit(axe)));
     invoker.ear.forget();
     let mut inv_throws = BTreeSet::new();
-    for tick in 0..90 {
-        if tick % 15 == 5 {
-            invoker.cast("invoker_wex", Target::None);
-        }
+    let mut flip_to_wex = true;
+    for _ in 0..90 {
         invoker.step(1);
         if let Some(action) = invoker.own().action
             && action.phase == ActionPhase::AttackWindup
         {
             inv_throws.insert(action.began);
+            let orb = if flip_to_wex {
+                "invoker_wex"
+            } else {
+                "invoker_quas"
+            };
+            flip_to_wex = !flip_to_wex;
+            invoker.cast(orb, Target::None);
         }
     }
-    let inv_attacks = times(&invoker.ear.heard, "Hero_Invoker.Attack");
+    let inv_pre_attacks = times(&invoker.ear.heard, "Hero_Invoker.PreAttack");
     let inv_impacts = times(&invoker.ear.heard, "Hero_Invoker.ProjectileImpact");
     expect(
         (
+            throws.len() > 2,
+            impacts > 2,
+            demo.ear.peak > LOUD_FLOOR,
+            started,
             inv_throws.len() > 2,
             inv_impacts > 2,
             invoker.ear.peak > LOUD_FLOOR,
-            inv_attacks <= inv_throws.len() + 1,
+            inv_pre_attacks,
         ),
         Expected::contract(
-            "Invoker changing attack speed via Wex does not replay attack sounds mid-swing",
-            (true, true, true, true),
+            "Huskar and Invoker each play PreAttack once per throw even while attack speed shifts mid-swing",
+            (
+                true,
+                true,
+                true,
+                throws.len(),
+                true,
+                true,
+                true,
+                inv_throws.len(),
+            ),
         ),
     );
 }
@@ -1929,14 +1938,26 @@ fn io_flashes_as_it_speaks() {
     stage.screen.order(Action::Move(to));
     let cp12 = CpIndex::new(12).expect("cp 12");
     let mut drawn = 0u32;
-    let mut peak_cp12 = 0.0f32;
-    for _ in 0..90 {
+    let mut loud_cp12_levels = BTreeSet::new();
+    let mut saw_live_at_rest = false;
+    let mut rest_cp12 = 0.0f32;
+    for tick in 1..=200 {
         stage.ticks(1);
         drawn = drawn.max(stage.screen.drawn("wisp_talk"));
+        let mut live = false;
+        let mut frame_cp12 = 0.0f32;
         for effect in stage.screen.presenter.client().live_effects() {
             if effect.tree.definition.path.contains("wisp_talk") {
-                peak_cp12 = peak_cp12.max(effect.points[cp12].pos.length());
+                live = true;
+                frame_cp12 = frame_cp12.max(effect.points[cp12].pos.length());
             }
+        }
+        if live && frame_cp12 > 0.0 && stage.tick_peak > LOUD_FLOOR {
+            loud_cp12_levels.insert((frame_cp12 * 1000.0) as u32);
+        }
+        if tick > 170 && live {
+            saw_live_at_rest = true;
+            rest_cp12 = rest_cp12.max(frame_cp12);
         }
     }
     expect(
@@ -1944,11 +1965,12 @@ fn io_flashes_as_it_speaks() {
             stage.heard_prefix_count("wisp_move") > 0,
             stage.peak > LOUD_FLOOR,
             drawn > 0,
-            peak_cp12 > 0.0,
+            loud_cp12_levels.len() >= 3,
+            saw_live_at_rest && rest_cp12 == 0.0,
         ),
         Expected::contract(
-            "Io speaks aloud while wisp_talk is drawn and CP12 follows its voice loudness",
-            (true, true, true, true),
+            "Io speaks aloud while wisp_talk is drawn, CP12 tracks varying voice loudness per tick, and CP12 returns to 0 once the line ends with the effect still alive",
+            (true, true, true, true, true),
         ),
     );
 }
