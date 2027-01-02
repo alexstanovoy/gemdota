@@ -87,7 +87,13 @@ fn call_down_zone_pixels(
             let diff: u32 = (0..3)
                 .map(|c| u32::from(cast[idx + c].abs_diff(idle[idx + c])))
                 .sum();
-            if diff > 40 && r > 180 && (60..=170).contains(&g) && b < 70 {
+            if diff > 40
+                && r >= 170
+                && (25..=170).contains(&g)
+                && b < 70
+                && r.saturating_sub(g) > 60
+                && r.saturating_sub(b) > 90
+            {
                 orange += 1;
             }
         }

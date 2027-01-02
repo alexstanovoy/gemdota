@@ -152,18 +152,18 @@ fn a_chaos_bolt_shows_what_it_rolled_over_its_victim() {
         }
     }
 
+    let stun_ticks = stun_ticks.expect("Chaos Bolt stunned Axe");
+    let hp_lost = hp_lost.expect("Chaos Bolt damaged Axe");
     expect(
-        bolt_drawn,
-        Expected::contract("Chaos Bolt flies visually", true),
+        (bolt_drawn, hp_lost > 0),
+        Expected::contract("Chaos Bolt flies visually and damages Axe", (true, true)),
     );
     duel.expect_heard(&[("Hero_ChaosKnight.ChaosBolt.Impact", 1)]);
-    let stun_ticks = stun_ticks.expect("Chaos Bolt stunned Axe");
-    let hp_lost = hp_lost.expect("Chaos Bolt damaged Axe") as f32;
     let rolled_stun_secs = stun_ticks as f32 / 30.0;
     let roll = ((rolled_stun_secs - stun_min) / (stun_max - stun_min)).clamp(0.0, 1.0);
     let rolled_raw_damage = dmg_max - (dmg_max - dmg_min) * roll;
     let digits_match_roll = rolled_digits.is_some_and(|(dmg, s3, s4)| {
-        let dmg_ok = (dmg - rolled_raw_damage).abs() <= 5.0 || (dmg - hp_lost).abs() <= 5.0;
+        let dmg_ok = (dmg - rolled_raw_damage).abs() <= 5.0;
         let stun_ok =
             (s3 - rolled_stun_secs).abs() <= 0.15 && (s4 - rolled_stun_secs).abs() <= 0.15;
         dmg_ok && stun_ok

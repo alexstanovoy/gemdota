@@ -151,10 +151,10 @@ fn solar_guardian_channel_pulses_are_heard_on_foes() {
     duel.expect_heard(&[("Hero_Dawnbreaker.Solar_Guardian.Channel", 1)]);
     let blows = duel.screen.heard("Hero_Dawnbreaker.Solar_Guardian.Damage");
     expect(
-        (blows, pulse_drops, blows >= pulse_drops),
+        blows,
         Expected::contract(
-            "Hero_Dawnbreaker.Solar_Guardian.Damage sounds during the channel for each pulse that damages Axe",
-            (blows, pulse_drops, true),
+            "Hero_Dawnbreaker.Solar_Guardian.Damage sounds once for each channel pulse that damages Axe",
+            pulse_drops,
         ),
     );
 }
