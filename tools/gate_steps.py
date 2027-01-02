@@ -35,8 +35,9 @@ BROWSER, BINDGEN, PICTURES = "browser", "wasm-bindgen", "pictures"
 SOUND_COST = "cost_of_projected_fight_and_full_vmix_at_240_hz"
 SCENARIOS = "scenarios"  # the test target of gemdota_e2e
 # Each native scenario module runs in its own process with bounded threads so intra-module OnceLock caches stay warm
-# while RAM and Vulkan VRAM are reclaimed as each module exits.
+# while RAM and Vulkan VRAM are reclaimed as each module exits. Larger modules split cleanly between files at this cap.
 NATIVE_SCENARIO_THREADS = 4
+MAX_NATIVE_UNIT_TESTS = 24
 BROWSER_SCENARIOS_AT_ONCE = "--test-threads=2"  # for browser-units in gemdota_testkit
 # Cold-start memory lower bounds (and explicit VRAM where known) per child test process under heavy.py.
 # Omitting --vram (None) lets heavy use cold_vram_gib on run #1 and learn exact peak VRAM per module/crate afterwards.

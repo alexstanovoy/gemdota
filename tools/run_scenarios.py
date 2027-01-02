@@ -476,6 +476,54 @@ def module_group(test_name: str) -> tuple[str, bool]:
     return (f"{parts[0]}::{parts[1]}::", False) if len(parts) >= 3 else (test_name, True)
 
 
+def _file_group(test_name: str) -> str:
+    """Child module/file key inside a top-level scenario module (`scenarios::<mod>::<file>::...`), or `""` for `<mod>.rs`."""
+    parts = test_name.split("::")
+    return parts[2] if len(parts) >= 4 else ""
+
+
+def split_module_tests(tests: Sequence[str], max_tests: int = gate_steps.MAX_NATIVE_UNIT_TESTS) -> list[tuple[str, ...]]:
+    """Splits a module's tests into chunks of at most `max_tests`, cutting cleanly between child files when possible.
+
+    Files with at most `max_tests` tests stay intact and are greedily packed in sorted order up to `max_tests`.
+    A single file with more than `max_tests` tests is split into balanced chunks of at most `max_tests` on its own.
+    """
+    ordered = list(tests)
+    if not ordered:
+        return []
+    if len(ordered) <= max_tests:
+        return [tuple(ordered)]
+    by_file: dict[str, list[str]] = {}
+    for name in ordered:
+        by_file.setdefault(_file_group(name), []).append(name)
+    chunks: list[tuple[str, ...]] = []
+    current: list[str] = []
+    for _, members in sorted(by_file.items()):
+        if len(members) > max_tests:
+            if current:
+                chunks.append(tuple(current))
+                current = []
+            parts = (len(members) + max_tests - 1) // max_tests
+            base, extra = divmod(len(members), parts)
+            offset = 0
+            for index in range(parts):
+                size = base + (1 if index < extra else 0)
+                chunks.append(tuple(members[offset:offset + size]))
+                offset += size
+            continue
+        if current and len(current) + len(members) > max_tests:
+            chunks.append(tuple(current))
+            current = []
+        current.extend(members)
+    if current:
+        chunks.append(tuple(current))
+    return chunks
+
+
+def _chunk_key(group_key: str, index: int, total: int) -> str:
+    return group_key if total == 1 else f"{group_key}{index}-of-{total}"
+
+
 def require_listed(selected: Iterable[str], listed: Iterable[str], where: object) -> None:
     """Refuses a selection that the binary has not all of: libtest runs what it knows of `--exact` names and passes."""
     if missing := sorted(set(selected) - set(listed)):
@@ -515,8 +563,9 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
                            memory: str = gate_steps.NATIVE_SCENE_MEMORY,
                            gpu_memory: str | None = gate_steps.NATIVE_SCENE_GPU_MEMORY,
                            test_threads: int = gate_steps.NATIVE_SCENARIO_THREADS,
+                           max_tests: int = gate_steps.MAX_NATIVE_UNIT_TESTS,
                            manifest_dir: Path | None = None) -> list[Unit]:
-    """Builds one `Unit` per top-level native scenario module (batching selective exact sets per module).
+    """Builds `Unit`s per top-level native scenario module, capping each process at `max_tests` cut cleanly between files.
 
     Omits `--skip ::chromium::` for modules with no `::chromium::` tests so pure-CPU modules never carry `chromium`
     in argv and never match the resource governor's `gpu_capture` rule.
@@ -531,6 +580,16 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
         if gate_steps.IN_A_BROWSER not in name:
             grouped.setdefault(module_group(name), []).append(name)
 
+    def exact_chunks(group_key: str, is_exact: bool, selected: Sequence[str]) -> list[Unit]:
+        chunks = split_module_tests(selected, max_tests)
+        built: list[Unit] = []
+        for index, chunk in enumerate(chunks, start=1):
+            threads = test_threads if len(chunk) > 1 else 1
+            key = chunk[0] if is_exact else _chunk_key(group_key, index, len(chunks))
+            built.append(Unit(key, (str(binary), "--exact", *chunk, "--include-ignored", f"--test-threads={threads}"),
+                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, chunk))
+        return built
+
     units: list[Unit] = []
     for (group_key, is_exact), all_members in sorted(grouped.items()):
         runnable = [name for name in all_members if name not in skipped]
@@ -544,15 +603,12 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
                 matched = [name for name in matched if any(part in name for part in filters)]
             if not matched:
                 continue
-            if not is_exact and not has_skipped and len(matched) == len(all_members):
+            if not is_exact and not has_skipped and len(matched) == len(all_members) and len(matched) <= max_tests:
                 skip = ("--skip", gate_steps.IN_A_BROWSER) if any(group_key in name for name in chromium_tests) else ()
                 units.append(Unit(group_key, (str(binary), group_key, "--include-ignored", *skip, f"--test-threads={test_threads}"),
                                   memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, tuple(matched)))
             else:
-                threads = test_threads if len(matched) > 1 else 1
-                key = group_key if not is_exact else matched[0]
-                units.append(Unit(key, (str(binary), "--exact", *matched, "--include-ignored", f"--test-threads={threads}"),
-                                  memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, tuple(matched)))
+                units.extend(exact_chunks(group_key, is_exact, matched))
             continue
 
         if filters:
@@ -566,10 +622,8 @@ def native_units_from_list(binary: Path, all_tests: Sequence[str], filters: Sequ
         if is_exact:
             units.append(Unit(group_key, (str(binary), "--exact", group_key, "--include-ignored", "--test-threads=1"),
                               memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, (group_key,)))
-        elif has_skipped:
-            threads = test_threads if len(runnable) > 1 else 1
-            units.append(Unit(group_key, (str(binary), "--exact", *runnable, "--include-ignored", f"--test-threads={threads}"),
-                              memory, gpu_memory, gate_steps.END_TO_END, manifest_dir, tuple(runnable)))
+        elif has_skipped or len(runnable) > max_tests:
+            units.extend(exact_chunks(group_key, False, runnable))
         else:
             skip = ("--skip", gate_steps.IN_A_BROWSER) if any(group_key in name for name in chromium_tests) else ()
             units.append(Unit(group_key, (str(binary), group_key, "--include-ignored", *skip, f"--test-threads={test_threads}"),
@@ -601,19 +655,24 @@ def red_open_units_from_list(binary: Path, all_tests: Sequence[str], open_entrie
                              *, crate: str = gate_steps.END_TO_END, label: str = "",
                              resources: tuple[str, str | None] | None = None,
                              test_threads: int = gate_steps.NATIVE_SCENARIO_THREADS,
+                             max_tests: int = gate_steps.MAX_NATIVE_UNIT_TESTS,
                              manifest_dir: Path | None = None) -> list[Unit]:
-    """Builds `--ignored` units for the tests of OPEN rows that this binary has: one per module, and one per test in a browser."""
+    """Builds `--ignored` units for the tests of OPEN rows that this binary has: capped per module, and one per test in a browser."""
     grouped: dict[str, list[str]] = {}
     for name in sorted(set(all_tests)):
         if red_ledger.open_red_matches_test(name, crate, open_entries):
             grouped.setdefault(name if gate_steps.IN_A_BROWSER in name else module_group(name)[0], []).append(name)
     units: list[Unit] = []
     for group, members in sorted(grouped.items()):
-        scene = ((gate_steps.BROWSER_SCENE_MEMORY, gate_steps.BROWSER_SCENE_GPU_MEMORY) if gate_steps.IN_A_BROWSER in group
+        is_browser = gate_steps.IN_A_BROWSER in group
+        scene = ((gate_steps.BROWSER_SCENE_MEMORY, gate_steps.BROWSER_SCENE_GPU_MEMORY) if is_browser
                  else (gate_steps.NATIVE_SCENE_MEMORY, gate_steps.NATIVE_SCENE_GPU_MEMORY))
-        threads = test_threads if len(members) > 1 else 1
-        units.append(Unit(f"{label}{group}", (str(binary), "--exact", *members, "--ignored", f"--test-threads={threads}"),
-                          *(resources or scene), crate, manifest_dir, tuple(members)))
+        chunks = [tuple(members)] if (is_browser or crate != gate_steps.END_TO_END) else split_module_tests(members, max_tests)
+        for index, chunk in enumerate(chunks, start=1):
+            threads = test_threads if len(chunk) > 1 else 1
+            key = f"{label}{_chunk_key(group, index, len(chunks))}"
+            units.append(Unit(key, (str(binary), "--exact", *chunk, "--ignored", f"--test-threads={threads}"),
+                              *(resources or scene), crate, manifest_dir, chunk))
     return units
 
 
@@ -788,8 +847,12 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
                 names = [name for name in inside if gate_steps.IN_A_BROWSER not in name and gate_steps.SOUND_COST not in name and name not in red_skips]
                 if names:
                     covered.update(names)
-                    units.append(Unit(f"{each.binary}{f' {module.path}' if module else ''}", (str(binary.path), "--exact", *names, "--include-ignored", *threads),
-                                      *resources, binary.crate, binary.manifest_dir, tuple(names)))
+                    chunks = split_module_tests(names) if is_scenarios else [tuple(names)]
+                    base_key = f"{each.binary}{f' {module.path}' if module else ''}"
+                    for index, chunk in enumerate(chunks, start=1):
+                        key = base_key if len(chunks) == 1 else f"{base_key}::{index}-of-{len(chunks)}"
+                        units.append(Unit(key, (str(binary.path), "--exact", *chunk, "--include-ignored", *threads),
+                                          *resources, binary.crate, binary.manifest_dir, chunk))
 
         if each.tests:
             require_listed(each.tests, tests, each.binary)
@@ -801,10 +864,12 @@ def wanted_units(build_output: str, wanted: Sequence[gate_steps.Wanted], *, root
             for name in remaining:
                 grouped.setdefault(module_group(name), []).append(name)
             for (group_key, is_exact), batch in sorted(grouped.items()):
-                unit_threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS if len(batch) > 1 else 1}",) if is_scenarios else ()
-                label = group_key if not is_exact else batch[0]
-                units.append(Unit(f"{each.binary} {label}", (str(binary.path), "--exact", *batch, "--include-ignored", *unit_threads),
-                                  *resources, binary.crate, binary.manifest_dir, tuple(batch)))
+                chunks = split_module_tests(batch) if (is_scenarios and not is_exact) else [tuple(batch)]
+                for index, chunk in enumerate(chunks, start=1):
+                    unit_threads = (f"--test-threads={gate_steps.NATIVE_SCENARIO_THREADS if len(chunk) > 1 else 1}",) if is_scenarios else ()
+                    label = chunk[0] if is_exact else _chunk_key(group_key, index, len(chunks))
+                    units.append(Unit(f"{each.binary} {label}", (str(binary.path), "--exact", *chunk, "--include-ignored", *unit_threads),
+                                      *resources, binary.crate, binary.manifest_dir, chunk))
     return units
 
 

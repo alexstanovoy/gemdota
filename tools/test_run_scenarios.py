@@ -206,6 +206,63 @@ class DiscoveryAndGrouping(unittest.TestCase):
             ("scenarios::clock::advances", (str(binary), "--exact", "scenarios::clock::advances", "--include-ignored", "--test-threads=1")),
         ])
 
+    def test_large_native_modules_split_at_24_tests_cut_cleanly_between_files(self):
+        binary = Path("/target/deps/scenarios-0123456789abcdef")
+
+        # Exactly 24 tests stay in one unsplit unit.
+        at_cap = [f"scenarios::hud_shop::t{i:02d}" for i in range(24)]
+        units_at_cap = run_scenarios.native_units_from_list(binary, at_cap)
+        self.assertEqual([u.key for u in units_at_cap], ["scenarios::hud_shop::"])
+        self.assertEqual(units_at_cap[0].command, (str(binary), "scenarios::hud_shop::", "--include-ignored", "--test-threads=4"))
+
+        # A multi-file module (like `heroes`) packs whole files up to 24 tests without splitting any file.
+        hero_counts = [("abaddon", 8), ("axe", 9), ("bane", 8), ("dazzle", 7), ("lina", 6), ("zeus", 1)]
+        hero_tests = [f"scenarios::heroes::{hero}::t{i:02d}" for hero, count in hero_counts for i in range(count)]
+        hero_units = run_scenarios.native_units_from_list(binary, hero_tests)
+        self.assertEqual([u.key for u in hero_units], ["scenarios::heroes::1-of-2", "scenarios::heroes::2-of-2"])
+        self.assertEqual([len(u.tests) for u in hero_units], [17, 22])
+        self.assertEqual([t for u in hero_units for t in u.tests], sorted(hero_tests))
+        for unit in hero_units:
+            self.assertLessEqual(len(unit.tests), 24)
+            self.assertNotIn("chromium", " ".join(unit.command))
+            self.assertEqual(unit.command, (str(binary), "--exact", *unit.tests, "--include-ignored", "--test-threads=4"))
+            # Log filename stays readable without hash collision fallback.
+            self.assertEqual(run_scenarios.unit_log_name(unit.key), f"{unit.key.replace('::', '.')}.log")
+        # Every file belongs to exactly one unit.
+        files_per_unit = [{t.split("::")[2] for t in u.tests} for u in hero_units]
+        self.assertEqual(files_per_unit, [{"abaddon", "axe"}, {"bane", "dazzle", "lina", "zeus"}])
+
+        # A mixed module with top-level tests + submodule files keeps each file intact when <= 24 and splits an oversized file cleanly.
+        mixed = (
+            [f"scenarios::sounds::top_{i:02d}" for i in range(34)]
+            + [f"scenarios::sounds::fog::f{i:02d}" for i in range(9)]
+            + [f"scenarios::sounds::pace::p{i:02d}" for i in range(8)]
+            + [f"scenarios::sounds::places::pl{i:02d}" for i in range(10)]
+            + [f"scenarios::sounds::pointer::pt{i:02d}" for i in range(4)]
+        )
+        mixed_units = run_scenarios.native_units_from_list(binary, mixed)
+        self.assertEqual([u.key for u in mixed_units], [f"scenarios::sounds::{i}-of-4" for i in range(1, 5)])
+        self.assertEqual([len(u.tests) for u in mixed_units], [17, 17, 17, 14])
+        self.assertEqual(sorted(t for u in mixed_units for t in u.tests), sorted(mixed))
+
+        # A flat single-file module with 25 tests splits into balanced 13 + 12 units.
+        flat = [f"scenarios::loader_barrier::t{i:02d}" for i in range(25)]
+        flat_units = run_scenarios.native_units_from_list(binary, flat)
+        self.assertEqual([u.key for u in flat_units], ["scenarios::loader_barrier::1-of-2", "scenarios::loader_barrier::2-of-2"])
+        self.assertEqual([len(u.tests) for u in flat_units], [13, 12])
+
+        # Selective exact selection exceeding 24 tests in one module also splits cleanly.
+        exact_units = run_scenarios.native_units_from_list(binary, hero_tests, exact_tests=hero_tests)
+        self.assertEqual([(u.key, len(u.tests)) for u in exact_units], [("scenarios::heroes::1-of-2", 17), ("scenarios::heroes::2-of-2", 22)])
+
+        # Open RED harvest units also split big native modules cleanly between files.
+        red_entries = [
+            red_ledger.RedEntry(f"GD-G01-{i:03d}", "OPEN", "fx", f"crates/gemdota_e2e/tests/scenarios/heroes/{t.split('::')[2]}.rs", t, 2, "why")
+            for i, t in enumerate(hero_tests, start=1)
+        ]
+        red_units = run_scenarios.red_open_units_from_list(binary, hero_tests, red_entries)
+        self.assertEqual([(u.key, len(u.tests)) for u in red_units], [("scenarios::heroes::1-of-2", 17), ("scenarios::heroes::2-of-2", 22)])
+
     def test_crate_test_units_skip_only_present_exclusions_and_cross_check_expected_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
