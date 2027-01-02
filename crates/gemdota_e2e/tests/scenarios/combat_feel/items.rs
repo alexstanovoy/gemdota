@@ -844,7 +844,16 @@ fn every_dagon_shows_its_beam() {
         let mut beam = 0u32;
         for _ in 0..25 {
             duel.ticks(1);
-            beam = beam.max(duel.screen.drawn("items_fx/dagon"));
+            let drawn_beam: u32 = duel
+                .screen
+                .presenter
+                .effect_snapshots()
+                .into_iter()
+                .filter(|e| e.root.ends_with("items_fx/dagon.vpcf"))
+                .flat_map(|e| e.draws)
+                .map(|d| d.count)
+                .sum();
+            beam = beam.max(drawn_beam);
         }
         duel.expect_heard(&[("DOTA_Item.Dagon.Activate", 1)]);
         if beam == 0 {

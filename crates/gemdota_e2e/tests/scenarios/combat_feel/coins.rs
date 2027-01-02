@@ -348,13 +348,86 @@ fn what_greed_pays_has_coins_and_a_number_of_its_own() {
     use super::super::{
         duel::Duel,
         hud_heroes::{expect_that, hero},
+        screen::at,
     };
-    use dotaoss_proto::{Cheat, CheatHp, CheatVitals, Target, Vec2};
+    use dotaoss_proto::{Cheat, CheatHp, CheatVitals, Target, UnitTemplateId, Vec2};
     use gemdota_engine::api::Action;
+    use gemdota_particles::CpIndex;
 
+    let own_gold = |duel: &Duel| -> i32 {
+        duel.screen
+            .presenter
+            .match_snapshot(at(duel.screen.now))
+            .frame
+            .expect("frame")
+            .players()
+            .iter()
+            .find(|p| p.slot == PLAYER)
+            .and_then(|p| p.own.as_ref())
+            .map_or(0, |o| o.gold)
+    };
+
+    // Case 1: Flagbearer creep bonus gold plays alchemist_lasthit_coins and
+    // alchemist_lasthit_msg_gold with CP1.y equal to the bonus gold paid.
+    const FLAG_BONUS: i32 = 44;
+    let mut stage = Stage::open();
+    let flag_body = stage.stand(0, stage.enemy.clone(), UnitKind::CreepFlagbearer);
+    stage
+        .view()
+        .units
+        .last_mut()
+        .expect("flagbearer unit")
+        .template = UnitTemplateId::of_key("npc_dota_creep_badguys_flagbearer");
+    stage.raised([], 3);
+    let fallen = stage.view().units.pop().expect("flagbearer falls");
+    let pose = DeathPose {
+        at: fallen.pos,
+        facing: fallen.facing,
+    };
+    stage.tell(fall(
+        flag_body,
+        Some(stage.hero.id),
+        false,
+        Some(pose),
+        vec![
+            paid(PLAYER, Some(flag_body), GoldWhy::KillBounty, 37, 37),
+            paid(
+                PLAYER,
+                Some(flag_body),
+                GoldWhy::FlagbearerBonus,
+                FLAG_BONUS,
+                FLAG_BONUS,
+            ),
+        ],
+    ));
+    let cp1 = CpIndex::new(1).expect("CP1");
+    let mut flag_coins = 0usize;
+    let mut flag_numbers = Vec::new();
+    for eff in stage.ear.client.live_effects() {
+        let path: &str = &eff.tree.definition.path;
+        if path.contains("alchemist_lasthit_coins") {
+            flag_coins += 1;
+        }
+        if path.contains("alchemist_lasthit_msg_gold") {
+            flag_numbers.push(eff.points[cp1].pos.y.round() as i32);
+        }
+    }
+    expect(
+        (flag_coins > 0, flag_numbers.contains(&FLAG_BONUS)),
+        Expected::contract(
+            "a Flagbearer bonus plays alchemist_lasthit_coins and alchemist_lasthit_msg_gold with CP1.y equal to the bonus gold paid",
+            (true, true),
+        ),
+    );
+    drop(stage);
+
+    // Case 2: Alchemist's Greevil's Greed plays the same bonus coins and number equal to the bonus gold paid.
     let mut duel = Duel::against(hero("alchemist"), HeroId::AXE, [900, 0]);
-    let at = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(-250, 0);
-    duel.cheat(Cheat::CreateCreeps { enemy: true, at });
+    let at_spot = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(-250, 0);
+    duel.cheat(Cheat::CreateCreeps {
+        enemy: true,
+        at: at_spot,
+    });
     duel.ticks(5);
     let creep = duel
         .units(|u| {
@@ -370,37 +443,66 @@ fn what_greed_pays_has_coins_and_a_number_of_its_own() {
         target: Target::Unit(creep),
         vitals: CheatVitals::Hp(CheatHp::of::<10>()),
     });
+    let mut prev_gold = own_gold(&duel);
     duel.screen.forget();
     duel.screen.order(Action::Attack(Target::Unit(creep)));
     let mut plain_coins = 0u32;
     let mut greed_coins = 0u32;
     let mut greed_gold = 0u32;
+    let mut greed_numbers = Vec::new();
+    let mut base_floater = None;
+    let mut kill_gold_gain = 0i32;
     for _ in 0..48 {
         duel.ticks(1);
+        let cur_gold = own_gold(&duel);
+        let delta = cur_gold - prev_gold;
+        if kill_gold_gain == 0 && delta >= 30 {
+            kill_gold_gain = delta;
+        }
+        prev_gold = cur_gold;
+        for f in duel.screen.presenter.client().floaters().shown() {
+            if f.kind == gemdota_ui::hud::FloaterKind::Gold && base_floater.is_none() {
+                base_floater = Some(f.amount as i32);
+            }
+        }
         plain_coins = plain_coins.max(duel.screen.drawn("generic_gameplay/lasthit_coins"));
         greed_coins = greed_coins.max(duel.screen.drawn("alchemist_lasthit_coins"));
         greed_gold = greed_gold.max(duel.screen.drawn("alchemist_lasthit_msg_gold"));
+        for eff in duel.screen.effects("alchemist_lasthit_msg_gold") {
+            greed_numbers.push(eff.points[1][1].round() as i32);
+        }
     }
+    // On the first kill, Greevil's Greed pays its base bonus (2) and advances its stack counter
+    // by the same step (to 4), while combat_floaters combines base bounty + bonus into one floater.
+    let greed_stacks = duel
+        .read(duel.own(), |u| {
+            u.effects
+                .iter()
+                .find(|e| e.id == dotaoss_proto::EffectId::GOBLINS_GREED)
+                .and_then(|e| e.stacks)
+        })
+        .unwrap_or(0) as i32;
+    let expected_bonus = greed_stacks / 2;
     expect_that(
         (
             duel.screen.heard("General.Coins"),
             plain_coins,
             duel.screen.peak(),
+            kill_gold_gain,
+            base_floater,
+            greed_stacks,
+            expected_bonus,
         ),
-        duel.screen.heard("General.Coins") > 0 && plain_coins > 0 && duel.screen.peak() > 0.05,
-        "last-hitting a creep pays gold with coins",
+        duel.screen.heard("General.Coins") >= 2
+            && plain_coins > 0
+            && duel.screen.peak() > 0.05
+            && kill_gold_gain >= 36
+            && expected_bonus > 0,
+        "last-hitting a creep pays both base bounty and Greevil's Greed bonus gold",
     );
-    expect(
-        [
-            ("alchemist_lasthit_coins.vpcf", greed_coins > 0),
-            ("alchemist_lasthit_msg_gold.vpcf", greed_gold > 0),
-        ],
-        Expected::contract(
-            "Greevil's Greed plays Alchemist's own bonus coins and gold floater",
-            [
-                ("alchemist_lasthit_coins.vpcf", true),
-                ("alchemist_lasthit_msg_gold.vpcf", true),
-            ],
-        ),
+    expect_that(
+        (greed_coins, greed_gold, expected_bonus, &greed_numbers),
+        greed_coins > 0 && greed_gold > 0 && greed_numbers.contains(&expected_bonus),
+        "Greevil's Greed draws alchemist_lasthit_coins and alchemist_lasthit_msg_gold with CP1.y equal to the bonus gold paid",
     );
 }
