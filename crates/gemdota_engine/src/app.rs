@@ -1099,7 +1099,8 @@ impl<S: SessionPort> ClientApp<S> {
                 let own = seat.map_or_else(Vec::new, |seat| world.own_units(seat, scripts));
                 self.squad
                     .watch(&own, own_hero, |id| world.still_visible(id));
-                for record in new_kills {
+                new_kills.sort_by_key(|&(told, _)| told);
+                for (_, record) in new_kills {
                     if self.kills.len() == KILL_FEED_HISTORY {
                         self.kills.pop_front();
                     }
@@ -1624,6 +1625,7 @@ impl SeenUnit {
 
 #[derive(Debug, Clone)]
 struct SkippedFall {
+    told: (Tick, usize),
     at: Instant,
     unit: EntityId,
     killer: Option<EntityId>,
@@ -1699,7 +1701,7 @@ impl HeroDeathWatch {
         last_seen: &last_seen::LastSeen,
         record_skipped: bool,
     ) {
-        for fact in ctx.facts() {
+        for (index, fact) in ctx.facts().enumerate() {
             if let EventKind::Died {
                 unit,
                 killer,
@@ -1722,6 +1724,7 @@ impl HeroDeathWatch {
                     continue;
                 }
                 self.pending.push(SkippedFall {
+                    told: (ctx.tick(), index),
                     at,
                     unit: *unit,
                     killer: *killer,
@@ -2075,7 +2078,7 @@ fn observe_tick_kills(
     at: Instant,
     ctx: &TickContext<'_>,
     state: &mut KillFeedState<'_>,
-    out: &mut Vec<KillRecord>,
+    out: &mut Vec<((Tick, usize), KillRecord)>,
 ) -> bool {
     update_known_heroes(ctx.view(), state.known_heroes);
     state.last_seen.watch(ctx.view());
@@ -2109,6 +2112,7 @@ fn observe_tick_kills(
                 state.multikills,
                 out,
                 FallRecord {
+                    told: fall.told,
                     victim: hero_party(state.lobby, slot, hero, team),
                     killer: fall.killer,
                     credited_hero: fall.credited_hero,
@@ -2130,6 +2134,7 @@ struct KillRecordEnv<'a> {
 }
 
 struct FallRecord {
+    told: (Tick, usize),
     victim: KillParty,
     killer: Option<EntityId>,
     credited_hero: Option<EntityId>,
@@ -2202,6 +2207,8 @@ fn resolve_killer_party(
                 .or_else(|| env.death_watch.seen_party(k, view, env.lobby))
         })
         .or_else(|| {
+            // A rise in kills names the killer only of a fall that was credited to a hero.
+            fall.credited_hero?;
             let fallen_team = fall.victim.hero.and(fall.victim.team)?;
             let p = env.death_watch.scorer(view?, fallen_team)?;
             Some(hero_party(env.lobby, p.slot, p.hero, p.team))
@@ -2214,7 +2221,7 @@ fn push_kill_record(
     game_time: Option<GameTime>,
     env: KillRecordEnv<'_>,
     multikills: &mut BTreeMap<SlotId, (GameTime, u8)>,
-    out: &mut Vec<KillRecord>,
+    out: &mut Vec<((Tick, usize), KillRecord)>,
     fall: FallRecord,
 ) {
     let killer_party = resolve_killer_party(&fall, view, env);
@@ -2235,13 +2242,16 @@ fn push_kill_record(
     } else {
         0
     };
-    out.push(KillRecord {
-        at,
-        killer: killer_party,
-        victim: fall.victim,
-        bounty: fall.bounty,
-        streak,
-    });
+    out.push((
+        fall.told,
+        KillRecord {
+            at,
+            killer: killer_party,
+            victim: fall.victim,
+            bounty: fall.bounty,
+            streak,
+        },
+    ));
 }
 
 fn collect_kill_records(
@@ -2249,11 +2259,12 @@ fn collect_kill_records(
     ctx: &TickContext<'_>,
     env: KillRecordEnv<'_>,
     multikills: &mut BTreeMap<SlotId, (GameTime, u8)>,
-    out: &mut Vec<KillRecord>,
+    out: &mut Vec<((Tick, usize), KillRecord)>,
 ) {
     let view = ctx.view();
     let game_time = ctx.game_time();
-    for fact in ctx.facts() {
+    for (index, fact) in ctx.facts().enumerate() {
+        let told = (ctx.tick(), index);
         match fact.event() {
             EventKind::Died {
                 unit,
@@ -2291,6 +2302,7 @@ fn collect_kill_records(
                     multikills,
                     out,
                     FallRecord {
+                        told,
                         victim,
                         killer: *killer,
                         credited_hero: credited_hero.as_deref().copied(),
@@ -2318,18 +2330,21 @@ fn collect_kill_records(
                     UnitKind::Ancient => KillPartyKind::Ancient(*team),
                     _ => continue,
                 };
-                out.push(KillRecord {
-                    at,
-                    killer: None,
-                    victim: KillParty {
-                        seat: None,
-                        hero: None,
-                        kind: party_kind,
-                        team: Some(*team),
+                out.push((
+                    told,
+                    KillRecord {
+                        at,
+                        killer: None,
+                        victim: KillParty {
+                            seat: None,
+                            hero: None,
+                            kind: party_kind,
+                            team: Some(*team),
+                        },
+                        bounty: None,
+                        streak: 0,
                     },
-                    bounty: None,
-                    streak: 0,
-                });
+                ));
             }
             _ => {}
         }
@@ -2400,7 +2415,7 @@ mod death_watch_tests {
             let last_seen = &mut self.last_seen;
             let multikills = &mut self.multikills;
             let reposition_target = &mut self.reposition_target;
-            let kills = &mut self.kills;
+            let mut new_kills = Vec::new();
             self.world
                 .ingest(
                     at,
@@ -2417,11 +2432,14 @@ mod death_watch_tests {
                             multikills,
                             reposition_target,
                         };
-                        observe_tick_kills(at, &ctx, &mut feed, kills);
+                        observe_tick_kills(at, &ctx, &mut feed, &mut new_kills);
                         feed.death_watch.remember(ctx.view());
                     },
                 )
                 .unwrap();
+            new_kills.sort_by_key(|&(told, _)| told);
+            self.kills
+                .extend(new_kills.into_iter().map(|(_, record)| record));
         }
 
         fn victims(&self) -> Vec<Option<HeroId>> {
@@ -2914,5 +2932,79 @@ mod death_watch_tests {
         after_gap.players[1].respawn_left = Ticks::new(200);
         h.push_tick(at(t0, 4), after_gap, vec![died(CREEP, false)]);
         assert_eq!(h.victims(), [Some(HeroId::GRIMSTROKE)]);
+    }
+
+    /// Axe falls to nobody's credit, then Grimstroke kills Pudge, all before the next whole view.
+    fn neutral_death_then_enemy_kill(
+        enemy_unit: Option<u32>,
+    ) -> Vec<(Option<HeroId>, Option<HeroId>)> {
+        const ALLY: u32 = 11;
+        let ally = SlotId::of::<2>();
+        let t0 = Clock::new(Manual::default()).now().unwrap();
+        let mut h = WatchHarness::new(t0);
+        let mut before = base_view(2, enemy_unit);
+        before
+            .players
+            .push(player(ally, Team::Radiant, HeroId::PUDGE, Some(ALLY), 0));
+        before.units.push(unit(
+            ALLY,
+            UnitKind::Hero,
+            Team::Radiant,
+            Some(HeroId::PUDGE),
+            Some(ally),
+        ));
+        h.push_tick(at(t0, 1), before, vec![]);
+        let mut after = after_own_death(5, None, false);
+        after
+            .players
+            .push(player(ally, Team::Radiant, HeroId::PUDGE, Some(ALLY), 1));
+        for (tick, event) in [
+            (3, died_by(OWN, None, None)),
+            (4, died_by(ALLY, Some(ENEMY), Some(ENEMY))),
+        ] {
+            after.skipped_ticks.push(SkippedTick {
+                tick: Tick::new(tick),
+                events: vec![event],
+            });
+        }
+        h.push_tick(at(t0, 4), after, vec![]);
+        h.kills
+            .iter()
+            .map(|k| (k.victim.hero, k.killer.as_ref().and_then(|p| p.hero)))
+            .collect()
+    }
+
+    #[test]
+    fn uncredited_skipped_tick_death_names_no_killer() {
+        let expected = vec![
+            (Some(HeroId::AXE), None),
+            (Some(HeroId::PUDGE), Some(HeroId::GRIMSTROKE)),
+        ];
+        assert_eq!(neutral_death_then_enemy_kill(Some(ENEMY)), expected);
+        assert_eq!(neutral_death_then_enemy_kill(None), expected);
+    }
+
+    #[test]
+    fn skipped_tick_hero_death_stays_ahead_of_a_later_tower() {
+        let t0 = Clock::new(Manual::default()).now().unwrap();
+        let mut h = WatchHarness::new(t0);
+        h.push_tick(at(t0, 1), base_view(2, Some(ENEMY)), vec![]);
+        let mut after = after_own_death(5, Some(ENEMY), true);
+        let tower = EventKind::StructureDestroyed {
+            unit: EntityId::new(5, 1),
+            team: Team::Radiant,
+            kind: UnitKind::Tower,
+            lane: Some(0),
+            tier: Some(1),
+            ranged: None,
+        };
+        for (tick, event) in [(3, died_by(OWN, Some(ENEMY), Some(ENEMY))), (4, tower)] {
+            after.skipped_ticks.push(SkippedTick {
+                tick: Tick::new(tick),
+                events: vec![event],
+            });
+        }
+        h.push_tick(at(t0, 4), after, vec![]);
+        assert_eq!(h.victims(), [Some(HeroId::AXE), None]);
     }
 }
