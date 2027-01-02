@@ -1,17 +1,24 @@
 //! What heroes say by their own stock rules, for facts told one tick at a time. A test cooks the
 //! voices of its few heroes from the install, and every clip has a short stand-in.
-use super::audio::spoken;
+use super::{
+    audio::spoken,
+    sounds::ear::{Ear, times},
+};
 use dotaoss_proto::{
-    AbilityId, DamageKind, EffectId, EffectView, EntityId, EventKind, Fixed, HeroId, Inflictor,
-    PlayerView, RulePreset, SlotId, Team, Tick, Ticks, UnitView, Vec2, WorldView,
+    AbilityId, Cheat, DamageKind, EffectId, EffectView, EntityId, EventKind, Fixed, HeroId,
+    Inflictor, ItemId, PlayerView, RulePreset, SlotId, Target, Team, Tick, Ticks, UnitView, Vec2,
+    WorldView,
 };
+use gemdota_assets::{Cache, Pack};
 use gemdota_audio::{
-    Action, Audience, Catalog, Clip, Cooker, Epoch, Error, Listener, Media, Perspective, Point,
-    Routing, SAMPLE_RATE, Sample, Seed, Speech, VoiceBank,
+    Action, Audience, AudioGains, Catalog, Clip, Cooker, Epoch, Error, Listener, Media,
+    Perspective, Point, Routing, SAMPLE_RATE, Sample, Seed, Speech, VoiceBank,
 };
-use gemdota_engine::api::{ClientApp, Clock, Soundtrack, TerrainGrid, TickRate, VoiceOrder};
+use gemdota_engine::api::{
+    Action as Order, ClientApp, Clock, Phase, Soundtrack, TerrainGrid, TickRate, VoiceOrder,
+};
 use gemdota_feed::synthetic::{SyntheticSession, ingest_tick, start_app};
-use gemdota_testkit::{Expected, Install, Manual, Server, expect};
+use gemdota_testkit::{Expected, Install, Manual, Server, expect, resolve_dota_dir};
 use std::{
     collections::BTreeSet,
     sync::{Arc, OnceLock},
@@ -34,6 +41,11 @@ const LINA: Hero = ("npc_dota_hero_lina", "lina");
 const LYCAN: Hero = ("npc_dota_hero_lycan", "lycan");
 const MARS: Hero = ("npc_dota_hero_mars", "mars");
 const ORACLE: Hero = ("npc_dota_hero_oracle", "oracle");
+const PUCK: Hero = ("npc_dota_hero_puck", "puck");
+const RAZOR: Hero = ("npc_dota_hero_razor", "razor");
+const RINGMASTER: Hero = ("npc_dota_hero_ringmaster", "ringmaster");
+const RUBICK: Hero = ("npc_dota_hero_rubick", "rubick");
+const INVOKER: Hero = ("npc_dota_hero_invoker", "invoker");
 const SHADOW_FIEND: Hero = ("npc_dota_hero_nevermore", "nevermore");
 const SNIPER: Hero = ("npc_dota_hero_sniper", "sniper");
 const TIDEHUNTER: Hero = ("npc_dota_hero_tidehunter", "tidehunter");
@@ -760,6 +772,527 @@ fn a_match_takes_its_voices_with_it_and_the_next_starts_as_light() {
                 false,
                 owned(&["sniper_snip_move"]),
             ),
+        ),
+    );
+}
+
+const LOUD_FLOOR: f32 = 0.05;
+
+fn roster_pack() -> &'static (Cache, Arc<Pack>) {
+    static ROSTER: OnceLock<(Cache, Arc<Pack>)> = OnceLock::new();
+    ROSTER.get_or_init(|| {
+        let roster =
+            gemdota_cooker::pack_cache::roster(resolve_dota_dir()).expect("the pack of all heroes");
+        let cache = Cache::new(&roster.directory);
+        let pack = Arc::new(cache.open_current().expect("open the roster pack"));
+        (cache, pack)
+    })
+}
+
+/// A headless hero demo on the shared roster pack with music muted.
+struct VoiceDemo {
+    ear: Ear,
+    cache: &'static Cache,
+    pack: &'static Arc<Pack>,
+}
+
+impl VoiceDemo {
+    fn open(hero: HeroId) -> Self {
+        let (cache, pack) = roster_pack();
+        let mut ear = Ear::before(Arc::clone(pack));
+        ear.client.set_audio_gains(AudioGains {
+            music: 0,
+            ..AudioGains::UNITY
+        });
+        let at = ear.now();
+        ear.client.launch_demo(at, hero).expect("launch demo");
+        let mut demo = Self { ear, cache, pack };
+        for _ in 0..300 {
+            demo.step(1);
+            if demo.ear.client.phase() == Phase::Playing {
+                break;
+            }
+        }
+        demo.cheat(Cheat::CreepSpawning { on: false });
+        demo.cheat(Cheat::Levels { count: 29 });
+        demo.cheat(Cheat::MaxAbilities);
+        demo.cheat(Cheat::Wtf { on: true });
+        demo.step(15);
+        demo
+    }
+
+    fn step(&mut self, frames: usize) {
+        for _ in 0..frames {
+            let at = self.ear.now();
+            let (blocking, prefetch) = self.ear.client.desired_shard_requests_prioritized();
+            if !blocking.is_empty() || !prefetch.is_empty() {
+                for request in blocking.into_iter().chain(prefetch) {
+                    let bundle = self.cache.load(self.pack, request).expect("load bundle");
+                    self.ear
+                        .client
+                        .on_pack_ready(at, bundle)
+                        .expect("publish bundle");
+                }
+                self.ear.client.hydrate_pack(at);
+            }
+            self.ear.frame();
+        }
+    }
+
+    fn cheat(&mut self, cheat: Cheat) {
+        self.ear.order(Order::Setup(cheat));
+        self.step(3);
+    }
+
+    fn own(&mut self) -> UnitView {
+        self.ear.hero()
+    }
+
+    fn own_present(&mut self) -> bool {
+        let at = self.ear.now();
+        let snap = self.ear.client.match_snapshot(at);
+        snap.frame
+            .as_ref()
+            .and_then(|frame| frame.hero(SlotId::of::<0>()))
+            .is_some()
+    }
+
+    fn sequence(&self, id: EntityId) -> String {
+        self.ear
+            .client
+            .cast()
+            .sequence(id)
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    fn spawn_foe(&mut self, hero: HeroId, offset: [i32; 2]) -> EntityId {
+        let before: BTreeSet<EntityId> = self.units().into_iter().map(|u| u.id).collect();
+        let at = self.own().pos + Vec2::from_ints(offset[0], offset[1]);
+        self.cheat(Cheat::CreateHero {
+            hero,
+            enemy: true,
+            at,
+        });
+        self.cheat(Cheat::LevelBots { count: 29 });
+        self.step(10);
+        self.units()
+            .into_iter()
+            .find(|u| u.hero == Some(hero) && !before.contains(&u.id))
+            .expect("spawned foe")
+            .id
+    }
+
+    fn units(&mut self) -> Vec<UnitView> {
+        let at = self.ear.now();
+        self.ear
+            .client
+            .world_view(at)
+            .map(|view| view.units.clone())
+            .unwrap_or_default()
+    }
+
+    fn unit(&mut self, id: EntityId) -> UnitView {
+        self.units()
+            .into_iter()
+            .find(|u| u.id == id)
+            .expect("unit in view")
+    }
+}
+
+fn hero_id(short: &str) -> HeroId {
+    HeroId::from_key(&format!("npc_dota_hero_{short}")).expect("a stock hero")
+}
+
+/// Walks a hero sixty times, seven seconds apart, and returns `(answered, longest_silent_run)`.
+fn walk_answers(hero: Hero) -> (usize, usize) {
+    let mut stage = Stage::with(&[hero], 60);
+    stage.seconds(5);
+    stage.said.clear();
+    let mut answered = 0;
+    let mut silent_run = 0;
+    let mut longest_silent = 0;
+    for _ in 0..60 {
+        let said = stage.answer(VoiceOrder::Move, None);
+        if said.is_empty() {
+            silent_run += 1;
+            longest_silent = longest_silent.max(silent_run);
+        } else {
+            answered += 1;
+            silent_run = 0;
+        }
+        stage.seconds(7);
+    }
+    (answered, longest_silent)
+}
+
+#[test]
+fn each_hero_stands_walks_and_strikes() {
+    for (hero, blow) in [
+        ("death_prophet", "Hero_DeathProphet.Attack"),
+        ("disruptor", "Hero_Disruptor.Attack"),
+        ("doom_bringer", "Hero_DoomBringer.Attack"),
+        ("dragon_knight", "Hero_DragonKnight.Attack"),
+        ("drow_ranger", "Hero_DrowRanger.Attack"),
+    ] {
+        let mut demo = VoiceDemo::open(hero_id(hero));
+        let me = demo.own().id;
+        let idle = !demo.sequence(me).is_empty();
+        let from = demo.own().pos;
+        demo.ear.forget();
+        demo.ear.order(Order::Move(from + Vec2::from_ints(350, 0)));
+        demo.step(20);
+        let gait = demo.sequence(me).to_ascii_lowercase();
+        demo.step(40);
+        let gone = demo.own().pos.x.to_f32() - from.x.to_f32();
+        let foe = demo.spawn_foe(HeroId::AXE, [140, 0]);
+        demo.ear.forget();
+        demo.ear.order(Order::Attack(Target::Unit(foe)));
+        demo.step(55);
+        let struck = demo.unit(foe);
+        expect(
+            (
+                hero,
+                idle,
+                gait.contains("run"),
+                gone > 250.0,
+                struck.hp < struck.max_hp,
+                times(&demo.ear.heard, blow) > 0,
+                demo.ear.peak > LOUD_FLOOR,
+            ),
+            Expected::contract(
+                "stands in a pose, runs, arrives, hurts the foe, and is heard aloud",
+                (hero, true, true, true, true, true, true),
+            ),
+        );
+    }
+}
+
+fn lives_and_dies_aloud(hero: HeroId, sounds: &str, voice: &str) {
+    let mut demo = VoiceDemo::open(hero);
+    let from = demo.own().pos;
+    demo.ear.order(Order::Move(from + Vec2::from_ints(500, 0)));
+    demo.step(40);
+    let walked = demo.own().pos.x.to_int() - from.x.to_int();
+    let foe = demo.spawn_foe(HeroId::AXE, [220, 0]);
+    demo.ear.forget();
+    demo.ear.order(Order::Attack(Target::Unit(foe)));
+    let attack = format!("{sounds}.Attack");
+    let mut struck = false;
+    for _ in 0..150 {
+        demo.step(1);
+        if times(&demo.ear.heard, &attack) > 0 {
+            struck = true;
+            break;
+        }
+    }
+    demo.ear.forget();
+    demo.cheat(Cheat::Suicide);
+    demo.step(60);
+    let last = demo
+        .ear
+        .heard
+        .iter()
+        .filter(|(_, s)| s.event.starts_with(voice) && s.event.contains("_death_"))
+        .count();
+    expect(
+        (walked > 150, struck, last, demo.ear.peak > LOUD_FLOOR),
+        Expected::contract(
+            "walks, strikes aloud, and says one death line aloud",
+            (true, true, 1, true),
+        ),
+    );
+}
+
+#[test]
+fn earth_spirit_walks_strikes_and_says_his_last_words() {
+    lives_and_dies_aloud(HeroId::EARTH_SPIRIT, "Hero_EarthSpirit", "earth_spirit_");
+}
+
+#[test]
+fn earthshaker_walks_strikes_and_says_his_last_words() {
+    lives_and_dies_aloud(HeroId::EARTHSHAKER, "Hero_EarthShaker", "earthshaker_");
+}
+
+#[test]
+fn elder_titan_walks_strikes_and_says_his_last_words() {
+    lives_and_dies_aloud(HeroId::ELDER_TITAN, "Hero_ElderTitan", "elder_titan_");
+}
+
+#[test]
+fn ember_spirit_walks_strikes_and_says_his_last_words() {
+    lives_and_dies_aloud(HeroId::EMBER_SPIRIT, "Hero_EmberSpirit", "ember_spirit_");
+}
+
+#[test]
+fn enchantress_walks_strikes_and_says_her_last_words() {
+    lives_and_dies_aloud(HeroId::ENCHANTRESS, "Hero_Enchantress", "enchantress_");
+}
+
+#[test]
+fn heroes_have_words_for_their_spells_and_voices() {
+    let mut lacking = Vec::new();
+    for hero in [
+        "enigma",
+        "faceless_void",
+        "furion",
+        "grimstroke",
+        "gyrocopter",
+    ] {
+        let mut demo = VoiceDemo::open(hero_id(hero));
+        demo.step(120);
+        demo.ear.forget();
+        let home = demo.own().pos;
+        for ahead in [300, 0, 300, 0] {
+            demo.ear
+                .order(Order::Move(home + Vec2::from_ints(ahead, 0)));
+            demo.step(90);
+        }
+        let answered = demo
+            .ear
+            .heard
+            .iter()
+            .any(|(_, s)| s.event.contains("_move_"));
+        if !answered || demo.ear.peak <= LOUD_FLOOR {
+            lacking.push(hero);
+        }
+    }
+    expect(
+        lacking,
+        Expected::contract(
+            "each of the five heroes answers a move order aloud in its own voice",
+            Vec::<&str>::new(),
+        ),
+    );
+}
+
+#[test]
+fn each_of_the_five_answers_an_order_and_its_face_moves() {
+    for key in ["hoodwink", "huskar", "invoker", "jakiro", "juggernaut"] {
+        let mut demo = VoiceDemo::open(hero_id(key));
+        demo.ear.client.still_faces();
+        demo.step(300);
+        demo.ear.forget();
+        let home = demo.own().pos;
+        let prefix = format!("{key}_");
+        let mut lips_moved = false;
+        let mut answered = false;
+        for turn in 0..8 {
+            let dx = if turn % 2 == 0 { 300 } else { 0 };
+            demo.ear.order(Order::Move(home + Vec2::from_ints(dx, 0)));
+            for _ in 0..45 {
+                demo.step(1);
+                lips_moved |= demo.ear.lips[0] || demo.ear.lips[1];
+            }
+            if demo
+                .ear
+                .heard
+                .iter()
+                .any(|(_, s)| s.event.starts_with(&prefix))
+            {
+                answered = true;
+                break;
+            }
+        }
+        expect(
+            (key, answered, lips_moved, demo.ear.peak > LOUD_FLOOR),
+            Expected::contract(
+                "each hero answers aloud with moving lips",
+                (key, true, true, true),
+            ),
+        );
+    }
+}
+
+#[test]
+fn each_of_the_five_cries_out_as_it_dies() {
+    for key in ["hoodwink", "huskar", "invoker", "jakiro", "juggernaut"] {
+        let mut demo = VoiceDemo::open(hero_id(key));
+        demo.ear.forget();
+        demo.cheat(Cheat::Suicide);
+        demo.step(45);
+        let prefix = format!("{key}_");
+        let cries = demo
+            .ear
+            .heard
+            .iter()
+            .filter(|(_, s)| s.event.starts_with(&prefix) && s.event.contains("_death_"))
+            .count();
+        expect(
+            (key, cries, demo.ear.peak > LOUD_FLOOR, !demo.own_present()),
+            Expected::contract(
+                "each hero speaks one death line aloud and leaves the map",
+                (key, 1, true, true),
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_walking_hero_answers_with_a_moving_mouth() {
+    for hero in [
+        "legion_commander",
+        "kunkka",
+        "keeper_of_the_light",
+        "kez",
+        "largo",
+    ] {
+        let mut demo = VoiceDemo::open(hero_id(hero));
+        demo.ear.client.still_faces();
+        demo.step(360);
+        demo.ear.forget();
+        let me = demo.own().id;
+        let to = demo.own().pos + Vec2::from_ints(900, 0);
+        demo.ear.order(Order::Move(to));
+        let mut lips_moved = false;
+        let mut ran = false;
+        for _ in 0..90 {
+            demo.step(1);
+            lips_moved |= demo.ear.lips[0] || demo.ear.lips[1];
+            ran |= demo.sequence(me).to_ascii_lowercase().contains("run");
+        }
+        let lines = demo
+            .ear
+            .heard
+            .iter()
+            .filter(|(_, s)| s.event.starts_with(hero))
+            .count();
+        expect(
+            (hero, lines > 0, lips_moved, ran, demo.ear.peak > LOUD_FLOOR),
+            Expected::contract(
+                "each hero runs, answers aloud, and moves its lips while speaking",
+                (hero, true, true, true, true),
+            ),
+        );
+    }
+}
+
+#[test]
+fn a_hero_falls_with_a_last_line_and_rises_again() {
+    for hero in [
+        "legion_commander",
+        "kunkka",
+        "keeper_of_the_light",
+        "kez",
+        "largo",
+    ] {
+        let mut demo = VoiceDemo::open(hero_id(hero));
+        demo.step(20);
+        demo.ear.forget();
+        demo.cheat(Cheat::Suicide);
+        demo.step(150);
+        let lines = demo
+            .ear
+            .heard
+            .iter()
+            .filter(|(_, s)| s.event.starts_with(hero) && s.event.contains("_death_"))
+            .count();
+        let rose = demo.own_present();
+        expect(
+            (hero, lines, demo.ear.peak > LOUD_FLOOR, rose),
+            Expected::contract(
+                "each hero says one death line aloud and respawns",
+                (hero, 1, true, true),
+            ),
+        );
+    }
+}
+
+#[test]
+fn puck_says_something_of_a_new_level() {
+    let mut stage = Stage::with(&[PUCK], 60);
+    stage.said.clear();
+    stage
+        .tell([EventKind::LevelUp {
+            unit: id(PLAYER),
+            level: 2,
+        }])
+        .unwrap();
+    stage.seconds(3);
+    let lines: Vec<String> = stage
+        .said()
+        .into_iter()
+        .filter(|line| line.starts_with("puck_puck_level"))
+        .collect();
+    expect(
+        lines.len(),
+        Expected::contract("Puck speaks one level-up line on gaining a level", 1),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G18-023: taking the Aegis never raises TLK_DOTA_IMMORTALITY"]
+fn a_hero_who_takes_the_aegis_says_so() {
+    let mut stage = Stage::with(&[RAZOR], 60);
+    stage.said.clear();
+    let aegis = ItemId::from_key("item_aegis").expect("aegis");
+    let taken = EventKind::ItemTaken {
+        item: aegis,
+        by: SlotId::of::<0>(),
+        team: Team::Radiant,
+    };
+    stage.tell([taken]).unwrap();
+    stage.seconds(2);
+    let said = stage.said();
+    let is_said = said.iter().any(|line| line.contains("immort"));
+    expect(
+        (is_said, &said),
+        Expected::contract(
+            "taking the Aegis triggers a hero's immortality voice line",
+            (true, &said),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G18-024: one Ringmaster line with a long cooldown silences all other move answers"]
+fn a_long_pause_of_one_line_does_not_silence_the_others() {
+    let (answered, longest_silent) = walk_answers(RINGMASTER);
+    expect(
+        (
+            answered >= 45,
+            longest_silent <= 5,
+            answered,
+            longest_silent,
+        ),
+        Expected::contract(
+            "a long cooldown on one Ringmaster line holds back only that line, not all move answers",
+            (true, true, answered, longest_silent),
+        ),
+    );
+}
+
+#[test]
+fn razor_answers_most_of_the_walks_he_is_sent_on() {
+    let (answered, longest_silent) = walk_answers(RAZOR);
+    expect(
+        (answered >= 45, longest_silent <= 5),
+        Expected::contract(
+            "Razor answers most walks spaced seven seconds apart without long silent stretches",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G18-034: no hero greets a nearby ally because TLK_DOTA_ALLY_NEARBY is never raised"]
+fn a_hero_greets_the_ally_he_has_a_word_for() {
+    let mut stage = Stage::with(&[RUBICK, INVOKER], 120);
+    stage.view.units[1].team = Team::Radiant;
+    stage.view.units[1].pos = Vec2::from_ints(250, 0);
+    stage.view.players[1].team = Team::Radiant;
+    stage.seconds(2);
+    stage.said.clear();
+    for _ in 0..1600 {
+        stage.tell([]).unwrap();
+    }
+    let said = stage.said();
+    let greeted = said.iter().any(|line| line.contains("ally"));
+    expect(
+        (greeted, &said),
+        Expected::contract(
+            "Rubick greets nearby ally Invoker during the early game",
+            (true, &said),
         ),
     );
 }
