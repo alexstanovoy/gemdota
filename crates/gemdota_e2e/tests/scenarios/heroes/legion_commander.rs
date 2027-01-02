@@ -2,16 +2,38 @@
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, CheatHealthPct, CheatManaPct, EffectId, HeroId, Vec2};
 use gemdota_engine::api::Action;
+use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
 
 fn against_pudge(away: i32) -> Duel {
     Duel::against(HeroId::LEGION_COMMANDER, HeroId::PUDGE, [away, 0])
 }
 
+fn drawn(effect: &EffectSnapshot) -> u32 {
+    effect.draws.iter().map(|draw| draw.count).sum()
+}
+
+fn drawn_count(duel: &Duel, file: &str) -> usize {
+    duel.screen
+        .effects(file)
+        .into_iter()
+        .filter(|effect| drawn(effect) > 0)
+        .count()
+}
+
 fn places_of(duel: &Duel, file: &str) -> Vec<[f32; 2]> {
     duel.screen
         .effects(file)
         .into_iter()
+        .map(|effect| [effect.points[0][0], effect.points[0][1]])
+        .collect()
+}
+
+fn drawn_places_of(duel: &Duel, file: &str) -> Vec<[f32; 2]> {
+    duel.screen
+        .effects(file)
+        .into_iter()
+        .filter(|effect| drawn(effect) > 0)
         .map(|effect| [effect.points[0][0], effect.points[0][1]])
         .collect()
 }
@@ -37,7 +59,7 @@ fn a_duel_shows_one_ring_and_sounds_once() {
     let mut rings = 0;
     for _ in 0..60 {
         duel.ticks(1);
-        rings = rings.max(duel.screen.effects("/legion_duel_ring.vpcf").len());
+        rings = rings.max(drawn_count(&duel, "/legion_duel_ring.vpcf"));
     }
     duel.expect_heard(&[
         ("Hero_LegionCommander.Duel", 1),
@@ -65,7 +87,7 @@ fn a_duel_ring_lies_between_the_duelists() {
         (own.x.to_int() + foe.x.to_int()) as f32 / 2.0,
         (own.y.to_int() + foe.y.to_int()) as f32 / 2.0,
     ];
-    let rings = places_of(&duel, "/legion_duel_ring.vpcf");
+    let rings = drawn_places_of(&duel, "/legion_duel_ring.vpcf");
     expect(
         !rings.is_empty(),
         Expected::contract("a duel has a ring", true),
@@ -91,7 +113,7 @@ fn a_duel_bursts_on_both_duelists() {
     let mut bursts = 0;
     for _ in 0..30 {
         duel.ticks(1);
-        bursts = bursts.max(duel.screen.effects("/legion_duel.vpcf").len());
+        bursts = bursts.max(drawn_count(&duel, "/legion_duel.vpcf"));
     }
     expect(
         (
@@ -175,36 +197,17 @@ fn a_blood_grenade_bursts_where_it_is_heard_to_and_is_gone() {
     for _ in 0..90 {
         duel.ticks(1);
         let live = duel.screen.effects("/blood_grenade_projectile.vpcf");
-        thrown = thrown.max(live.len());
+        thrown = thrown.max(live.iter().filter(|effect| drawn(effect) > 0).count());
         for effect in &live {
             let has_burst = effect
                 .draws
                 .iter()
                 .any(|draw| draw.count > 0 && draw.system.contains("endcap"));
             if has_burst {
-                let near_aim = |point: [f32; 3]| {
-                    let (dx, dy) = (point[0] - ax, point[1] - ay);
-                    (dx * dx + dy * dy).sqrt() < 150.0
-                };
-                let live_at_aim = duel
-                    .screen
-                    .presenter
-                    .client()
-                    .live_effects()
-                    .filter(|live| {
-                        live.tree
-                            .definition
-                            .path
-                            .ends_with("/blood_grenade_projectile.vpcf")
-                    })
-                    .any(|live| {
-                        [0, 1, 5].into_iter().any(|cp| {
-                            gemdota_particles::CpIndex::new(cp)
-                                .map(|idx| live.points[idx].pos.to_array())
-                                .is_some_and(near_aim)
-                        })
-                    });
-                burst_at_aim |= effect.points.into_iter().any(near_aim) || live_at_aim;
+                // Check the burst's actual origin (CP0) rather than the target CP5.
+                let [x, y, _] = effect.points[0];
+                let (dx, dy) = (x - ax, y - ay);
+                burst_at_aim |= (dx * dx + dy * dy).sqrt() < 150.0;
             }
         }
     }
@@ -315,8 +318,8 @@ fn a_town_portal_scroll_opens_at_both_ends() {
             .iter()
             .any(|label| label == "teleporting");
     }
-    let start = places_of(&duel, "/teleport_start.vpcf");
-    let end = places_of(&duel, "/teleport_end.vpcf");
+    let start = drawn_places_of(&duel, "/teleport_start.vpcf");
+    let end = drawn_places_of(&duel, "/teleport_end.vpcf");
     duel.ticks(70);
     let to = duel.read(duel.own(), |unit| unit.pos);
     expect(
@@ -391,7 +394,7 @@ fn a_tango_is_eaten_from_a_tree_and_heals_in_sight() {
 }
 
 #[test]
-#[ignore = "red: GD-G10-022: Moment of Courage counterattack is neither seen nor heard"]
+#[ignore = "red: GD-G10-022: Moment of Courage counterattack is drawn but Hero_LegionCommander.Courage is silent"]
 fn a_moment_of_courage_is_seen_and_heard() {
     let mut duel = Duel::against(HeroId::LEGION_COMMANDER, HeroId::AXE, [150, 0]);
     duel.cast("legion_commander_duel", Aim::Foe);
@@ -406,7 +409,7 @@ fn a_moment_of_courage_is_seen_and_heard() {
                 .unwrap_or(0)
         });
         if stacks != prev {
-            if stacks == 0 && prev > 1 {
+            if prev == 1 && stacks > 1 {
                 roused = true;
             }
             prev = stacks;
