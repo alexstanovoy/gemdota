@@ -1,15 +1,20 @@
 //! What a spell or an item is heard to start, from an order on a real server to the samples.
+use super::sounds::ear::{Ear, times as ear_times};
 use dotaoss_proto::{
-    AbilityId, AbilitySlot, Cheat, EventKind, Fixed, HeroId, ItemId, ItemSlot, SlotId, TalentSlot,
-    Target, Team, Vec2,
+    AbilityId, AbilitySlot, Cheat, CheatNeutralTier, EffectId, EventKind, Fixed, HeroId, Inflictor,
+    ItemId, ItemSlot, SlotId, TalentSlot, Target, Team, UnitView, Vec2,
 };
+use gemdota_assets::{Cache, Pack};
 use gemdota_audio::{
-    Action, Audience, Bindings, Catalog, Clip, Cooker, End, Epoch, Listener, Media, Perspective,
-    Phonemes, Point, Routing, Sample, Seed, Sequel, SoundBank, Trigger,
+    Action, Audience, AudioEngine, AudioGains, AudioTime, Bindings, Catalog, Clip, Cooker, Cue,
+    Decision, End, Epoch, Listener, Media, Perspective, Phonemes, Point, Request, Routing,
+    SAMPLE_RATE, Sample, Seed, Sequel, SoundBank, Source, Time, Trigger,
 };
 use gemdota_engine::api::{Action as Order, Clock, Input, Phase, Soundtrack, TerrainGrid};
 use gemdota_feed::synthetic::{ingest_tick, start_live_seat};
-use gemdota_testkit::{Client, Expected, Install, Manual, Server, expect, mix_offline};
+use gemdota_testkit::{
+    Client, Expected, Install, Manual, Server, expect, mix_offline, resolve_dota_dir,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
@@ -55,17 +60,26 @@ pub(super) fn stock() -> &'static Stock {
 impl Stock {
     /// A bank of all that these abilities and items may start, as a pack holds it, and its clips.
     pub(super) fn bank(&self, keys: &[&str]) -> (SoundBank, Media) {
+        self.bank_with(keys, &[])
+    }
+
+    /// Like [`Self::bank`], also compiling any extra stock event names explicitly listened for.
+    pub(super) fn bank_with(&self, keys: &[&str], extra: &[&str]) -> (SoundBank, Media) {
         let roles = || {
             Trigger::ABILITY
                 .into_iter()
                 .chain(Trigger::ITEM)
+                .chain(Trigger::UNIT)
                 .chain([Trigger::Interface])
         };
         let roles = || roles().chain(self.bindings.results());
-        let events = keys.iter().flat_map(|key| {
-            let named = roles().map(|role| self.bindings.events(role, key));
-            named.flatten()
-        });
+        let events = keys
+            .iter()
+            .flat_map(|key| {
+                let named = roles().map(|role| self.bindings.events(role, key));
+                named.flatten()
+            })
+            .chain(extra.iter().copied());
         let mixers = self
             .install
             .read("scripts/soundmixers.txt")
@@ -107,6 +121,8 @@ pub(super) enum Aim {
     Feet,
     /// The very spot where the foe stands.
     There,
+    /// A vector cast from one offset to another from seat 0's hero.
+    Drag([i32; 2], [i32; 2]),
 }
 
 /// The names of the sounds that one use started, sorted, and whether they are loud enough to hear.
@@ -138,14 +154,28 @@ pub(super) struct Duel {
 impl Duel {
     /// Both know all their spells, and the hero holds those of `keys` that are items.
     pub(super) fn new(hero: HeroId, keys: &[&str]) -> Self {
+        Self::with_sounds(hero, keys, &[])
+    }
+
+    /// Like [`Self::new`], also compiling any extra stock event names explicitly listened for.
+    pub(super) fn with_sounds(hero: HeroId, keys: &[&str], extra: &[&str]) -> Self {
         let server = Server::solo_cheats();
         let clients = server.playing([hero, HeroId::PUDGE]);
-        Self::between(clients, server, keys)
+        Self::between_with_sounds(clients, server, keys, extra)
     }
 
     /// The same between two who have just begun to play.
     pub(super) fn between(clients: [Client; 2], server: Server, keys: &[&str]) -> Self {
-        let (bank, media) = stock().bank(keys);
+        Self::between_with_sounds(clients, server, keys, &[])
+    }
+
+    pub(super) fn between_with_sounds(
+        clients: [Client; 2],
+        server: Server,
+        keys: &[&str],
+        extra: &[&str],
+    ) -> Self {
+        let (bank, media) = stock().bank_with(keys, extra);
         let mut duel = Self {
             bank,
             media,
@@ -166,6 +196,60 @@ impl Duel {
         }
         duel.wait(30);
         duel
+    }
+
+    pub(super) fn summon_foe(&mut self, hero: HeroId, away: [i32; 2]) {
+        let at = Vec2::from_ints(PLACE[0] + away[0], PLACE[1] + away[1]);
+        self.cheat(
+            0,
+            Cheat::CreateHero {
+                hero,
+                enemy: true,
+                at,
+            },
+        );
+        self.wait(6);
+    }
+
+    pub(super) fn plant_tree(&mut self, away: [i32; 2]) {
+        let at = Vec2::from_ints(PLACE[0] + away[0], PLACE[1] + away[1]);
+        self.cheat(0, Cheat::PlantTree { at });
+        self.wait(4);
+    }
+
+    pub(super) fn toggle_auto(&mut self, key: &str) {
+        let frame = self.clients[0].frame();
+        let own = frame
+            .hero(SlotId::of::<0>())
+            .expect("seat 0 hero")
+            .observation();
+        let ability = AbilityId::from_key(key).expect("a stock ability");
+        let slot = own
+            .abilities
+            .iter()
+            .position(|held| held.id == ability)
+            .unwrap_or_else(|| panic!("the hero has no {key}"));
+        self.give(
+            0,
+            Order::ToggleAuto(AbilitySlot::new(slot as u8).expect("valid slot")),
+        );
+        self.wait(4);
+    }
+
+    pub(super) fn teleport(&mut self, seat: usize, away: [i32; 2]) {
+        let at = Vec2::from_ints(PLACE[0] + away[0], PLACE[1] + away[1]);
+        self.cheat(seat, Cheat::Teleport { at });
+        self.wait(4);
+    }
+
+    pub(super) fn set_wtf(&mut self, on: bool) {
+        self.cheat(0, Cheat::Wtf { on });
+        self.wait(2);
+    }
+
+    pub(super) fn all_vision(&mut self) {
+        self.cheat(0, Cheat::AllVision { on: true });
+        self.wait(4);
     }
 
     fn give(&mut self, seat: usize, order: Order) {
@@ -234,16 +318,26 @@ impl Duel {
             Aim::Ground => Target::Pos(Vec2::from_ints(PLACE[0] + 150, PLACE[1])),
             Aim::Feet => Target::Pos(own.pos),
             Aim::There => Target::Pos(hero(1).observation().pos),
+            Aim::Drag(start, end) => Target::Vector {
+                start: own.pos + Vec2::from_ints(start[0], start[1]),
+                end: own.pos + Vec2::from_ints(end[0], end[1]),
+            },
         };
         let order = if key == ATTACK {
             Order::Attack(target)
         } else if let Some(item) = ItemId::from_key(key) {
             let mut held = own.items.iter();
-            let slot = held.position(|held| held.is_some_and(|held| held.id == item));
-            Order::Use(
-                ItemSlot::new(slot.expect("the item in the bag") as u8).expect("valid slot"),
-                target,
-            )
+            let slot = held
+                .position(|held| held.is_some_and(|held| held.id == item))
+                .map(|index| ItemSlot::new(index as u8).expect("valid slot"))
+                .or_else(|| {
+                    own.neutral
+                        .as_ref()
+                        .is_some_and(|neutral| neutral.artifact == Some(item))
+                        .then_some(ItemSlot::NEUTRAL)
+                })
+                .expect("the item in the bag or neutral slot");
+            Order::Use(slot, target)
         } else {
             let ability = AbilityId::from_key(key).expect("a stock ability");
             let slot = own.abilities.iter().position(|held| held.id == ability);
@@ -599,8 +693,187 @@ fn a_spell_that_is_over_is_no_longer_heard() {
     }
 }
 
+/// Active abilities and items with zero binding rows across all triggers that are neither marked
+/// `quiet` in `edges.tsv` nor tracked in `crates/gemdota_cooker/coverage/sound_events.tsv`.
+const NO_CAST_SOUND: &[(&str, &str)] = &[
+    (
+        "brewmaster_primal_split_cancel",
+        "cancel sub-ability for Primal Split with no cast sound",
+    ),
+    (
+        "broodmother_spin_web_destroy",
+        "web removal sub-ability with no cast sound",
+    ),
+    (
+        "centaur_work_horse",
+        "scepter hitch sub-ability with no binding row in edges or ledger",
+    ),
+    (
+        "chaos_knight_armageddons_flank_end",
+        "cancel sub-ability for Armageddon with no cast sound",
+    ),
+    (
+        "chen_anoint",
+        "ability with no binding row in edges or ledger",
+    ),
+    (
+        "courier_autodeliver",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "courier_burst",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "courier_go_to_secretshop",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "courier_return_stash_items",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "courier_return_to_base",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "courier_shield",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "courier_take_stash_items",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "courier_transfer_items_to_other_player",
+        "courier command with no binding row in edges or ledger",
+    ),
+    (
+        "crystal_maiden_freezing_field_stop",
+        "cancel sub-ability for Freezing Field with no cast sound",
+    ),
+    (
+        "dawnbreaker_land",
+        "landing sub-ability for Solar Guardian; sound plays on impact",
+    ),
+    (
+        "elder_titan_echo_stomp_spirit",
+        "spirit echo sub-ability; Echo Stomp sounds belong to elder_titan_echo_stomp",
+    ),
+    (
+        "fel_beast_haunt",
+        "neutral creep ability with no binding row in edges or ledger",
+    ),
+    (
+        "giant_wolf_intimidate",
+        "neutral creep ability with no binding row in edges or ledger",
+    ),
+    (
+        "harpy_scout_take_off",
+        "neutral creep toggle with no binding row in edges or ledger",
+    ),
+    (
+        "leshrac_greater_lightning_storm",
+        "scepter variant with no binding row in edges or ledger",
+    ),
+    (
+        "mirana_celestial_quiver",
+        "toggleable attack modifier with no binding row in edges or ledger",
+    ),
+    (
+        "muerta_gunslinger",
+        "toggleable attack modifier with no binding row in edges or ledger",
+    ),
+    (
+        "naga_siren_reel_in_ad",
+        "ability draft variant of Reel In with no binding row in edges or ledger",
+    ),
+    (
+        "naga_siren_song_of_the_siren_cancel",
+        "cancel sub-ability for Song of the Siren; end sound bound on effect",
+    ),
+    (
+        "omniknight_hammer_of_purity",
+        "autocast attack modifier with no binding row in edges or ledger",
+    ),
+    (
+        "phantom_lancer_juxtapose",
+        "toggleable passive with no binding row in edges or ledger",
+    ),
+    (
+        "rattletrap_jetpack_toggle",
+        "movement toggle sub-ability for Jetpack with no cast sound",
+    ),
+    (
+        "roshan_revengeroar",
+        "boss roar bound via EventKind::BossRoared rather than AbilityCast",
+    ),
+    (
+        "slark_saltwater_shiv",
+        "autocast attack modifier with no binding row in edges or ledger",
+    ),
+    (
+        "spawnlord_master_freeze",
+        "neutral creep ability with no binding row in edges or ledger",
+    ),
+    (
+        "spectre_dispersion",
+        "toggleable passive with no binding row in edges or ledger",
+    ),
+    (
+        "templar_assassin_trap_teleport",
+        "scepter trap teleport with no binding row in edges or ledger",
+    ),
+    (
+        "terrorblade_terror_wave",
+        "scepter wave with no binding row in edges or ledger",
+    ),
+    (
+        "visage_gravekeepers_cloak_stone_form",
+        "shard self-cast Stone Form; sound bound on stone form effect",
+    ),
+    (
+        "weaver_geminate_attack",
+        "toggleable attack modifier with no binding row in edges or ledger",
+    ),
+    (
+        "windrunner_focusfire_cancel",
+        "cancel sub-ability for Focus Fire with no cast sound",
+    ),
+    (
+        "zuus_lightning_hands",
+        "toggleable shard passive with no binding row in edges or ledger",
+    ),
+];
+
+/// Subjects explicitly tracked in the cooker's sound ledger (`sound_events.tsv`).
+fn ledger_subjects() -> BTreeSet<&'static str> {
+    const LEDGER: &str = include_str!("../../../gemdota_cooker/coverage/sound_events.tsv");
+    let mut subjects = BTreeSet::new();
+    for line in LEDGER.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut cols = line.splitn(3, '\t');
+        let (Some(_event), Some(status), Some(reason)) = (cols.next(), cols.next(), cols.next())
+        else {
+            continue;
+        };
+        if matches!(status, "needed" | "silent" | "retired") {
+            for clause in reason.split(';') {
+                let subject = clause.split(',').next().unwrap_or("").trim();
+                if !subject.is_empty() {
+                    subjects.insert(subject);
+                }
+            }
+        }
+    }
+    subjects
+}
+
 /// Tell the engine of one use of each spell and item there is, as a server would, and hear what
-/// it starts.
+/// it starts. Driven from the roster and the sound ledger so no active spell or item without a row
+/// is silently skipped.
 #[test]
 fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other() {
     let server = Server::demo();
@@ -632,10 +905,15 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
             facing: None,
             audience: None,
         };
+        let is_active = !def.passive
+            && !def.key.starts_with("special_bonus_")
+            && !def.key.starts_with("attribute_")
+            && def.key != "generic_hidden";
         (
             def.key,
             cast_of(def.key).unwrap_or(Trigger::AbilityCast),
             cast,
+            is_active,
         )
     });
     let items = dotaoss_core::ITEMS.iter().filter(|def| !def.retired);
@@ -650,7 +928,13 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
             at: Some(at),
             target: Some(own),
         };
-        (def.key, use_of(def.key).unwrap_or(Trigger::ItemUsed), used)
+        let is_active = def.aim.is_some() && !def.key.starts_with("item_recipe_");
+        (
+            def.key,
+            use_of(def.key).unwrap_or(Trigger::ItemUsed),
+            used,
+            is_active,
+        )
     });
     let result = |label| stock().bindings.result(label);
     // What a spell does later is heard as well, where that is within the second it is listened to,
@@ -668,8 +952,19 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         });
         soon.collect()
     };
+    let all_triggers: Vec<Trigger> = stock().bindings.coverage().into_keys().collect();
+    let in_ledger = ledger_subjects();
+    let excused: BTreeMap<&str, &str> = NO_CAST_SOUND.iter().copied().collect();
+    let mut bad_reasons = Vec::new();
+    for &(key, reason) in NO_CAST_SOUND {
+        if reason.trim().len() < 8 {
+            bad_reasons.push(key);
+        }
+    }
+    let mut used_excuses = BTreeSet::new();
+    let mut unexplained_silent = Vec::new();
     let (mut told, mut wrong) = ([0; 2], Vec::new());
-    for (key, role, fact) in abilities.chain(items) {
+    for (key, role, fact, is_active) in abilities.chain(items) {
         let item = matches!(fact, EventKind::ItemUsed { .. });
         // It is used on the user itself, a hero of the Radiant, on whom no toggle is on.
         let mut roles = vec![role, Trigger::ItemAlly];
@@ -683,6 +978,19 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
         let named = |role: Trigger| stock().bindings.events(role, key);
         let bound: BTreeSet<&str> = roles.into_iter().flat_map(named).collect();
         if bound.is_empty() {
+            if is_active {
+                let has_other_row = all_triggers
+                    .iter()
+                    .any(|&other| stock().bindings.events(other, key).next().is_some());
+                if has_other_row || stock().bindings.is_quiet(key) || in_ledger.contains(key) {
+                    continue;
+                }
+                if excused.contains_key(key) {
+                    used_excuses.insert(key);
+                } else {
+                    unexplained_silent.push(key);
+                }
+            }
             continue;
         }
         told[usize::from(item)] += 1;
@@ -731,12 +1039,23 @@ fn every_spell_and_item_of_the_roster_starts_its_stock_sounds_aloud_and_no_other
             wrong.push((key, heard, started, endless, loud));
         }
     }
-    println!("{} abilities and {} items were told", told[0], told[1]);
+    let stale_excuses: Vec<&str> = excused
+        .keys()
+        .copied()
+        .filter(|key| !used_excuses.contains(key))
+        .collect();
+    println!(
+        "{} abilities and {} items were told; {} unexplained silent, {} stale excuses",
+        told[0],
+        told[1],
+        unexplained_silent.len(),
+        stale_excuses.len()
+    );
     expect(
-        wrong,
+        (bad_reasons, unexplained_silent, stale_excuses, wrong),
         Expected::contract(
-            "each starts its stock sounds and no other, aloud, and none without an end",
-            Vec::new(),
+            "each starts its stock sounds aloud with none endless, and every active spell or item without a row has an explicit reason or ledger entry",
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         ),
     );
 }
@@ -2790,6 +3109,604 @@ fn phantom_assassin_stifling_dagger_and_audited_homing_spells_play_impact_audio(
         Expected::contract(
             "mud_golem_hurl_boulder stays bound only on damage (never duplicated on contact) and silent dota_null_start queenofpain_shadow_strike contact row is absent",
             (true, 1, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G06-010: Elder Dragon Form attacks still play sword sounds instead of dragon shots"]
+fn a_dragon_does_not_sound_like_a_sword() {
+    let sword = [
+        "Hero_DragonKnight.Attack",
+        "Hero_DragonKnight.Attack.Impact",
+        "Hero_DragonKnight.Attack.Post",
+        "Damage_Melee.Gore",
+    ];
+    let shot = "Hero_DragonKnight.ElderDragonShoot3.Attack";
+    let mut duel = Duel::with_sounds(
+        HeroId::DRAGON_KNIGHT,
+        &[
+            "dragon_knight_elder_dragon_form",
+            "npc_dota_hero_dragon_knight",
+        ],
+        &[shot, sword[0], sword[1], sword[2], sword[3]],
+    );
+    duel.listen(
+        0,
+        45,
+        &[(1, "dragon_knight_elder_dragon_form", Aim::Nobody)],
+    );
+    let ((started, loud), _) = duel.listen(0, 90, &[(1, ATTACK, Aim::Foe)]);
+    let count = |name: &str| started.iter().filter(|s| s.as_str() == name).count();
+    expect(
+        (sword.map(count), count(shot) > 0, loud),
+        Expected::contract(
+            "level-3 dragon form plays its dragon shot aloud and no sword sounds",
+            ([0; 4], true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G06-008: sound stack operators such as calc_distant_dsp are reported unsupported"]
+fn a_dragon_roars_with_all_that_its_script_asks_for() {
+    let stock = stock();
+    let roles = Trigger::ABILITY
+        .into_iter()
+        .chain(Trigger::ITEM)
+        .chain(Trigger::UNIT)
+        .chain([Trigger::Interface])
+        .chain(stock.bindings.results());
+    let mut names = BTreeSet::new();
+    names.insert("Hero_DragonKnight.ElderDragonForm");
+    for role in roles {
+        for subject in stock.bindings.subjects(role) {
+            names.extend(stock.bindings.events(role, subject));
+        }
+    }
+    let mixers = stock
+        .install
+        .read("scripts/soundmixers.txt")
+        .expect("mixers");
+    let routing = Routing::read(&mixers, None).expect("routing");
+    let catalog = Arc::new(
+        Catalog::compile(&stock.cook.graph, routing, names.iter().copied()).expect("catalog"),
+    );
+    let mut media = Media::new(64 << 20);
+    for clip in catalog.clips() {
+        media
+            .insert(
+                clip,
+                Clip::pcm(SAMPLE_RATE, 1, vec![0.25; 480]).expect("pcm"),
+            )
+            .expect("media room");
+    }
+    let mut engine = AudioEngine::new(
+        Arc::clone(&catalog),
+        Epoch::default(),
+        Perspective::Spectator,
+        Seed {
+            match_id: 1,
+            perspective: 0,
+        },
+        Sample(0),
+        AudioTime::default(),
+    );
+    let mut unsupported = BTreeSet::new();
+    let mut at = 0u64;
+    for (index, name) in names.into_iter().enumerate() {
+        let Some(event) = catalog.event(name) else {
+            continue;
+        };
+        let req = Request {
+            epoch: Epoch::default(),
+            key: gemdota_audio::Key {
+                occurrence: index as u64 + 1,
+                ..Default::default()
+            },
+            at: Time::Game(engine.clock().game_at(Sample(at))),
+            audience: Audience::Public,
+            source: Some(Source::WorldPoint(Point([0, 0, 0]))),
+        };
+        engine
+            .submit(Cue {
+                request: req,
+                event,
+            })
+            .ok();
+        at += 480;
+        engine.advance(Sample(at), &media).ok();
+        for receipt in engine.drain_receipts() {
+            if let Decision::Unsupported(op) = receipt.decision {
+                unsupported.insert(op.to_string());
+            }
+        }
+    }
+    expect(
+        unsupported.into_iter().collect::<Vec<_>>(),
+        Expected::contract(
+            "no bound roster sound reports an unsupported stack operator",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+const NEUTRAL_LOUD_FLOOR: f32 = 0.05;
+
+fn roster_pack() -> &'static (Cache, Arc<Pack>) {
+    static ROSTER: OnceLock<(Cache, Arc<Pack>)> = OnceLock::new();
+    ROSTER.get_or_init(|| {
+        let roster =
+            gemdota_cooker::pack_cache::roster(resolve_dota_dir()).expect("the pack of all heroes");
+        let cache = Cache::new(&roster.directory);
+        let pack = Arc::new(cache.open_current().expect("open the roster pack"));
+        (cache, pack)
+    })
+}
+
+/// Headless Hero Demo on the shared roster pack with music muted, where neutral crafting is active.
+struct NeutralDemo {
+    ear: Ear,
+    cache: &'static Cache,
+    pack: &'static Arc<Pack>,
+}
+
+impl NeutralDemo {
+    fn open(hero: HeroId) -> Self {
+        let (cache, pack) = roster_pack();
+        let mut ear = Ear::before(Arc::clone(pack));
+        ear.client.set_audio_gains(AudioGains {
+            music: 0,
+            ..AudioGains::UNITY
+        });
+        let at = ear.now();
+        ear.client.launch_demo(at, hero).expect("launch demo");
+        let mut demo = Self { ear, cache, pack };
+        for _ in 0..300 {
+            demo.step(1);
+            if demo.ear.client.phase() == Phase::Playing {
+                break;
+            }
+        }
+        demo.cheat(Cheat::CreepSpawning { on: false });
+        demo.cheat(Cheat::Levels { count: 29 });
+        demo.cheat(Cheat::MaxAbilities);
+        demo.cheat(Cheat::Wtf { on: true });
+        demo.step(10);
+        demo
+    }
+
+    fn step(&mut self, frames: usize) {
+        for _ in 0..frames {
+            let at = self.ear.now();
+            let (blocking, prefetch) = self.ear.client.desired_shard_requests_prioritized();
+            if !blocking.is_empty() || !prefetch.is_empty() {
+                for request in blocking.into_iter().chain(prefetch) {
+                    let bundle = self.cache.load(self.pack, request).expect("load bundle");
+                    self.ear
+                        .client
+                        .on_pack_ready(at, bundle)
+                        .expect("publish bundle");
+                }
+                self.ear.client.hydrate_pack(at);
+            }
+            self.ear.frame();
+        }
+    }
+
+    fn cheat(&mut self, cheat: Cheat) {
+        self.ear.order(Order::Setup(cheat));
+        self.step(4);
+    }
+
+    fn equip_neutral(&mut self, tier: Option<u8>, key: &str) {
+        let artifact = ItemId::from_key(key).expect("a stock neutral artifact");
+        self.cheat(Cheat::EquipNeutral {
+            tier: tier.map(|t| CheatNeutralTier::new(t).expect("valid neutral tier")),
+            artifact: Some(artifact),
+            enchantment: None,
+            curio_boost: false,
+        });
+        self.step(8);
+    }
+
+    fn units(&mut self) -> Vec<UnitView> {
+        let at = self.ear.now();
+        self.ear
+            .client
+            .world_view(at)
+            .map(|view| view.units.clone())
+            .unwrap_or_default()
+    }
+
+    fn spawn_foe(&mut self, hero: HeroId, offset: [i32; 2]) -> UnitView {
+        let before: BTreeSet<_> = self.units().into_iter().map(|u| u.id).collect();
+        let at = self.ear.hero().pos + Vec2::from_ints(offset[0], offset[1]);
+        self.cheat(Cheat::CreateHero {
+            hero,
+            enemy: true,
+            at,
+        });
+        self.cheat(Cheat::LevelBots { count: 29 });
+        self.step(10);
+        self.units()
+            .into_iter()
+            .find(|u| u.hero == Some(hero) && !before.contains(&u.id))
+            .expect("spawned foe")
+    }
+}
+
+#[test]
+#[ignore = "red: GD-G07-016: Stonefeather Satchel is marked quiet instead of playing armor and speed sounds"]
+fn a_stonefeather_satchel_is_seen_and_heard() {
+    let mut demo = NeutralDemo::open(HeroId::SVEN);
+    demo.equip_neutral(None, "item_stonefeather_satchel");
+    demo.ear.forget();
+    demo.ear.order(Order::Use(ItemSlot::NEUTRAL, Target::None));
+    demo.step(20);
+    let loud_first = demo.ear.peak > NEUTRAL_LOUD_FLOOR;
+    demo.ear.order(Order::Use(ItemSlot::NEUTRAL, Target::None));
+    demo.step(20);
+    let armor = ear_times(&demo.ear.heard, "item_stonefeather.armor");
+    let speed = ear_times(&demo.ear.heard, "item_stonefeather.speed");
+    expect(
+        (
+            armor > 0,
+            speed > 0,
+            loud_first && demo.ear.peak > NEUTRAL_LOUD_FLOOR,
+        ),
+        Expected::contract(
+            "both modes of Stonefeather Satchel play their stock sounds aloud",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-030: Flak Cannon suppresses Gyrocopter's own attack sound"]
+fn gyrocopter_flak_is_heard_over_his_gun() {
+    let mut duel = Duel::with_sounds(
+        HeroId::GYROCOPTER,
+        &["gyrocopter_flak_cannon", "npc_dota_hero_gyrocopter"],
+        &["Hero_Gyrocopter.Attack", "Hero_Gyrocopter.FlackCannon"],
+    );
+    let (track, end) = duel.follow(
+        0,
+        120,
+        &[
+            (1, "gyrocopter_flak_cannon", Aim::Nobody),
+            (10, ATTACK, Aim::Foe),
+        ],
+        |_, _, _| {},
+    );
+    let timeline = started_timeline(&duel.bank, &track);
+    let ((_, loud), _) = take(&duel.bank, &duel.media, &track, end);
+    let at = |event: &str| -> Vec<u64> {
+        timeline
+            .iter()
+            .filter(|(name, _, _)| name == event)
+            .map(|(_, sample, _)| *sample)
+            .collect()
+    };
+    let flak = at("Hero_Gyrocopter.FlackCannon");
+    let gun = at("Hero_Gyrocopter.Attack");
+    expect(
+        (flak.len() >= 2, loud, gun == flak),
+        Expected::contract(
+            "Gyrocopter's gun and Flak Cannon sound together on every attack",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-004: Time Lock procs without playing TimeLockImpact"]
+fn faceless_void_time_lock_is_heard_with_its_bash() {
+    let lock = AbilityId::from_key("faceless_void_time_lock").expect("time lock");
+    let mut duel = Duel::with_sounds(
+        HeroId::FACELESS_VOID,
+        &["faceless_void_time_lock", "npc_dota_hero_faceless_void"],
+        &["Hero_FacelessVoid.TimeLockImpact"],
+    );
+    let mut told = 0usize;
+    let mut bashes = 0usize;
+    let (track, end) = duel.follow(0, 400, &[(1, ATTACK, Aim::Foe)], |_, _, client| {
+        for event in &client.events()[told..] {
+            if matches!(
+                event,
+                EventKind::Damaged {
+                    inflictor: Some(Inflictor::Ability(ability)),
+                    ..
+                } if *ability == lock
+            ) {
+                bashes += 1;
+            }
+        }
+        told = client.events().len();
+    });
+    let ((started, loud), _) = take(&duel.bank, &duel.media, &track, end);
+    let heard = started
+        .iter()
+        .filter(|name| name.as_str() == "Hero_FacelessVoid.TimeLockImpact")
+        .count();
+    expect(
+        (bashes > 0, loud, heard >= bashes),
+        Expected::contract("every Time Lock bash is heard aloud", (true, true, true)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-002c: Teleportation plays Grow once at caster and omits destination Grow, Disappear, and Appear"]
+fn furion_teleportation_is_heard_at_both_ends() {
+    let sounds = [
+        "Hero_Furion.Teleport_Grow",
+        "Hero_Furion.Teleport_Disappear",
+        "Hero_Furion.Teleport_Appear",
+    ];
+    let mut duel = Duel::with_sounds(HeroId::FURION, &["furion_teleportation"], &sounds);
+    let (track, end) = duel.follow(
+        0,
+        150,
+        &[(1, "furion_teleportation", Aim::Ground)],
+        |_, _, _| {},
+    );
+    let timeline = started_timeline(&duel.bank, &track);
+    let ((started, loud), endless) = take(&duel.bank, &duel.media, &track, end);
+    let counts = sounds.map(|event| started.iter().filter(|s| s.as_str() == event).count());
+    let grows: Vec<(u64, Source)> = timeline
+        .iter()
+        .filter(|(name, _, _)| name == "Hero_Furion.Teleport_Grow")
+        .map(|(_, at, place)| (*at, *place))
+        .collect();
+    let grow_places_distinct = grows.len() == 2 && grows[0].1 != grows[1].1;
+    let disappear = timeline
+        .iter()
+        .find(|(name, _, _)| name == "Hero_Furion.Teleport_Disappear")
+        .map(|(_, at, place)| (*at, *place));
+    let appear = timeline
+        .iter()
+        .find(|(name, _, _)| name == "Hero_Furion.Teleport_Appear")
+        .map(|(_, at, place)| (*at, *place));
+    let ends_distinct = disappear
+        .zip(appear)
+        .is_some_and(|((_, from), (_, to))| from != to);
+    expect(
+        (counts, grow_places_distinct, ends_distinct, loud, endless),
+        Expected::contract(
+            "roots grow at both ends for the windup, disappear at origin, appear at destination, and stop cleanly",
+            ([2, 1, 1], true, true, true, Vec::new()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-024a: Fallen Sky landing plays no MeteorHammer.Impact sound"]
+fn fallen_sky_is_heard_to_land() {
+    let mut demo = NeutralDemo::open(HeroId::SVEN);
+    let foe = demo.spawn_foe(HeroId::AXE, [280, 0]);
+    demo.equip_neutral(Some(4), "item_fallen_sky");
+    demo.ear.forget();
+    demo.ear
+        .order(Order::Use(ItemSlot::NEUTRAL, Target::Pos(foe.pos)));
+    demo.step(90);
+    let cast = ear_times(&demo.ear.heard, "DOTA_Item.MeteorHammer.Cast");
+    let impact = ear_times(&demo.ear.heard, "DOTA_Item.MeteorHammer.Impact");
+    expect(
+        (cast, impact, demo.ear.peak > NEUTRAL_LOUD_FLOOR),
+        Expected::contract(
+            "Fallen Sky sounds on cast and on impact aloud",
+            (1, 1, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-034: Stormcrafter passive lightning strikes in silence"]
+fn stormcrafter_lightning_is_heard() {
+    let slow = EffectId::from_key("modifier_item_stormcrafter_slow").expect("stormcrafter slow");
+    let mut demo = NeutralDemo::open(HeroId::SVEN);
+    let foe = demo.spawn_foe(HeroId::AXE, [150, 0]);
+    demo.equip_neutral(Some(3), "item_stormcrafter");
+    demo.ear.forget();
+    demo.ear.order(Order::Attack(Target::Unit(foe.id)));
+    let mut struck = false;
+    for _ in 0..240 {
+        demo.step(1);
+        if demo
+            .units()
+            .into_iter()
+            .find(|u| u.id == foe.id)
+            .is_some_and(|u| u.effects.iter().any(|e| e.id == slow))
+        {
+            struck = true;
+        }
+    }
+    let lightning = ear_times(&demo.ear.heard, "Item.Stormcrafter.Lightning");
+    expect(
+        (struck, lightning > 0, demo.ear.peak > NEUTRAL_LOUD_FLOOR),
+        Expected::contract(
+            "Stormcrafter passive lightning strikes the foe and plays Item.Stormcrafter.Lightning aloud",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-005: Bushwhack omits its Impact and Target sounds when binding to a tree"]
+fn hoodwink_bushwhack_is_heard_as_it_lands_and_as_it_catches() {
+    let sounds = [
+        "Hero_Hoodwink.Bushwhack.Cast",
+        "Hero_Hoodwink.Bushwhack.Impact",
+        "Hero_Hoodwink.Bushwhack.Target",
+    ];
+    let mut duel = Duel::with_sounds(HeroId::HOODWINK, &["hoodwink_bushwhack"], &sounds);
+    duel.plant_tree([380, 0]);
+    let ((started, loud), _) = duel.listen(0, 90, &[(1, "hoodwink_bushwhack", Aim::There)]);
+    let counts = sounds.map(|event| started.iter().filter(|s| s.as_str() == event).count());
+    expect(
+        (counts, loud),
+        Expected::contract(
+            "Bushwhack sounds on cast, on landing, and as it catches the foe on a tree",
+            ([1, 1, 1], true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-028: auto-cast Burning Spear plays neither its Cast per throw nor its burn loop"]
+fn huskar_burning_spear_is_heard_as_it_leaves_and_as_it_strikes() {
+    let mut duel = Duel::with_sounds(
+        HeroId::HUSKAR,
+        &["huskar_burning_spear", "npc_dota_hero_huskar"],
+        &[
+            "Hero_Huskar.Burning_Spear.Cast",
+            "Hero_Huskar.Burning_Spear",
+            "Hero_Huskar.ProjectileImpact",
+        ],
+    );
+    duel.toggle_auto("huskar_burning_spear");
+    let ((started, loud), endless) =
+        duel.listen(0, 420, &[(1, ATTACK, Aim::Foe), (80, STOP, Aim::Nobody)]);
+    let count = |name: &str| started.iter().filter(|s| s.as_str() == name).count();
+    let impacts = count("Hero_Huskar.ProjectileImpact");
+    expect(
+        (
+            impacts > 1,
+            count("Hero_Huskar.Burning_Spear.Cast") >= impacts,
+            count("Hero_Huskar.Burning_Spear") == 1,
+            loud,
+            endless,
+        ),
+        Expected::contract(
+            "each auto-cast spear plays Burning_Spear.Cast and the burn sound lasts once until it ends",
+            (true, true, true, true, Vec::new()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-015: auto-cast Liquid Fire is not heard as its shot leaves"]
+fn jakiro_liquid_fire_is_heard_as_it_bursts() {
+    let mut duel = Duel::with_sounds(
+        HeroId::JAKIRO,
+        &["jakiro_liquid_fire", "npc_dota_hero_jakiro"],
+        &["Hero_Jakiro.LiquidFire", "hero_jakiro.projectileImpact"],
+    );
+    duel.toggle_auto("jakiro_liquid_fire");
+    let ((started, loud), _) = duel.listen(0, 90, &[(1, ATTACK, Aim::Foe)]);
+    let count = |name: &str| started.iter().filter(|s| s.as_str() == name).count();
+    expect(
+        (
+            count("hero_jakiro.projectileImpact") > 0,
+            count("Hero_Jakiro.LiquidFire") > 0,
+            loud,
+        ),
+        Expected::contract(
+            "auto-cast Liquid Fire plays Hero_Jakiro.LiquidFire as the shot leaves",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-029: auto-cast Liquid Frost is not heard once per shot as it leaves"]
+fn jakiro_liquid_ice_is_heard_as_it_leaves_and_as_it_bursts() {
+    let ice = AbilityId::from_key("jakiro_liquid_ice").expect("liquid ice");
+    let mut duel = Duel::with_sounds(
+        HeroId::JAKIRO,
+        &["jakiro_liquid_ice", "npc_dota_hero_jakiro"],
+        &["Hero_Jakiro.LiquidFrost"],
+    );
+    duel.set_wtf(false);
+    duel.toggle_auto("jakiro_liquid_ice");
+    let mut told = 0usize;
+    let mut hits = 0usize;
+    let (track, end) = duel.follow(0, 90, &[(1, ATTACK, Aim::Foe)], |_, _, client| {
+        for event in &client.events()[told..] {
+            if matches!(
+                event,
+                EventKind::Damaged {
+                    inflictor: Some(Inflictor::Ability(ability)),
+                    ..
+                } if *ability == ice
+            ) {
+                hits += 1;
+            }
+        }
+        told = client.events().len();
+    });
+    let ((started, loud), _) = take(&duel.bank, &duel.media, &track, end);
+    let frost = started
+        .iter()
+        .filter(|s| s.as_str() == "Hero_Jakiro.LiquidFrost")
+        .count();
+    expect(
+        (hits > 0, loud, frost),
+        Expected::contract(
+            "Liquid Frost plays once as the shot leaves",
+            (true, true, 1),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-030: Jakiro's second head launches its missile without an attack sound"]
+fn jakiro_is_heard_to_spit_with_both_heads() {
+    let mut duel = Duel::with_sounds(
+        HeroId::JAKIRO,
+        &["npc_dota_hero_jakiro"],
+        &["hero_jakiro.attack", "hero_jakiro.projectileImpact"],
+    );
+    let ((started, loud), _) = duel.listen(0, 130, &[(1, ATTACK, Aim::Foe)]);
+    let spat = started
+        .iter()
+        .filter(|s| s.as_str() == "hero_jakiro.attack")
+        .count();
+    let struck = started
+        .iter()
+        .filter(|s| s.as_str() == "hero_jakiro.projectileImpact")
+        .count();
+    expect(
+        (struck > 3, loud, spat + 1 >= struck),
+        Expected::contract(
+            "both heads of Jakiro are heard to launch every missile that strikes",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G10-006: an ordered Tidebringer strikes at once without swinging first"]
+fn an_ordered_tidebringer_swings_before_it_strikes() {
+    let mut duel = Duel::with_sounds(
+        HeroId::KUNKKA,
+        &["kunkka_tidebringer", "npc_dota_hero_kunkka"],
+        &["Hero_Kunkka.PreAttack", "Hero_Kunkka.Tidebringer.Attack"],
+    );
+    duel.set_wtf(false);
+    duel.refresh();
+    duel.teleport(1, [150, 0]);
+    let (track, end) = duel.follow(0, 60, &[(1, "kunkka_tidebringer", Aim::Foe)], |_, _, _| {});
+    let timeline = started_timeline(&duel.bank, &track);
+    let ((_, loud), _) = take(&duel.bank, &duel.media, &track, end);
+    let first = |event: &str| {
+        timeline
+            .iter()
+            .find(|(name, _, _)| name == event)
+            .map(|(_, at, _)| *at)
+    };
+    let swing = first("Hero_Kunkka.PreAttack");
+    let blow = first("Hero_Kunkka.Tidebringer.Attack");
+    expect(
+        (
+            loud,
+            swing.is_some(),
+            blow.is_some(),
+            swing.zip(blow).is_some_and(|(s, b)| s < b),
+        ),
+        Expected::contract(
+            "Tidebringer plays its PreAttack swing strictly before Tidebringer.Attack",
+            (true, true, true, true),
         ),
     );
 }
