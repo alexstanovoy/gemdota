@@ -1,1 +1,215 @@
-//! What ogre magi shows and sounds like.
+//! What Ogre Magi shows and sounds like.
+use super::super::duel::{Aim, Duel};
+use dotaoss_proto::{Cheat, CheatHp, CheatVitals, ControlKind, HeroId, ModifierTicks, Target};
+use gemdota_engine::api::Action;
+use gemdota_testkit::{Expected, expect};
+
+fn hold_foe(duel: &mut Duel) {
+    let foe = duel.foe.expect("a foe");
+    for control in [ControlKind::Root, ControlKind::Disarm] {
+        duel.cheat(Cheat::Control {
+            target: Target::Unit(foe),
+            control,
+            ticks: ModifierTicks::new(900).expect("valid ticks"),
+        });
+    }
+}
+
+fn heal_foe(duel: &mut Duel) {
+    let foe = duel.foe.expect("a foe");
+    let max_hp = duel.read(foe, |unit| unit.max_hp);
+    let hp = CheatHp::new(max_hp).expect("valid hp");
+    duel.cheat(Cheat::SetVitals {
+        target: Target::Unit(foe),
+        vitals: CheatVitals::Hp(hp),
+    });
+}
+
+#[test]
+#[ignore = "red: GD-G15-015: Multicast counter stays at 2 instead of counting up to the actual hit count"]
+fn a_multicast_counts_up_to_how_many_times_it_struck() {
+    let mut duel = Duel::against(HeroId::OGRE_MAGI, HeroId::AXE, [450, 0]);
+    let foe = duel.foe.expect("a foe");
+    hold_foe(&mut duel);
+
+    for _ in 0..16 {
+        duel.screen.order(Action::Hold);
+        duel.cheat(Cheat::Refresh);
+        heal_foe(&mut duel);
+        duel.ticks(10);
+        duel.screen.forget();
+
+        duel.cast("ogre_magi_fireblast", Aim::Foe);
+        let mut hp = duel.read(foe, |unit| unit.hp);
+        let mut blows = 0usize;
+        let mut max_counter: Option<f32> = None;
+        for tick in 0..90 {
+            duel.ticks(1);
+            if tick == 18 {
+                duel.screen.order(Action::Hold);
+            }
+            let now = duel.read(foe, |unit| unit.hp);
+            blows += usize::from(hp - now >= 100);
+            hp = now;
+            for fx in duel.screen.effects("/ogre_magi_multicast_counter.vpcf") {
+                max_counter = Some(max_counter.map_or(fx.points[1][0], |m| m.max(fx.points[1][0])));
+            }
+        }
+        if blows < 3 {
+            continue;
+        }
+        expect(
+            (
+                duel.screen.peak() > 0.05,
+                duel.screen.heard("Hero_OgreMagi.Fireblast.Target") > 0,
+            ),
+            Expected::contract("Fireblast is heard aloud", (true, true)),
+        );
+        expect(
+            max_counter,
+            Expected::contract(
+                "the Multicast counter reaches the number of strikes",
+                Some(blows as f32),
+            ),
+        );
+        return;
+    }
+    panic!("Ogre Magi never rolled a 3x or 4x Multicast within 16 casts");
+}
+
+#[test]
+#[ignore = "red: GD-G15-002: Multicast hit count sound Hero_OgreMagi.Fireblast.x{n} is missing"]
+fn a_multicast_is_heard_by_how_many_times_it_strikes() {
+    let mut duel = Duel::against(HeroId::OGRE_MAGI, HeroId::AXE, [300, 0]);
+    let foe = duel.foe.expect("a foe");
+    hold_foe(&mut duel);
+
+    for _ in 0..16 {
+        duel.screen.order(Action::Hold);
+        duel.cheat(Cheat::Refresh);
+        heal_foe(&mut duel);
+        duel.ticks(10);
+        duel.screen.forget();
+
+        duel.cast("ogre_magi_fireblast", Aim::Foe);
+        let mut hp = duel.read(foe, |unit| unit.hp);
+        let mut blows = 0usize;
+        let mut word_drawn = 0;
+        for tick in 0..90 {
+            duel.ticks(1);
+            if tick == 18 {
+                duel.screen.order(Action::Hold);
+            }
+            let now = duel.read(foe, |unit| unit.hp);
+            blows += usize::from(hp - now >= 100);
+            hp = now;
+            word_drawn = word_drawn.max(duel.screen.drawn("/ogre_magi_multicast.vpcf"));
+        }
+        if blows < 2 {
+            continue;
+        }
+        expect(
+            word_drawn > 0,
+            Expected::contract("the Multicast word is drawn", true),
+        );
+        expect(
+            duel.screen.peak() > 0.05,
+            Expected::contract("Multicast is heard aloud", true),
+        );
+        let event = format!("Hero_OgreMagi.Fireblast.x{}", (blows - 1).min(3));
+        expect(
+            (event.as_str(), duel.screen.heard(&event)),
+            Expected::contract(
+                "the exact Multicast sound for the strike count is heard",
+                (event.as_str(), 1),
+            ),
+        );
+        return;
+    }
+    panic!("Ogre Magi never rolled a Multicast within 16 casts");
+}
+
+#[test]
+fn an_unrefined_fireblast_bursts_in_fire() {
+    let mut duel = Duel::against(HeroId::OGRE_MAGI, HeroId::AXE, [300, 0]);
+    hold_foe(&mut duel);
+    duel.cheat(Cheat::ToggleUpgrade { scepter: true });
+    duel.cheat(Cheat::MaxAbilities);
+    duel.ticks(10);
+    duel.screen.forget();
+
+    duel.cast("ogre_magi_unrefined_fireblast", Aim::Foe);
+    let mut stunned = 0;
+    let mut burst = 0;
+    for _ in 0..50 {
+        duel.ticks(1);
+        stunned = stunned.max(duel.screen.drawn("/generic_stunned.vpcf"));
+        burst = burst.max(duel.screen.drawn("/ogre_magi_unr_fireblast.vpcf"));
+    }
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_OgreMagi.Fireblast.Target") > 0,
+        ),
+        Expected::contract("Unrefined Fireblast is heard aloud", (true, true)),
+    );
+    expect(
+        (stunned > 0, burst > 0),
+        Expected::contract(
+            "Unrefined Fireblast stuns the foe and bursts in fire",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G15-011: Ignite damage tick sound Hero_OgreMagi.Ignite.Damage is missing"]
+fn ignite_sizzles_with_every_tick_of_its_damage() {
+    let mut duel = Duel::against(HeroId::OGRE_MAGI, HeroId::AXE, [450, 0]);
+    let foe = duel.foe.expect("a foe");
+    hold_foe(&mut duel);
+    heal_foe(&mut duel);
+    duel.ticks(5);
+    duel.screen.forget();
+
+    duel.cast("ogre_magi_ignite", Aim::Foe);
+    let mut hp = duel.read(foe, |unit| unit.hp);
+    let mut damage_ticks = 0usize;
+    let mut debuff_drawn = 0;
+    for tick in 0..125 {
+        duel.ticks(1);
+        if tick == 16 {
+            duel.screen.order(Action::Hold);
+        }
+        let now = duel.read(foe, |unit| unit.hp);
+        if hp - now >= 15 {
+            damage_ticks += 1;
+        }
+        hp = now;
+        debuff_drawn = debuff_drawn.max(duel.screen.drawn("/ogre_magi_ignite_debuff.vpcf"));
+    }
+
+    expect(
+        debuff_drawn > 0,
+        Expected::contract("Ignite burn effect is drawn on the enemy", true),
+    );
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_OgreMagi.Ignite.Cast") > 0,
+        ),
+        Expected::contract("Ignite cast is heard aloud", (true, true)),
+    );
+    expect(
+        (damage_ticks, damage_ticks >= 2),
+        Expected::contract("Ignite ticks damage multiple times", (damage_ticks, true)),
+    );
+    let sizzles = duel.screen.heard("Hero_OgreMagi.Ignite.Damage");
+    expect(
+        (sizzles, damage_ticks, sizzles >= damage_ticks),
+        Expected::contract(
+            "Ignite plays Hero_OgreMagi.Ignite.Damage for every damage tick",
+            (sizzles, damage_ticks, true),
+        ),
+    );
+}
