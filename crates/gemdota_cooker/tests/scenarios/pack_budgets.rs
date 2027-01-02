@@ -5,7 +5,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
 };
 
 use gemdota_assets::{
@@ -16,12 +15,10 @@ use gemdota_assets::{
     texture::{Format, Packing},
 };
 use gemdota_cooker::{
-    CookOptions, HeroSelection, MapChoice, audit_partition,
+    audit_partition,
     codec::encode_frame,
-    cook_cache_key_hex, cook_pack,
-    pack_cache::{FULL_PACKS, Limits, PackCache, default_root, is_ready_pack},
+    pack_cache::roster,
     partition::{HeroPartitionInput, PartitionRoots, ScenePartitionInput, build_partition_layout},
-    store_pack,
 };
 
 const MIB: u64 = 1 << 20;
@@ -617,37 +614,10 @@ fn film_bundles(pack: &Pack) -> BTreeSet<BucketId> {
 
 #[test]
 fn g45_real_install_pack_budgets() {
-    let mut opts = CookOptions::for_map(super::dota_dir(), MapChoice::Dota, HeroSelection::All);
-    opts.tier = Tier::Bc;
-    opts.codec = Codec::Zstd;
-    opts.skip_mips = 0;
-    opts.include_all_units = true;
-    opts.include_world = true;
-    opts.include_demo_map = true;
-    opts.include_hud = true;
-    opts.include_particles = true;
-    opts.include_audio = true;
-
-    // What is known only while a pack is cooked is kept beside it.
-    const UNCOVERED: &str = "uncovered_lookup_roots";
-    let read_uncovered = |directory: &Path| -> Option<usize> {
-        let text = fs::read_to_string(directory.join(UNCOVERED)).ok()?;
-        text.trim().parse().ok()
-    };
-    let packs = PackCache::new(default_root().join(FULL_PACKS), Limits::full());
-    let key = cook_cache_key_hex(&opts).expect("key of the full pack");
-    let store = packs.entry(
-        &key,
-        |directory| is_ready_pack(directory) && read_uncovered(directory).is_some(),
-        |stage| {
-            let report = cook_pack(&opts)?;
-            store_pack(&Cache::new(stage), report.cooked.complete()?)?;
-            let uncovered = report.audit.uncovered_lookup_roots.to_string();
-            Ok(fs::write(stage.join(UNCOVERED), uncovered)?)
-        },
-    );
-    let store = store.expect("cook the full 128-hero pack");
-    let pack = Cache::new(&store).open_current().expect("open the pack");
+    let roster = roster(super::dota_dir()).expect("cook the full 128-hero pack");
+    let pack = Cache::new(&roster.directory)
+        .open_current()
+        .expect("open the pack");
     let manifest_only = gemdota_assets::EncodedStore {
         identity: pack.identity(),
         root_b3: pack.graph(),
@@ -655,7 +625,7 @@ fn g45_real_install_pack_budgets() {
         bundles: Vec::new(),
     };
     let mut audit = audit_partition(&pack, &manifest_only, None);
-    audit.uncovered_lookup_roots = read_uncovered(&store).expect("validated above");
+    audit.uncovered_lookup_roots = roster.uncovered_lookup_roots;
 
     let stored = |role: BucketRole| audit.role_stored_bytes.get(&role).copied().unwrap_or(0);
     let raw = |role: BucketRole| audit.role_raw_bytes.get(&role).copied().unwrap_or(0);
@@ -773,7 +743,7 @@ fn g45_real_install_pack_budgets() {
     }
 
     // Forbid any non-mipped texture exceeding 1 MiB raw inside a hero bucket.
-    let cache = Cache::new(&store);
+    let cache = Cache::new(&roster.directory);
     let oversized_unmipped = oversized_unmipped_hero_textures(&pack, |bid| {
         let bucket = &pack.buckets()[bid.index()];
         fs::read(cache.blob_path(bucket.bundle_b3)).expect("read hero bundle from pack cache")

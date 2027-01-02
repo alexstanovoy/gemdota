@@ -116,6 +116,7 @@ MODULE_AREAS: dict[str, tuple[str, ...]] = {
     "courier": ("hud", "combat"),
     "deterministic_capture": ("render", "lighting", "fow", "minimap", "camera"),
     "device": ("render", "anim"),
+    "duel": ("fx", "particles", "audio", "combat"),
     "effect_texts": ("hud", "tooltip"),
     "effects": ("fx", "particles"),
     "feed": ("replay",),

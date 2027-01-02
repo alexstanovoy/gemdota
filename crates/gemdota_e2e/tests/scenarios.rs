@@ -47,6 +47,8 @@ mod scenarios {
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod device;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+    mod duel;
+    #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod effect_texts;
     #[cfg(all(feature = "render", not(target_arch = "wasm32")))]
     mod effects;

@@ -6,10 +6,10 @@
 //! `.ready` marks a whole pack, and its date tells when the pack was last used. Whoever adds a pack
 //! removes those that were not used for longest, as [`Limits`] say, but never a locked one.
 use crate::{
-    CookOptions, Error, Result, codec::encoder_stamp, cook_cache_key_hex, cook_pack,
-    store_pack_with_encoder,
+    CookOptions, Error, HeroSelection, MapChoice, Result, codec::encoder_stamp, cook_cache_key_hex,
+    cook_pack, store_pack, store_pack_with_encoder,
 };
-use gemdota_assets::Cache;
+use gemdota_assets::{Cache, Codec, Tier};
 use std::{
     collections::BTreeMap,
     env,
@@ -86,6 +86,50 @@ pub fn default_root() -> PathBuf {
     // A test runs in the directory of its crate, and a relative path is one of the checkout.
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     checkout.join(target).join("gemdota-pack-cache")
+}
+
+/// The pack of all heroes, units and both maps. Scenarios of single heroes and the test of the
+/// budgets share it.
+#[derive(Clone, Debug)]
+pub struct Roster {
+    pub directory: PathBuf,
+    /// Known only while a pack is cooked, and so kept beside it.
+    pub uncovered_lookup_roots: usize,
+}
+
+/// Reuse that pack or cook it, which takes a minute, 5 GB of memory and 2.5 GB of disk.
+pub fn roster(dota_dir: PathBuf) -> Result<Roster> {
+    const UNCOVERED: &str = "uncovered_lookup_roots";
+    let mut options = CookOptions::for_map(dota_dir, MapChoice::Dota, HeroSelection::All);
+    options.tier = Tier::Bc;
+    options.codec = Codec::Zstd;
+    options.skip_mips = 0;
+    options.include_all_units = true;
+    options.include_world = true;
+    options.include_demo_map = true;
+    options.include_hud = true;
+    options.include_particles = true;
+    options.include_audio = true;
+    let uncovered = |directory: &Path| -> Option<usize> {
+        let text = fs::read_to_string(directory.join(UNCOVERED)).ok()?;
+        text.trim().parse().ok()
+    };
+    let packs = PackCache::new(default_root().join(FULL_PACKS), Limits::full());
+    let directory = packs.entry(
+        &cook_cache_key_hex(&options)?,
+        |directory| is_ready_pack(directory) && uncovered(directory).is_some(),
+        |stage| {
+            let report = cook_pack(&options)?;
+            store_pack(&Cache::new(stage), report.cooked.complete()?)?;
+            let uncovered = report.audit.uncovered_lookup_roots.to_string();
+            Ok(fs::write(stage.join(UNCOVERED), uncovered)?)
+        },
+    )?;
+    let uncovered_lookup_roots = uncovered(&directory).expect("an entry that was valid");
+    Ok(Roster {
+        directory,
+        uncovered_lookup_roots,
+    })
 }
 
 /// A pack that has gone or, in a rehearsal, would go.

@@ -10,10 +10,12 @@ use dotaoss_proto::{
     TickMode,
 };
 use gemdota_assets::{BucketRole, Cache, Pack, Request};
-use gemdota_client::overlay_pages::OverlayPageSource;
+use gemdota_audio::{DeviceReader, SAMPLE_RATE};
+use gemdota_client::{AudioGains, audio::Sounded, overlay_pages::OverlayPageSource};
 use gemdota_engine::api::{Action, Clock, Gesture, Input, Instant, Phase};
 use gemdota_feed::Match;
-use gemdota_present::{HostEvent, Modifiers, Presenter};
+use gemdota_particles::bridge::SystemDefinition;
+use gemdota_present::{HostEvent, Modifiers, Presenter, capture::EffectSnapshot};
 use gemdota_render::Batching;
 use gemdota_testkit::{
     Expected, Manual,
@@ -36,6 +38,23 @@ pub(super) fn at(nanos: u64) -> Instant {
     Clock::new(Manual { nanos }).now().expect("manual clock")
 }
 
+/// What two speakers have played since somebody last asked, each with the tick on the screen.
+struct Ear {
+    device: DeviceReader,
+    block: Vec<f32>,
+    heard: Vec<(u32, Sounded)>,
+    peak: f32,
+}
+
+fn system_is_whole(system: &SystemDefinition) -> bool {
+    system.unsupported == 0
+        && system.unbound_renderers == 0
+        && system
+            .children
+            .iter()
+            .all(|child| system_is_whole(&child.definition))
+}
+
 /// A presenter on a GPU target of its own.
 pub(super) struct Screen {
     pub presenter: Presenter,
@@ -46,6 +65,7 @@ pub(super) struct Screen {
     cache: Cache,
     pack: Arc<Pack>,
     loading: VecDeque<(usize, Request)>,
+    ear: Option<Ear>,
     /// No more files come, as from a disk that has stopped to answer.
     pub is_cut_off: bool,
 }
@@ -105,6 +125,7 @@ impl Screen {
             cache,
             pack,
             loading: VecDeque::new(),
+            ear: None,
             is_cut_off: false,
         }
     }
@@ -146,6 +167,107 @@ impl Screen {
             .create_view(&wgpu::TextureViewDescriptor::default());
         let shown = self.presenter.present(at(self.now), &view);
         shown.expect("present a frame");
+        self.hear();
+    }
+
+    /// Listens from now on, without the music, which alone is louder than most of what is listened
+    /// for.
+    pub fn listen(&mut self) {
+        let client = self.presenter.client_mut();
+        let gains = AudioGains {
+            music: 0,
+            ..client.audio_gains()
+        };
+        client.set_audio_gains(gains);
+        let device = self.presenter.supervisor_mut().attach(SAMPLE_RATE, 2);
+        self.ear = Some(Ear {
+            device: device.expect("attach a stereo device"),
+            block: vec![0.; 2 * SAMPLE_RATE as usize / 60],
+            heard: Vec::new(),
+            peak: 0.,
+        });
+        self.forget();
+    }
+
+    /// Plays the sound of a frame.
+    fn hear(&mut self) {
+        let tick = self.tick();
+        let Some(ear) = &mut self.ear else {
+            return;
+        };
+        ear.device.fill(&mut ear.block);
+        let loudest = ear.block.iter().fold(0., |peak: f32, v| peak.max(v.abs()));
+        ear.peak = ear.peak.max(loudest);
+        let client = self.presenter.client_mut();
+        let heard = client.take_sounded().into_iter();
+        ear.heard.extend(heard.map(|sound| (tick, sound)));
+    }
+
+    fn ear(&self) -> &Ear {
+        self.ear.as_ref().expect("a screen that one listens to")
+    }
+
+    /// How often a sound has started since somebody last forgot.
+    pub fn heard(&self, event: &str) -> usize {
+        let named = |(_, sound): &&(u32, Sounded)| sound.event == event;
+        self.ear().heard.iter().filter(named).count()
+    }
+
+    /// The match ticks on which a sound started since somebody last forgot.
+    pub fn heard_at(&self, event: &str) -> Vec<u32> {
+        self.ear()
+            .heard
+            .iter()
+            .filter_map(|(tick, sound)| (sound.event == event).then_some(*tick))
+            .collect()
+    }
+
+    /// The loudest sample since somebody last forgot, of 1.
+    pub fn peak(&self) -> f32 {
+        self.ear().peak
+    }
+
+    /// Listens afresh from here on.
+    pub fn forget(&mut self) {
+        let client = self.presenter.client_mut();
+        client.take_sounded();
+        if let Some(ear) = &mut self.ear {
+            ear.heard.clear();
+            ear.peak = 0.;
+        }
+    }
+
+    pub fn tick(&self) -> u32 {
+        let seen = self.presenter.match_snapshot(at(self.now));
+        seen.frame.map_or(0, |frame| frame.header().tick)
+    }
+
+    /// The effects at work whose root has `part` in its name.
+    pub fn effects(&self, part: &str) -> Vec<EffectSnapshot> {
+        let mut all = self.presenter.effect_snapshots();
+        all.retain(|effect| effect.root.contains(part));
+        all
+    }
+
+    /// How many particles they draw. An effect that lives and draws nothing is not seen.
+    pub fn drawn(&self, part: &str) -> u32 {
+        let effects = self.effects(part);
+        let draws = effects.iter().flat_map(|effect| &effect.draws);
+        draws.map(|draw| draw.count).sum()
+    }
+
+    /// Like [`Self::drawn`], and zero if any part of a matching live system was refused.
+    pub fn drawn_whole(&self, part: &str) -> u32 {
+        let mut live = self
+            .presenter
+            .client()
+            .live_effects()
+            .filter(|effect| effect.tree.definition.path.contains(part));
+        if live.all(|effect| system_is_whole(&effect.tree.definition)) {
+            self.drawn(part)
+        } else {
+            0
+        }
     }
 
     /// A frame before which all that the screen waits for has loaded, and what it wants to have at
@@ -318,10 +440,16 @@ impl Screen {
 
     /// Writes what is on the screen where the pictures of a run are asked for.
     pub fn save(&self, name: &str) {
+        self.save_in("single", &format!("hands_{name}"));
+    }
+
+    /// Writes what is on the screen under `$GEMDOTA_CAPTURE_OUT/<stage>/<name>.png`, and nowhere
+    /// else.
+    pub fn save_in(&self, stage: &str, name: &str) {
         let Some(out) = capture_out_dir() else {
             return;
         };
-        let file = out.join("single").join(format!("hands_{name}.png"));
+        let file = out.join(stage).join(format!("{name}.png"));
         let [width, height] = self.size;
         save_png(&file, width, height, &self.picture()).expect("write the picture");
     }
