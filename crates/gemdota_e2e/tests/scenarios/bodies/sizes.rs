@@ -252,3 +252,144 @@ fn clinkz_steals_along_while_nobody_sees_him() {
         ),
     );
 }
+
+/// Darkness has him in the air, and there his wings are heard.
+#[test]
+#[ignore = "red: GD-G14-019: bodies.tsv has no word hunter_night for modifier_night_stalker_darkness"]
+fn night_stalker_flies_in_darkness_and_is_heard_to_beat_his_wings() {
+    let mut stage = super::stage::Stage::alone(HeroId::NIGHT_STALKER);
+    let own = stage.own().id;
+    stage.cast("night_stalker_darkness", Target::None);
+    let film = stage.film_ticks(120);
+    stage.expect_heard(&[("Hero_Nightstalker.Darkness", 1)]);
+    let seqs = film.sequences_of(own);
+    let beats = stage.heard("Hero_Nightstalker.Wings");
+    expect(
+        (seqs.iter().any(|name| name.contains("flying")), beats > 0),
+        Expected::contract(
+            "Darkness plays a flying sequence and wing beats are heard",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-028: Clockwerk is as small after a Chainmail as before it"]
+fn rattletrap_grows_with_a_chainmail() {
+    use dotaoss_proto::{EffectId, ItemSlot};
+
+    let mut stage = super::stage::Stage::alone(HeroId::RATTLETRAP);
+    stage.give("item_chainmail");
+    stage.forget();
+    let own = stage.own().id;
+    let size =
+        |stage: &super::stage::Stage| stage.screen.presenter.client().cast().drawn_scale(own);
+    let before = size(&stage).expect("he is drawn");
+    let first = ItemSlot::new(0).expect("a slot");
+    stage.order(Action::Use(first, Target::Unit(own)));
+    stage.ticks(150);
+    let eaten = stage
+        .own()
+        .effects
+        .iter()
+        .any(|effect| effect.id == EffectId::ARMOR_POWER_CHAINMAIL);
+    expect(eaten, Expected::contract("the Chainmail is eaten", true));
+    let grown = size(&stage).expect("he is drawn") / before;
+    expect(
+        (grown, (grown - 1.05).abs() < 0.01),
+        Expected::contract(
+            "eating Chainmail grows Clockwerk by five percent",
+            (grown, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-011: no row gives the charging hero the word by which its model has a charge"]
+fn spirit_breaker_charges_with_his_head_down() {
+    let mut stage = super::stage::Stage::against(HeroId::SPIRIT_BREAKER, HeroId::AXE, [1000, 0]);
+    let own = stage.own().id;
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("spirit_breaker_charge_of_darkness", foe);
+    stage.ticks(20);
+    let film = stage.film_ticks(15);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Spirit_Breaker.ChargeOfDarkness") > 0,
+        Expected::contract("Charge of Darkness is heard", true),
+    );
+    let played = film.sequences_of(own);
+    expect(
+        (played.contains("charge_anim"), &played),
+        Expected::contract(
+            "Spirit Breaker plays charge_anim while charging",
+            (true, &played),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-012: the server keeps the modifier of the illusion to itself, for which its run is chosen"]
+fn shadow_step_illusion_glides_as_its_model_has_it() {
+    let mut stage = super::stage::Stage::against(HeroId::SPECTRE, HeroId::AXE, [900, 0]);
+    let own = stage.own().id;
+    let foe = Target::Unit(stage.foe().id);
+    stage.cast("spectre_shadow_step", foe);
+    stage.ticks(15);
+    let copy = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.hero == Some(HeroId::SPECTRE) && unit.id != own)
+        .expect("the Shadow Step illusion")
+        .id;
+    let film = stage.film_ticks(10);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Spectre.ShadowStep") > 0,
+            stage.heard("Hero_Spectre.ShadowStep.Cast") > 0,
+        ),
+        Expected::contract("Shadow Step sounds are heard", (true, true)),
+    );
+    let played = film.sequences_of(copy);
+    expect(
+        (played.contains("spct_run_illusion_shadow_step"), &played),
+        Expected::contract(
+            "the Shadow Step illusion glides with spct_run_illusion_shadow_step",
+            (true, &played),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G23-005: a troll in melee keeps the stance and the blows of a ranged one"]
+fn a_troll_in_melee_moves_as_one() {
+    let mut stage = super::stage::Stage::against(HeroId::TROLL_WARLORD, HeroId::AXE, [700, 0]);
+    let own = stage.own().id;
+    stage.cast("troll_warlord_switch_stance", Target::None);
+    stage.ticks(40);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_TrollWarlord.BerserkersRage.Toggle") > 0,
+        Expected::contract("stance switch is heard", true),
+    );
+    let in_melee = stage
+        .own()
+        .effects
+        .iter()
+        .any(|effect| effect.id.key() == Some("modifier_troll_warlord_berserkers_rage"));
+    expect(
+        in_melee,
+        Expected::contract("Troll Warlord is in melee stance", true),
+    );
+    let film = stage.film_ticks(20);
+    let stood = film.sequences_of(own);
+    let is_ranged = stood.iter().any(|name| name.contains("ranged"));
+    expect(
+        (is_ranged, &stood),
+        Expected::contract(
+            "in melee stance Troll Warlord does not play ranged animations",
+            (false, &stood),
+        ),
+    );
+}
