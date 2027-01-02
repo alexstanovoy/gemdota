@@ -604,3 +604,727 @@ mod chromium {
         );
     }
 }
+
+fn light_distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3)
+        .map(|band| (a[band] - b[band]).powi(2))
+        .sum::<f64>()
+        .sqrt()
+}
+
+fn full_map_lanes() -> super::bodies::stage::Stage {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId};
+    use gemdota_engine::api::Action;
+
+    let mut stage = Stage::on_map(HeroId::LINA);
+    stage.cheat(Cheat::StartGame);
+    stage.cheat(Cheat::AllVision { on: true });
+    stage.cheat(Cheat::Invulnerable { on: true });
+    stage.order(Action::Hold);
+    stage.ticks(8);
+    stage
+}
+
+fn go_beside_unit(stage: &mut super::bodies::stage::Stage, key: &str, offset: [i32; 2]) {
+    use dotaoss_proto::{Cheat, Vec2};
+
+    let target = stage
+        .unit_by_key(key)
+        .unwrap_or_else(|| panic!("unit {key} on the map"));
+    let spot = target.pos + Vec2::from_ints(offset[0], offset[1]);
+    stage.cheat(Cheat::Teleport { at: spot });
+    stage.focus(target.pos);
+    stage.ticks(8);
+}
+
+fn between_mid_towers() -> super::bodies::stage::Stage {
+    let mut stage = full_map_lanes();
+    go_beside_unit(&mut stage, "npc_dota_goodguys_tower1_mid", [1000, 900]);
+    let pos = stage.own().pos;
+    stage.focus(pos);
+    stage.ticks(8);
+    stage.forget();
+    stage
+}
+
+fn send_siege_wave(stage: &mut super::bodies::stage::Stage) {
+    use dotaoss_proto::{Cheat, CheatGameTime};
+
+    let seconds = CheatGameTime::new(305).expect("fifth minute");
+    stage.cheat(Cheat::SetGameTime { seconds });
+    stage.ticks(3);
+    stage.cheat(Cheat::SpawnCreeps);
+    stage.ticks(5);
+    stage.forget();
+}
+
+fn in_roshan_pit() -> (super::bodies::stage::Stage, dotaoss_proto::UnitView) {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId, UnitKind, Vec2};
+
+    let mut stage = Stage::in_practice(HeroId::MAGNATAUR);
+    let pit = dotaoss_core::ROSHAN_DAY_PIT;
+    stage.cheat(Cheat::Wtf { on: false });
+    stage.cheat(Cheat::Invulnerable { on: true });
+    stage.cheat(Cheat::Teleport {
+        at: pit + Vec2::from_ints(-250, -150),
+    });
+    stage.focus(pit);
+    stage.ticks(60);
+    stage.forget();
+    let boss = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.kind == UnitKind::Roshan)
+        .expect("Roshan is in his pit");
+    (stage, boss)
+}
+
+fn fight_roshan(
+    stage: &mut super::bodies::stage::Stage,
+    boss: dotaoss_proto::EntityId,
+    seconds: usize,
+) -> super::bodies::stage::Film {
+    use super::bodies::stage::Film;
+    use dotaoss_proto::Target;
+    use gemdota_engine::api::Action;
+
+    let own = stage.own().id;
+    let max_hp = stage.own().max_hp;
+    let mut film = Film::default();
+    for _ in 0..seconds {
+        stage.set_hp(own, max_hp);
+        stage.order(Action::Attack(Target::Unit(boss)));
+        stage.record_ticks(30, &mut film);
+    }
+    film
+}
+
+fn beside_tormentor() -> (super::bodies::stage::Stage, dotaoss_proto::UnitView) {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, CheatGameTime, HeroId, UnitKind, Vec2};
+
+    let mut stage = Stage::in_practice(HeroId::MARS);
+    stage.cheat(Cheat::StartGame);
+    stage.cheat(Cheat::AllVision { on: true });
+    let seconds = CheatGameTime::new(1_200).expect("twenty minutes");
+    stage.cheat(Cheat::SetGameTime { seconds });
+    for night in [true, false] {
+        stage.cheat(Cheat::TimeOfDay { night });
+    }
+    let chasm = dotaoss_core::TORMENTOR_DAY_CHASM;
+    stage.cheat(Cheat::Teleport {
+        at: chasm + Vec2::from_ints(-350, 0),
+    });
+    stage.focus(chasm);
+    stage.ticks(150);
+    let cube = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.kind == UnitKind::Tormentor)
+        .expect("Tormentor is at its chasm");
+    stage.cheat(Cheat::Teleport {
+        at: cube.pos + Vec2::from_ints(-350, 0),
+    });
+    stage.focus(cube.pos);
+    stage.ticks(20);
+    stage.forget();
+    (stage, cube)
+}
+
+#[test]
+fn a_planted_tree_comes_up_and_falls_with_its_sounds() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = Stage::alone(HeroId::SVEN);
+    stage.give("item_branches");
+    stage.give("item_quelling_blade");
+    stage.forget();
+    let spot = stage.spot([180, 0]);
+    let [cx, cy] = stage.pixel_of(spot, 80);
+    let [width, height] = stage.screen.size;
+    let before = stage.screen.picture();
+    stage.cast("item_branches", Target::Pos(spot));
+    stage.ticks(20);
+    let grown = stage.screen.picture();
+    let mut green = 0usize;
+    for y in cy.saturating_sub(40)..(cy + 40).min(height) {
+        for x in cx.saturating_sub(40)..(cx + 40).min(width) {
+            let at_px = ((y * width + x) * 4) as usize;
+            if grown[at_px + 1].abs_diff(before[at_px + 1]) > 20 {
+                green += 1;
+            }
+        }
+    }
+    expect(
+        (green > 800, stage.heard("Tree.GrowBack"), green),
+        Expected::contract(
+            "planting Iron Branch grows a visible tree and plays Tree.GrowBack once",
+            (true, 1, green),
+        ),
+    );
+    stage.cast("item_quelling_blade", Target::Pos(spot));
+    let film = stage.film_ticks(12);
+    stage.expect_aloud(0.05);
+    expect(
+        (film.saw("tree_destroy.vpcf"), stage.heard("Tree.CutDown")),
+        Expected::contract(
+            "felling the planted tree draws tree_destroy leaves and plays Tree.CutDown once",
+            (true, 1),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-031: ironwood grass and flowers grow around the planter instead of the tree"]
+fn a_planted_tree_comes_up_in_grass_and_flowers_of_its_own() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = Stage::alone(HeroId::SVEN);
+    stage.give("item_branches");
+    stage.forget();
+    let spot = stage.spot([180, 0]);
+    stage.cast("item_branches", Target::Pos(spot));
+    let film = stage.film_ticks(20);
+    stage.expect_heard(&[("Tree.GrowBack", 1)]);
+    let points = film.points_of("ironwood_tree.vpcf");
+    let away = points
+        .first()
+        .map_or(i32::MAX, |pts| pts[0][0] as i32 - spot.x.to_int());
+    expect(
+        (away.abs() < 32, away),
+        Expected::contract(
+            "ironwood_tree grass and flowers spawn within 32 units of the planted tree",
+            (true, away),
+        ),
+    );
+}
+
+#[test]
+fn night_darkens_the_map_and_both_turns_are_heard() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId};
+
+    let mut stage = Stage::alone(HeroId::AXE);
+    stage.ticks(30);
+    stage.forget();
+    let day = stage.mean_world_light();
+    stage.cheat(Cheat::TimeOfDay { night: true });
+    stage.ticks(120);
+    let night = stage.mean_world_light();
+    stage.cheat(Cheat::TimeOfDay { night: false });
+    stage.ticks(120);
+    let again = stage.mean_world_light();
+    stage.expect_heard(&[("General.Night", 1), ("General.Morning", 1)]);
+    let sum = |light: [f64; 3]| light.iter().sum::<f64>();
+    let blue = |light: [f64; 3]| light[2] / sum(light);
+    expect(
+        (
+            sum(night) < 0.9 * sum(day),
+            blue(night) > blue(day),
+            light_distance(again, day) < 6.0,
+        ),
+        Expected::contract(
+            "night is darker and bluer than day, and morning restores daylight",
+            (true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-012: forced time-of-day turns snap to night within one frame"]
+fn a_turn_to_night_takes_its_time() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId};
+
+    let mut stage = Stage::alone(HeroId::AXE);
+    stage.ticks(30);
+    stage.forget();
+    let day = stage.mean_world_light();
+    stage.cheat(Cheat::TimeOfDay { night: true });
+    let mut light = Vec::with_capacity(150);
+    for _ in 0..150 {
+        stage.ticks(1);
+        light.push(stage.mean_world_light());
+    }
+    stage.expect_heard(&[("General.Night", 1)]);
+    let settled = *light.last().expect("recorded frames");
+    let whole = light_distance(settled, day);
+    expect(
+        whole > 15.0,
+        Expected::contract("night settles noticeably darker than day", true),
+    );
+    let gone = |idx: usize| light_distance(light[idx], day) / whole;
+    let first = (0..light.len())
+        .find(|&idx| gone(idx) > 0.05)
+        .expect("lighting begins turning to night");
+    let soon = gone((first + 6).min(light.len() - 1));
+    expect(
+        (soon < 0.6, soon),
+        Expected::contract(
+            "night blends smoothly rather than completing in a single tick",
+            (true, soon),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G11-027: the wheels of a siege engine turn without a sound"]
+fn a_siege_engine_is_seen_and_heard_to_roll() {
+    const ENGINE: &str = "npc_dota_goodguys_siege";
+    let mut stage = full_map_lanes();
+    send_siege_wave(&mut stage);
+    stage.ticks(60);
+    go_beside_unit(&mut stage, ENGINE, [400, 150]);
+    stage.forget();
+    let before = stage.unit_by_key(ENGINE).expect("Radiant siege engine");
+    let hero_dist = |unit: &dotaoss_proto::UnitView, own: dotaoss_proto::Vec2| {
+        (unit.pos.x.to_f32() - own.x.to_f32()).hypot(unit.pos.y.to_f32() - own.y.to_f32())
+    };
+    let first = hero_dist(&before, stage.own().pos);
+    stage.ticks(45);
+    let after = stage.unit_by_key(ENGINE).expect("same siege engine");
+    let second = hero_dist(&after, stage.own().pos);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            after.id == before.id,
+            after.pos != before.pos,
+            first < 600.0 && second < 600.0,
+            stage.heard("Creep_Radiant.Footstep") > 0,
+        ),
+        Expected::contract(
+            "the siege engine rolls past within earshot alongside marching creeps",
+            (true, true, true, true),
+        ),
+    );
+    expect(
+        stage.heard("Creep_Good_Engine.Move") > 0,
+        Expected::contract(
+            "the rolling siege engine plays Creep_Good_Engine.Move",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G11-023: a siege engine breaks with a crash and none of its splinters"]
+fn a_siege_engine_splinters_where_it_is_heard_to_break() {
+    use dotaoss_proto::{Cheat, CreepTier, DemoUnit, LaneCreepKind, Target, Team};
+
+    let mut stage = full_map_lanes();
+    go_beside_unit(&mut stage, "npc_dota_goodguys_tower1_mid", [-420, -420]);
+    let engines = [
+        (Team::Radiant, "npc_dota_goodguys_siege", "good", "Radiant"),
+        (Team::Dire, "npc_dota_badguys_siege", "bad", "Dire"),
+    ];
+    for (team, key, kind, side) in engines {
+        let at = stage.spot([-300, 200]);
+        stage.cheat(Cheat::SpawnUnit {
+            unit: DemoUnit::LaneCreep {
+                kind: LaneCreepKind::SIEGE,
+                tier: CreepTier::Normal,
+            },
+            team,
+            at,
+        });
+        stage.ticks(15);
+        stage.forget();
+        let engine = stage.unit_by_key(key).expect("spawned siege engine").id;
+        stage.cheat(Cheat::Destroy {
+            target: Target::Unit(engine),
+        });
+        let film = stage.film_ticks(20);
+        stage.ticks(40);
+        let crash = format!("Creep_Siege_{side}.Destruction");
+        stage.expect_heard(&[(crash.as_str(), 1)]);
+        let system = format!("siege_{kind}_death_01");
+        expect(
+            (key, film.saw(&system)),
+            Expected::contract(
+                "the destroyed siege engine draws its splinter burst",
+                (key, true),
+            ),
+        );
+    }
+}
+
+#[test]
+fn creeps_of_both_sides_are_seen_and_heard_to_fight() {
+    use dotaoss_proto::Cheat;
+
+    let mut stage = between_mid_towers();
+    for (enemy, offset) in [(false, [-350, -350]), (true, [300, 300])] {
+        let at = stage.spot(offset);
+        stage.cheat(Cheat::CreateCreeps { enemy, at });
+    }
+    stage.ticks(45);
+    let film = stage.film_ticks(75);
+    stage.expect_aloud(0.05);
+    expect(
+        (film.saw("ranged_goodguy"), film.saw("ranged_badguy")),
+        Expected::contract(
+            "both Radiant and Dire ranged creeps draw bolts",
+            (true, true),
+        ),
+    );
+    let mut missing = Vec::new();
+    for side in ["Good", "Bad"] {
+        for blow in [
+            "Melee.PreAttack",
+            "Melee.Attack",
+            "Range.Attack",
+            "Range.ProjectileImpact",
+        ] {
+            let event = format!("Creep_{side}_{blow}");
+            if stage.heard(&event) == 0 {
+                missing.push(event);
+            }
+        }
+    }
+    expect(
+        missing,
+        Expected::contract(
+            "every melee and ranged creep fight sound plays",
+            Vec::<String>::new(),
+        ),
+    );
+}
+
+#[test]
+fn creeps_that_throw_bolts_are_seen_and_heard_to_fall() {
+    use dotaoss_proto::{Cheat, Target};
+
+    let mut stage = between_mid_towers();
+    for (enemy, side) in [(false, "goodguys"), (true, "badguys")] {
+        let at = stage.spot([-200, 150]);
+        stage.cheat(Cheat::CreateCreeps { enemy, at });
+        stage.ticks(10);
+        stage.forget();
+        let key = format!("npc_dota_creep_{side}_ranged");
+        let creep = stage.unit_by_key(&key).expect("ranged creep").id;
+        stage.cheat(Cheat::Destroy {
+            target: Target::Unit(creep),
+        });
+        stage.ticks(12);
+        let corpses = stage.screen.presenter.client().cast().active_corpse_count();
+        expect(
+            (side, corpses),
+            Expected::contract("the fallen ranged creep leaves one corpse", (side, 1)),
+        );
+        stage.ticks(33);
+        stage.expect_aloud(0.05);
+        expect(
+            (side, stage.heard("BodyImpact_Lanecreeps.Light") > 0),
+            Expected::contract("the falling creep body is heard", (side, true)),
+        );
+        stage.ticks(150);
+    }
+}
+
+#[test]
+fn siege_engines_are_seen_and_heard_to_fire() {
+    use super::bodies::stage::Film;
+
+    let mut stage = between_mid_towers();
+    send_siege_wave(&mut stage);
+    let mut film = Film::default();
+    let sounds = [
+        "Creep_Good_Engine.Attack",
+        "Creep_Good_Engine.ProjectileImpact",
+        "Creep_Bad_Engine.Attack",
+        "Creep_Bad_Engine.ProjectileImpact",
+    ];
+    for _ in 0..40 {
+        stage.record_ticks(20, &mut film);
+        if film.saw("ranged_siege_good")
+            && film.saw("ranged_siege_bad")
+            && sounds.iter().all(|event| stage.heard(event) > 0)
+        {
+            break;
+        }
+    }
+    stage.expect_aloud(0.05);
+    expect(
+        (film.saw("ranged_siege_good"), film.saw("ranged_siege_bad")),
+        Expected::contract(
+            "both Radiant and Dire siege engines draw their projectiles",
+            (true, true),
+        ),
+    );
+    let missing: Vec<_> = sounds
+        .into_iter()
+        .filter(|event| stage.heard(event) == 0)
+        .collect();
+    expect(
+        missing,
+        Expected::contract(
+            "both sides' siege engine attack and impact sounds are heard",
+            Vec::<&str>::new(),
+        ),
+    );
+}
+
+#[test]
+fn a_cheese_and_a_banner_are_seen_and_heard_to_be_used() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, HeroId, Target, Vec2};
+
+    let mut stage = Stage::on_map(HeroId::MAGNATAUR);
+    let lane = Vec2::from_ints(9216, 9216);
+    stage.cheat(Cheat::StartGame);
+    stage.cheat(Cheat::Teleport { at: lane });
+    stage.focus(lane);
+    stage.ticks(15);
+    stage.give("item_cheese");
+    stage.forget();
+    stage.cast("item_cheese", Target::None);
+    stage.ticks(15);
+    stage.expect_heard(&[("DOTA_Item.Cheese.Activate", 1)]);
+
+    stage.give("item_roshans_banner");
+    stage.forget();
+    let spot = stage.spot([150, 0]);
+    stage.cast("item_roshans_banner", Target::Pos(spot));
+    let film = stage.film_ticks(90);
+    stage.expect_heard(&[("Item.RoshansBanner.Cast", 1)]);
+    expect(
+        film.drawn_whole("roshans_banner_aura.vpcf") > 0,
+        Expected::contract(
+            "Roshan's Banner draws its aura system whole with zero refused operators",
+            true,
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G12-019: an Aegis gives a life back without its clock, blaze, gravestone, or sound"]
+fn an_aegis_is_seen_and_heard_to_count_down_and_to_give_a_life_back() {
+    use super::bodies::stage::Film;
+    use dotaoss_proto::{Cheat, Vec2};
+    use gemdota_engine::api::Action;
+
+    let (mut stage, _) = in_roshan_pit();
+    stage.order(Action::Stop);
+    stage.give("item_aegis");
+    let away = dotaoss_core::ROSHAN_DAY_PIT + Vec2::from_ints(-1_500, -1_500);
+    stage.cheat(Cheat::Teleport { at: away });
+    stage.focus(away);
+    stage.ticks(30);
+    stage.forget();
+    stage.cheat(Cheat::Invulnerable { on: false });
+    stage.cheat(Cheat::Suicide);
+    let mut film = Film::default();
+    stage.record_ticks(60, &mut film);
+    let marker_during = stage.screen.presenter.client().cast().active_corpse_count() > 0
+        || film.saw("aegis_respawn_timer.vpcf");
+    stage.record_ticks(120, &mut film);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.own().hp > 0,
+        Expected::contract("Aegis brings its bearer back alive", true),
+    );
+    let mut missing = Vec::new();
+    if stage.heard("Aegis.Timer") == 0 {
+        missing.push("Aegis.Timer");
+    }
+    if !film.saw("aegis_respawn_timer.vpcf") {
+        missing.push("aegis_respawn_timer.vpcf");
+    }
+    if !film.saw("aegis_respawn.vpcf") {
+        missing.push("aegis_respawn.vpcf");
+    }
+    if !marker_during {
+        missing.push("corpse_or_timer_marker");
+    }
+    expect(
+        missing,
+        Expected::contract(
+            "Aegis plays its countdown timer, draws timer and respawn blaze, and marks the body",
+            Vec::<&str>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G12-018: Roshan falls without the light that he leaves"]
+fn roshan_is_seen_and_heard_to_fall() {
+    use dotaoss_proto::{Cheat, Target};
+
+    let (mut stage, boss) = in_roshan_pit();
+    stage.cheat(Cheat::Destroy {
+        target: Target::Unit(boss.id),
+    });
+    let film = stage.film_ticks(90);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Roshan.Death") > 0,
+            stage.heard("announcer_announcer_roshan_fallen_rad") > 0,
+        ),
+        Expected::contract("Roshan's death and announcement are heard", (true, true)),
+    );
+    expect(
+        film.saw("roshan_death.vpcf"),
+        Expected::contract("roshan_death draws when Roshan falls", true),
+    );
+}
+
+#[test]
+fn roshan_is_seen_and_heard_to_fight_back() {
+    use dotaoss_proto::Cheat;
+
+    let (mut stage, boss) = in_roshan_pit();
+    stage.cheat(Cheat::Invulnerable { on: false });
+    let film = fight_roshan(&mut stage, boss.id, 14);
+    stage.expect_aloud(0.05);
+    let sounds = [
+        "Roshan.PreAttack",
+        "Roshan.Grunt",
+        "Roshan.Attack",
+        "Roshan.Attack.Post",
+        "Roshan.Bash",
+    ];
+    let missing: Vec<_> = sounds
+        .into_iter()
+        .filter(|event| stage.heard(event) == 0)
+        .collect();
+    expect(
+        (
+            missing,
+            film.played(boss.id, "attack"),
+            film.saw("generic_bashed.vpcf"),
+        ),
+        Expected::contract(
+            "Roshan swings, grunts, and bashes with generic_bashed drawn",
+            (Vec::<&str>::new(), true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G12-028: Roshan roars without the waves of his roar"]
+fn roshan_is_seen_and_heard_to_roar_at_who_has_slain_him() {
+    use dotaoss_proto::{Cheat, CheatGameTime, DamageKind, UnitKind};
+
+    let (mut stage, first) = in_roshan_pit();
+    stage.hit(first.id, 100_000, DamageKind::Pure, true);
+    stage.ticks(30);
+    let seconds = CheatGameTime::new(12 * 60).expect("twelve minutes");
+    stage.cheat(Cheat::SetGameTime { seconds });
+    stage.ticks(60);
+    let boss = stage
+        .units()
+        .into_iter()
+        .find(|unit| unit.kind == UnitKind::Roshan)
+        .expect("Roshan has respawned");
+    stage.forget();
+    stage.cheat(Cheat::Invulnerable { on: false });
+    stage.set_hp(boss.id, boss.max_hp / 2);
+    let film = fight_roshan(&mut stage, boss.id, 6);
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Roshan.RevengeRoar") > 0,
+        Expected::contract("Roshan's revenge roar is heard", true),
+    );
+    expect(
+        film.saw("roshan_roar.vpcf"),
+        Expected::contract("roshan_roar waves draw when Roshan roars", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-015a: Tormentor fall effect lacks WorldTrace and healing ground is never told"]
+fn the_tormentor_is_seen_to_fall_apart_and_to_leave_ground_that_heals() {
+    use dotaoss_proto::{Cheat, DamageKind};
+
+    let (mut stage, cube) = beside_tormentor();
+    stage.cheat(Cheat::Invulnerable { on: true });
+    for _ in 0..30 {
+        let alive = stage
+            .units()
+            .into_iter()
+            .any(|unit| unit.id == cube.id && unit.hp > 0);
+        if !alive {
+            break;
+        }
+        stage.hit(cube.id, 50_000, DamageKind::Physical, true);
+        stage.ticks(2);
+    }
+    let film = stage.film_ticks(60);
+    stage.expect_heard(&[("Miniboss.Tormenter.Death", 1)]);
+    expect(
+        [
+            film.drawn_whole("miniboss_death") > 0,
+            film.saw("seeds_of_serenity"),
+        ],
+        Expected::contract(
+            "Tormentor falls apart whole and leaves healing ground",
+            [true; 2],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G13-015b: Tormentor shield is not drawn whole around it"]
+fn the_tormentor_wears_its_shield_while_it_is_heard_to_throw_back_what_hurts_it() {
+    use dotaoss_proto::DamageKind;
+
+    let (mut stage, cube) = beside_tormentor();
+    stage.hit(cube.id, 400, DamageKind::Physical, true);
+    let film = stage.film_ticks(20);
+    stage.expect_heard(&[("Miniboss.Tormenter.Target", 1)]);
+    expect(
+        film.saw("miniboss_damage_reflect"),
+        Expected::contract("reflected damage arcs back from the Tormentor", true),
+    );
+    expect(
+        film.drawn_whole("miniboss_shield") > 0,
+        Expected::contract("Tormentor's shield draws whole around it", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-020: wading through the river plays no water footsteps and draws no splashes"]
+fn whoever_wades_through_the_river_splashes_and_is_heard_to() {
+    use super::bodies::stage::Stage;
+    use dotaoss_proto::{Cheat, CheatGameTime, HeroId, Vec2};
+    use gemdota_engine::api::Action;
+
+    const MIDDLE: i32 = 9216;
+    let map_pos = |[x, y]: [i32; 2]| Vec2::from_ints(x + MIDDLE, y + MIDDLE);
+    let mut stage = Stage::on_map(HeroId::SVEN);
+    stage.cheat(Cheat::StartGame);
+    stage.cheat(Cheat::SetGameTime {
+        seconds: CheatGameTime::new(150).expect("noon"),
+    });
+    stage.cheat(Cheat::Teleport {
+        at: map_pos([-2100, 1750]),
+    });
+    stage.focus(map_pos([-1800, 1500]));
+    stage.ticks(20);
+    stage.forget();
+    stage.order(Action::Move(map_pos([-1500, 1250])));
+    let film = stage.film_ticks(75);
+    stage.expect_aloud(0.05);
+    let steps = stage.heard("Hero_Sven.Footsteps");
+    let wades = stage.heard("Hero_Shared.WaterFootsteps");
+    expect(
+        steps >= 4,
+        Expected::contract(
+            "Sven takes at least four footsteps wading through the river",
+            true,
+        ),
+    );
+    let splashes = film.saw("water_splash");
+    expect(
+        (wades >= 4, splashes, wades, steps),
+        Expected::contract(
+            "wading footsteps trigger Hero_Shared.WaterFootsteps and draw water_splash",
+            (true, true, wades, steps),
+        ),
+    );
+}
