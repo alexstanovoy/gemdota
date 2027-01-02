@@ -812,3 +812,76 @@ fn an_order_for_an_item_that_was_swapped_since_it_was_seen_is_not_sent() {
         Expected::contract("the slot holds something else by now", Some(changed)),
     );
 }
+
+#[test]
+#[ignore = "red: GD-G16-023: only the first Dagon shows its beam"]
+fn every_dagon_shows_its_beam() {
+    use super::super::{
+        duel::{Aim, Duel},
+        hud_heroes::expect_that,
+    };
+    let mut duel = Duel::against(HeroId::SVEN, HeroId::AXE, [600, 0]);
+    let foe = duel.foe.expect("enemy Axe");
+    let mut beamless = Vec::new();
+    for key in [
+        "item_dagon",
+        "item_dagon_2",
+        "item_dagon_3",
+        "item_dagon_4",
+        "item_dagon_5",
+    ] {
+        let max_hp = duel.read(foe, |u| u.max_hp);
+        if let Some(hp) = dotaoss_proto::CheatHp::new(max_hp) {
+            duel.cheat(dotaoss_proto::Cheat::SetVitals {
+                target: Target::Unit(foe),
+                vitals: dotaoss_proto::CheatVitals::Hp(hp),
+            });
+        }
+        duel.give(key);
+        duel.ticks(20);
+        duel.screen.forget();
+        duel.cast(key, Aim::Foe);
+        let mut beam = 0u32;
+        for _ in 0..25 {
+            duel.ticks(1);
+            beam = beam.max(duel.screen.drawn("items_fx/dagon"));
+        }
+        duel.expect_heard(&[("DOTA_Item.Dagon.Activate", 1)]);
+        if beam == 0 {
+            beamless.push(key);
+        }
+    }
+    expect_that(
+        &beamless,
+        beamless.is_empty(),
+        "Dagon levels 1 through 5 all draw their beam effect",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G16-027: the bolt of Phylactery is heard, but not seen"]
+fn phylactery_throws_its_bolt() {
+    use super::super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+    };
+    let mut duel = Duel::against(hero("phantom_assassin"), HeroId::AXE, [600, 0]);
+    duel.give("item_phylactery");
+    duel.ticks(30);
+    duel.screen.forget();
+    duel.cast("phantom_assassin_stifling_dagger", Aim::Foe);
+    let mut bolt_drawn = 0u32;
+    for _ in 0..70 {
+        duel.ticks(1);
+        bolt_drawn = bolt_drawn.max(duel.screen.drawn("items_fx/phylactery"));
+        if duel.screen.heard("Item.Phylactery.Target") > 0 && bolt_drawn > 0 {
+            break;
+        }
+    }
+    duel.expect_heard(&[("Item.Phylactery.Target", 1)]);
+    expect_that(
+        bolt_drawn,
+        bolt_drawn > 0,
+        "Phylactery draws items_fx/phylactery.vpcf when empowering a targeted spell",
+    );
+}
