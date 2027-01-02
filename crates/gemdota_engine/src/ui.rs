@@ -1232,92 +1232,7 @@ impl MatchHud {
         actor: &UnitView,
         hz: u32,
     ) -> Option<hud::ChannelBar> {
-        if actor.hp <= 0 || hz == 0 {
-            return None;
-        }
-        // 1. Active teleports (`WorldView.teleports` — covers Town Portal Scroll, Boots of Travel,
-        //    and Tinker Keen Teleport with server-authoritative `ticks_total` and `ticks_left`,
-        //    including Outpost 4s vs Tower 3s and talent bonuses).
-        if let Some(slot) = actor.owner
-            && frame
-                .players()
-                .iter()
-                .any(|p| p.slot == slot && p.unit == Some(actor.id))
-            && let Some(tp) = frame.shop_view().teleports.iter().find(|tp| {
-                tp.slot == slot && tp.ticks_total.count() > 0 && tp.ticks_left.count() > 0
-            })
-        {
-            let total_ms = u64::from(tp.ticks_total.count()) * 1000 / u64::from(hz);
-            let remaining_ms = u64::from(tp.ticks_left.count()) * 1000 / u64::from(hz);
-            let icon = actor
-                .action
-                .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
-                .and_then(|a| match a.inflictor {
-                    Some(dotaoss_proto::Inflictor::Ability(id)) => {
-                        self.ability_icons.get(&id).cloned()
-                    }
-                    Some(dotaoss_proto::Inflictor::Item(id)) => self.item_icons.get(&id).cloned(),
-                    _ => None,
-                })
-                .or_else(|| {
-                    teleport_item_id(actor).and_then(|id| self.item_icons.get(&id).cloned())
-                });
-            return make_channel_bar(icon, remaining_ms, total_ms);
-        }
-        // 2. Channeled hero abilities, map objective channels (`ability_capture`,
-        //    `ability_lamp_use`, `twin_gate_portal_warp`), and channeled active items
-        //    (e.g. Meteor Hammer, Forager's Kit).
-        if let Some(action) = actor
-            .action
-            .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel)
-        {
-            let now = dotaoss_proto::Tick::new(frame.header().tick);
-            let elapsed_ticks = action.phase_zero.until(now) / dotaoss_proto::Beat::PER_TICK;
-            let elapsed_ms = elapsed_ticks * 1000 / u64::from(hz);
-            match action.inflictor {
-                Some(dotaoss_proto::Inflictor::Ability(ability)) => {
-                    let total_ms = ability_channel_total_ms(frame, actor, ability, hz)?;
-                    // Hide instead of sitting stuck at 0.0s if an undisclosed modifier/resistance
-                    // extended the channel beyond the resolved duration.
-                    if elapsed_ms > total_ms {
-                        return None;
-                    }
-                    return make_channel_bar(
-                        self.ability_icons.get(&ability).cloned(),
-                        total_ms - elapsed_ms,
-                        total_ms,
-                    );
-                }
-                Some(dotaoss_proto::Inflictor::Item(item_id)) => {
-                    let total_ms = u64::from(
-                        dotaoss_core::item_channel_time(item_id)
-                            .map(|ms| ms.0)
-                            .filter(|&ms| ms > 0)?,
-                    );
-                    return make_channel_bar(
-                        self.item_icons.get(&item_id).cloned(),
-                        total_ms.saturating_sub(elapsed_ms),
-                        total_ms,
-                    );
-                }
-                _ => {}
-            }
-            if let Some(item_slot) = actor.active_item()
-                && let Some(item_id) = active_item_id(actor, item_slot)
-            {
-                let total_ms = u64::from(
-                    dotaoss_core::item_channel_time(item_id)
-                        .map(|ms| ms.0)
-                        .filter(|&ms| ms > 0)?,
-                );
-                return make_channel_bar(
-                    self.item_icons.get(&item_id).cloned(),
-                    total_ms.saturating_sub(elapsed_ms),
-                    total_ms,
-                );
-            }
-        }
-        None
+        resolve_channel_bar(frame, actor, hz, &self.ability_icons, &self.item_icons)
     }
 
     fn build_transport(
@@ -3162,9 +3077,167 @@ fn ability_channel_total_ms(
     (def.duration > 0).then(|| u64::from(def.duration) * 1000 / u64::from(hz))
 }
 
+fn resolve_channel_bar(
+    frame: &WorldFrame<'_>,
+    actor: &UnitView,
+    hz: u32,
+    ability_icons: &BTreeMap<AbilityId, Image>,
+    item_icons: &BTreeMap<ItemId, Image>,
+) -> Option<hud::ChannelBar> {
+    if actor.hp <= 0 || hz == 0 {
+        return None;
+    }
+    // 1. Active teleports (`WorldView.teleports` — covers Town Portal Scroll, Boots of Travel,
+    //    and Tinker Keen Teleport with server-authoritative `ticks_total` and `ticks_left`,
+    //    including Outpost 4s vs Tower 3s and talent bonuses). Require a channeling `action` so
+    //    an idle enemy illusion sharing the seat never displays a channel bar.
+    let channel = actor
+        .action
+        .filter(|a| a.phase == dotaoss_proto::ActionPhase::Channel);
+    if let Some(action) = channel
+        && let Some(player) = frame.seat_of(actor)
+        && let Some(tp) = frame.shop_view().teleports.iter().find(|tp| {
+            tp.slot == player.slot && tp.ticks_total.count() > 0 && tp.ticks_left.count() > 0
+        })
+    {
+        let total_ms = u64::from(tp.ticks_total.count()) * 1000 / u64::from(hz);
+        let remaining_ms = u64::from(tp.ticks_left.count()) * 1000 / u64::from(hz);
+        let icon = match action.inflictor {
+            Some(dotaoss_proto::Inflictor::Ability(id)) => ability_icons.get(&id).cloned(),
+            Some(dotaoss_proto::Inflictor::Item(id)) => item_icons.get(&id).cloned(),
+            _ => None,
+        }
+        .or_else(|| teleport_item_id(actor).and_then(|id| item_icons.get(&id).cloned()));
+        return make_channel_bar(icon, remaining_ms, total_ms);
+    }
+    // 2. Channeled hero abilities, map objective channels (`ability_capture`,
+    //    `ability_lamp_use`, `twin_gate_portal_warp`), and channeled active items
+    //    (e.g. Meteor Hammer, Forager's Kit).
+    if let Some(action) = channel {
+        let now = dotaoss_proto::Tick::new(frame.header().tick);
+        let elapsed_ticks = action.phase_zero.until(now) / dotaoss_proto::Beat::PER_TICK;
+        let elapsed_ms = elapsed_ticks * 1000 / u64::from(hz);
+        match action.inflictor {
+            Some(dotaoss_proto::Inflictor::Ability(ability)) => {
+                let total_ms = ability_channel_total_ms(frame, actor, ability, hz)?;
+                // Hide instead of sitting stuck at 0.0s if an undisclosed modifier/resistance
+                // extended the channel beyond the resolved duration.
+                if elapsed_ms > total_ms {
+                    return None;
+                }
+                return make_channel_bar(
+                    ability_icons.get(&ability).cloned(),
+                    total_ms - elapsed_ms,
+                    total_ms,
+                );
+            }
+            Some(dotaoss_proto::Inflictor::Item(item_id)) => {
+                let total_ms = u64::from(
+                    dotaoss_core::item_channel_time(item_id)
+                        .map(|ms| ms.0)
+                        .filter(|&ms| ms > 0)?,
+                );
+                return make_channel_bar(
+                    item_icons.get(&item_id).cloned(),
+                    total_ms.saturating_sub(elapsed_ms),
+                    total_ms,
+                );
+            }
+            _ => {}
+        }
+        if let Some(item_slot) = actor.active_item()
+            && let Some(item_id) = active_item_id(actor, item_slot)
+        {
+            let total_ms = u64::from(
+                dotaoss_core::item_channel_time(item_id)
+                    .map(|ms| ms.0)
+                    .filter(|&ms| ms > 0)?,
+            );
+            return make_channel_bar(
+                item_icons.get(&item_id).cloned(),
+                total_ms.saturating_sub(elapsed_ms),
+                total_ms,
+            );
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod channel_bar_tests {
     use super::*;
+    use crate::api::{Clock, Manual, Perspectives, Start, Timeline, World};
+    use alloc::vec;
+    use dotaoss_proto::{
+        ActionPhase, ActivityView, Angle, Attributes, Beat, GameSpan, RulePreset, StatusFlags,
+        TeleportView, Ticks, UnitActionView, UnitKind, UnitUpgrades, WorldView,
+    };
+
+    fn test_hero(
+        idx: u32,
+        team: Team,
+        hero: HeroId,
+        owner: SlotId,
+        action: Option<UnitActionView>,
+    ) -> UnitView {
+        UnitView {
+            id: EntityId::new(idx, 1),
+            kind: UnitKind::Hero,
+            team,
+            pos: Vec2::ZERO,
+            facing: Angle::default(),
+            hp: 700,
+            max_hp: 1000,
+            mana: 250,
+            max_mana: 400,
+            move_speed: Fixed::ZERO,
+            attack_damage: 60,
+            attack_range: Fixed::ZERO,
+            attack_time: GameSpan::ZERO,
+            attack_point: GameSpan::ZERO,
+            attack_speed: Fixed::from_int(100),
+            armor: Fixed::ZERO,
+            magic_resist: Fixed::ZERO,
+            collision: Fixed::ZERO,
+            bound: Fixed::ZERO,
+            statuses: StatusFlags::default(),
+            attributes: Attributes::ZERO,
+            primary: None,
+            hero: Some(hero),
+            owner: Some(owner),
+            level: 6,
+            abilities: vec![],
+            items: vec![],
+            effects: vec![],
+            attack_damage_min: 55,
+            attack_damage_max: 65,
+            hp_regen: Fixed::ZERO,
+            mana_regen: Fixed::ZERO,
+            town_portal: None,
+            neutral_creep: None,
+            status_resist: Fixed::ZERO,
+            evasion: Fixed::ZERO,
+            seen_by: None,
+            hit_health: None,
+            vision_grant: None,
+            gathering: None,
+            lit_for: None,
+            forced: None,
+            creep_tier: None,
+            action,
+            neutral: None,
+            is_illusion: false,
+            barriers: vec![],
+            activity: ActivityView::default(),
+            summoned_by: None,
+            host: None,
+            template: None,
+            objective_ready: None,
+            look: 0,
+            upgrades: UnitUpgrades::default(),
+            own: None,
+        }
+    }
 
     #[test]
     fn make_channel_bar_rounds_remaining_tenths_with_ceil() {
@@ -3183,5 +3256,119 @@ mod channel_bar_tests {
             );
         }
         assert!(make_channel_bar(None, 100, 0).is_none());
+    }
+
+    #[test]
+    fn enemy_teleport_channel_bar_uses_server_duration_and_skips_idle_illusion() {
+        let hz = 30u32;
+        let rate = TickRate::new(hz as u16).unwrap();
+        let at = Clock::new(Manual::default()).now().unwrap();
+        let own = SlotId::of::<0>();
+        let foe = SlotId::of::<1>();
+        let now_tick = Tick::new(200);
+        let began_tick = Tick::new(200 - hz);
+        let tp_action = UnitActionView {
+            began: began_tick,
+            phase: ActionPhase::Channel,
+            phase_zero: Beat::at(began_tick),
+            inflictor: Some(Inflictor::Item(ItemId::TOWN_PORTAL_SCROLL)),
+        };
+
+        let own_hero = test_hero(10, Team::Radiant, HeroId::AXE, own, None);
+        let enemy_channeler = test_hero(20, Team::Dire, HeroId::GRIMSTROKE, foe, Some(tp_action));
+        let enemy_idle_illusion = test_hero(21, Team::Dire, HeroId::GRIMSTROKE, foe, None);
+
+        let view = WorldView {
+            tick: now_tick,
+            viewer: Some(Team::Radiant),
+            players: vec![
+                PlayerView {
+                    slot: own,
+                    team: Team::Radiant,
+                    hero: HeroId::AXE,
+                    unit: Some(own_hero.id),
+                    level: 6,
+                    kills: 0,
+                    deaths: 0,
+                    assists: 0,
+                    respawn_left: Ticks::ZERO,
+                    seen_at: None,
+                    bought_back_at: None,
+                    abandoned: false,
+                    connected: true,
+                    own: None,
+                },
+                PlayerView {
+                    slot: foe,
+                    team: Team::Dire,
+                    hero: HeroId::GRIMSTROKE,
+                    unit: None,
+                    level: 6,
+                    kills: 0,
+                    deaths: 0,
+                    assists: 0,
+                    respawn_left: Ticks::ZERO,
+                    seen_at: None,
+                    bought_back_at: None,
+                    abandoned: false,
+                    connected: true,
+                    own: None,
+                },
+            ],
+            units: vec![
+                own_hero,
+                enemy_channeler.clone(),
+                enemy_idle_illusion.clone(),
+            ],
+            // 4.0s Outpost teleport with 3.0s remaining (differs from fixed 3.0s TP item time).
+            teleports: vec![TeleportView {
+                slot: foe,
+                team: Team::Dire,
+                building: EntityId::new(99, 1),
+                destination: Vec2::ZERO,
+                ticks_left: Ticks::new(3 * hz),
+                ticks_total: Ticks::new(4 * hz),
+            }],
+            ..WorldView::default()
+        };
+
+        let mut world = World::start(
+            &Start {
+                match_id: 7,
+                map: dotaoss_core::DOTA_ID,
+                preset: RulePreset::Default,
+                objectives: dotaoss_proto::ObjectiveSet::ALL,
+                rate,
+                perspective: Perspective::Team(Team::Radiant),
+                pregame: 0,
+                timeline: Timeline::Arrival,
+            },
+            at,
+        );
+        world
+            .ingest(at, Arc::new(view), &[], None, Perspectives::RADIANT, |_| {})
+            .unwrap();
+        let frame = world.sample(at).unwrap();
+        let empty_abilities = BTreeMap::new();
+        let empty_items = BTreeMap::new();
+
+        // Channeling enemy hero with withheld PlayerView.unit gets the 4.0s server TP bar
+        // (3.0s remaining -> progress 3/4, 30 tenths), not the fixed 3.0s fallback (2.0s / 2/3).
+        let bar = resolve_channel_bar(&frame, &enemy_channeler, hz, &empty_abilities, &empty_items)
+            .expect("channeling enemy teleport must render a channel bar");
+        assert_eq!(bar.remaining_tenths, 30);
+        assert_eq!(bar.progress, Ratio::fraction(3000, 4000).unwrap());
+
+        // Idle camouflaged enemy illusion belonging to the teleporting seat shows no channel bar.
+        assert_eq!(
+            resolve_channel_bar(
+                &frame,
+                &enemy_idle_illusion,
+                hz,
+                &empty_abilities,
+                &empty_items,
+            ),
+            None
+        );
     }
 }
