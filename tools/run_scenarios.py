@@ -627,14 +627,17 @@ def require_rows_matched(rows: Sequence[red_ledger.RedEntry], units: Sequence[Un
 _LIBTEST_RESULT_RE = re.compile(r"^test\s+(\S+)\s+\.\.\.\s+(ok|FAILED)\s*$", re.MULTILINE)
 
 
-def still_red_problem(log_path: Path, expected_tests: Sequence[str]) -> str | None:
-    """Verifies every OPEN RED test executed with `--ignored` reported `FAILED` (none passed or went silent)."""
+def still_red_problem(log_path: Path, expected_tests: Sequence[str], passed: list[str] | None = None) -> str | None:
+    """Verifies every OPEN RED test executed with `--ignored` reported `FAILED` (none went silent). Those that passed are added to
+    `passed` if there is such a list, and are a problem if there is none."""
     text = log_path.read_text(errors="replace") if log_path.is_file() else ""
     results = {m.group(1): m.group(2) for m in _LIBTEST_RESULT_RE.finditer(text)}
     passing = [name for name in expected_tests if results.get(name) == "ok"]
     silent = [name for name in expected_tests if results.get(name) not in ("ok", "FAILED")]
     problems: list[str] = []
-    if passing:
+    if passed is not None:
+        passed += passing
+    elif passing:
         problems.append(f"OPEN RED test(s) passed unexpectedly (close in tools/red_ledger.tsv): {' '.join(passing)}")
     if silent:
         problems.append(f"OPEN RED test(s) reported no result: {' '.join(silent)}")
@@ -1008,6 +1011,9 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
                         help="select scenarios in the named functional area (repeatable)")
     parser.add_argument("--red-open", action="store_true",
                         help="run only the tests of OPEN rows in tools/red_ledger.tsv, of every crate unless --mode names a part, and verify each still fails")
+    parser.add_argument("--write-closable", type=Path, default=None, metavar="FILE",
+                        help="with --red-open: write the ids of the rows whose tests pass by now, for `tools/red_ledger.py unignore --ids-file`, "
+                             "instead of failing on the first")
     parser.add_argument("--list-selection", action="store_true",
                         help="print the resolved exact test list and summary count without building or running")
     parser.add_argument("-j", "--jobs", type=positive_int, default=None,
@@ -1034,6 +1040,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         parser.error("argument --bin: not allowed with --mode tests")
     if has_sel and options.mode == "tests":
         parser.error("arguments --showcase/--hero/--kind/--area: not allowed with --mode tests")
+    if options.write_closable is not None and not options.red_open:
+        parser.error("argument --write-closable: only with --red-open")
     if has_sel and options.red_open:
         parser.error("argument --red-open: cannot be combined with --showcase/--hero/--kind/--area")
     return options
@@ -1278,7 +1286,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     earlier = {number: signal.signal(number, on_signal) for number in (signal.SIGINT, signal.SIGTERM)}
     began = time.monotonic()
     print_lock = threading.Lock()
-    fail_fast = not options.no_fail_fast
+    fail_fast = not options.no_fail_fast and options.write_closable is None  # a harvest is of all rows
 
     def on_pass(unit: Unit, seconds: float, waited: str, _log: Path) -> None:
         with print_lock:
@@ -1359,11 +1367,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         if options.red_open:
             rows = red_rows(options.red_parts, filters)
             if not rows:
+                if options.write_closable is not None:
+                    options.write_closable.parent.mkdir(parents=True, exist_ok=True)
+                    options.write_closable.write_text("", encoding="utf-8")
                 print("run-scenarios: no OPEN red ledger tests")
                 return 0
 
+            passed: dict[str, set[str]] = {}
+            passed_lock = threading.Lock()
+
             def verify_red(unit: Unit, _status: int, log_path: Path) -> str | None:
-                return still_red_problem(log_path, unit.tests)
+                if options.write_closable is None:
+                    return still_red_problem(log_path, unit.tests)
+                unit_passed: list[str] = []
+                problem = still_red_problem(log_path, unit.tests, unit_passed)
+                if unit_passed:
+                    with passed_lock:
+                        passed.setdefault(unit.crate, set()).update(unit_passed)
+                return problem
 
             units = red_units(rows)
             scenes = [unit for unit in units if unit.crate == gate_steps.END_TO_END]
@@ -1373,6 +1394,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             if in_a_browser and (not all_failures or not fail_fast):
                 prepare_browser()
                 run_phase("browser", in_a_browser, env, log_dir / "red-open", check_status=verify_red)
+            if options.write_closable is not None:
+                closable = [row.entry_id for row in rows if row.test in passed.get(row.crate, ())]
+                options.write_closable.parent.mkdir(parents=True, exist_ok=True)
+                options.write_closable.write_text("".join(f"{entry_id}\n" for entry_id in closable), encoding="utf-8")
+                print(f"run-scenarios: {len(closable)} of {counted(len(rows), 'OPEN row')} pass, told in {options.write_closable}", flush=True)
         elif options.mode == "tests":
             command, tested = _tests_mode_plan(_packages(options))
             build_out = build_once("tests-build", command, json_stdout=True)
@@ -1401,7 +1427,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             names = ", ".join(f.unit for f in all_failures)
             print(f"run-scenarios: {len(all_failures)} failed ({names}), {total_ran} passed ({counted(total_tests, 'test')}) in {elapsed:.1f} s", flush=True)
             return 1
-        told = "still red as the ledger says" if options.red_open else "passed"
+        told = "passed" if not options.red_open else "still red as the ledger says" if options.write_closable is None else "ran for the ledger"
         print(f"run-scenarios: {counted(total_tests, 'test')} in {counted(total_ran, 'unit')} {told} in {elapsed:.1f} s", flush=True)
         return 0
     except _Interrupted:

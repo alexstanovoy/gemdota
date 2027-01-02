@@ -614,7 +614,8 @@ class MockedCli(unittest.TestCase):
             "    f.write(json.dumps({'args': args, 'no_browser': os.environ.get('GEMDOTA_NO_BROWSER'), 'mmap': os.environ.get('MALLOC_MMAP_THRESHOLD_')}) + '\\n')\n"
             "if '--ignored' in args:\n"
             "    for s in taken:\n"
-            "        print(f'test {s} ... ' + ('ok' if s in os.environ.get('MOCK_MENDED', '') else 'FAILED'))\n"
+            "        if s not in os.environ.get('MOCK_SILENT', ''):\n"
+            "            print(f'test {s} ... ' + ('ok' if s in os.environ.get('MOCK_MENDED', '') else 'FAILED'))\n"
             "    sys.exit(101)\n"
             "if any(p in ' '.join(args) for p in os.environ.get('MOCK_FAIL', '').split(';') if p):\n"
             "    sys.exit(1)\n"
@@ -974,6 +975,28 @@ class RedOpen(MockedCli):
         status, told = self.red(rows=(self.NATIVE,), MOCK_MENDED=self.NATIVE.test)
         self.assertEqual(status, 1, told)
         self.assertIn("OPEN RED test(s) passed unexpectedly (close in tools/red_ledger.tsv): scenarios::clock::ticks", told)
+
+    def test_a_harvest_runs_every_row_and_writes_the_ids_of_those_that_pass(self):
+        closable = self.root / "closable.txt"
+        status, told = self.red("--write-closable", str(closable), MOCK_MENDED=self.NATIVE.test)
+        self.assertEqual((status, closable.read_text(encoding="utf-8")), (0, "RED-1\n"), told)
+        self.assertIn("run-scenarios: 1 of 3 OPEN rows pass, told in ", told)
+        self.assertEqual(len(self.ran()), 3)
+        status, told = self.red("--write-closable", str(closable))
+        self.assertEqual((status, closable.read_text(encoding="utf-8")), (0, ""), told)
+        empty = self.root / "nested/empty.txt"
+        status, told = self.red("--write-closable", str(empty), rows=())
+        self.assertEqual((status, empty.read_text(encoding="utf-8")), (0, ""), told)
+
+    def test_a_harvest_still_fails_on_a_row_that_tells_no_result(self):
+        status, told = self.red("--write-closable", str(self.root / "closable.txt"), rows=(self.NATIVE,), MOCK_SILENT=self.NATIVE.test)
+        self.assertEqual(status, 1, told)
+        self.assertIn("reported no result: scenarios::clock::ticks", told)
+
+    def test_write_closable_requires_red_open(self):
+        done = self.run_cli("--write-closable", str(self.root / "out.txt"))
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("only with --red-open", done.stderr)
 
     def test_rows_that_a_mode_or_a_filter_leaves_out_are_told(self):
         for arguments, ran, left in ((("--mode", "native"), "RED-1", "2 OPEN rows: RED-2, RED-3"), (("--mode", "tests"), "RED-3", "2 OPEN rows: RED-1, RED-2"),

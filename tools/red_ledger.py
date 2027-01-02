@@ -9,6 +9,10 @@ Subcommands:
   check   Verify a 1-to-1 bijection between `status=OPEN` rows in `tools/red_ledger.tsv` and the RED tests across `crates/`,
           verify that `CLOSED` rows name tests that are RED no more, and reject duplicate IDs or `(path, test)` pairs, a RED `ignore`
           that belongs to no test of a target, and a row whose name another test of the crate has as well.
+  sync    Write the ledger as the sources have it, so that nobody writes a row by hand: one row for each `#[ignore = "red: ID: why"]`, the
+          line it is on now, and `CLOSED` for a row whose test has no such `ignore` any more.
+  unignore --ids-file FILE
+          Take that `ignore` off the tests of the OPEN rows with these ids, one on a line, and close the rows. All of them or none.
   stats   Print total, open, closed, and per-area counts from `tools/red_ledger.tsv`.
 """
 
@@ -16,21 +20,27 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 import csv
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import functools
 from pathlib import Path
+import re
 import sys
 
 sys.dont_write_bytecode = True
 
 import rust_source  # noqa: E402
+import scenario_index  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LEDGER = ROOT / "tools" / "red_ledger.tsv"
 LEDGER_COLUMNS = ["id", "status", "area", "path", "test", "line", "reason"]
 VALID_STATUSES = frozenset({"OPEN", "CLOSED"})
+# What an `ignore` of a RED test says: the id of its row, and why it fails.
+_ID = r"[A-Z][A-Z0-9]*(?:-[A-Za-z0-9]+)+"
+_MARK_RE = re.compile(rf"(?i:\bred:)\s*(?P<id>{_ID}):\s*(?P<reason>\S.*)", re.DOTALL)
+_UNMARKED_RE = re.compile(rf"\s*(?:{_ID}:\s|GD-[A-Za-z0-9-]+(?:\s|:|$))")
 
 @dataclass(frozen=True)
 class RedEntry:
@@ -83,9 +93,12 @@ def scan_tests(root: Path = ROOT) -> Scan:
                     scan.add(file, test.path_in(module), test)
     for file, source in seen.items():
         scan.strays |= {(file, ignore.line, "is on no #[test] fn that libtest could name") for ignore in source.stray_ignores if ignore.is_red}
+    scan.strays |= {(file, ignore.line, f"is meant here and not said: {ignore.reason!r} has an id and no `red:`")
+                    for file, source in seen.items() for ignore in source.ignores if not ignore.is_red and _UNMARKED_RE.match(ignore.reason)}
     for file in sorted(path.relative_to(root).as_posix() for path in root.glob("crates/**/*.rs")):
         if file not in seen and (source := read(file)) is not None:
-            scan.strays |= {(file, ignore.line, "is in a file that no target of its crate compiles") for ignore in source.ignores if ignore.is_red}
+            scan.strays |= {(file, ignore.line, "is in a file that no target of its crate compiles")
+                            for ignore in source.ignores if ignore.is_red or _UNMARKED_RE.match(ignore.reason)}
     return scan
 
 
@@ -192,6 +205,78 @@ def check_ledger(root: Path = ROOT, ledger_path: Path | None = None) -> list[str
     return errors
 
 
+def _ledger_of(root: Path, ledger_path: Path | None) -> Path:
+    return ledger_path if ledger_path is not None else (root / "tools" / "red_ledger.tsv")
+
+
+def _write(path: Path, entries: Iterable[RedEntry]) -> None:
+    rows = ({"id": row.pop("entry_id"), **row} for row in map(asdict, sorted(entries, key=lambda entry: entry.entry_id)))
+    with path.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, LEDGER_COLUMNS, delimiter="\t", quoting=csv.QUOTE_NONE, quotechar=None, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _area_of(file: str, test: str) -> str | None:
+    """The first area of the module of an end-to-end scenario, and the name of its crate for any other test."""
+    if (crate := crate_of(file)) != "gemdota_e2e":
+        return crate.removeprefix("gemdota_")
+    parts = test.split("::")
+    return next(iter(scenario_index.MODULE_AREAS.get(parts[1], ())), None) if len(parts) >= 2 else None
+
+
+def sync_ledger(root: Path = ROOT, ledger_path: Path | None = None) -> list[RedEntry]:
+    """Writes the ledger as the sources have it and returns its rows, or refuses and leaves it alone where they do not say enough."""
+    path, scan = _ledger_of(root, ledger_path), scan_tests(root)
+    rows: dict[str, RedEntry] = {}
+    wrong: list[str] = [f"{file}:{line}: #[ignore = \"red: ...\"] {detail}" for file, line, detail in sorted(scan.strays)]
+    for (file, test), ignore in sorted(scan.red().items()):
+        place, area = f"{file}:{ignore.line}: {test}", _area_of(file, test)
+        if (mark := _MARK_RE.search(ignore.reason)) is None:
+            wrong.append(f"{place} has no id: write #[ignore = \"red: ID: why\"]")
+        elif twin := rows.get(mark["id"]):
+            wrong.append(f"{place} has the id {mark['id']} of {twin.test}")
+        elif area is None:
+            wrong.append(f"{place} is in a module without areas: add it to MODULE_AREAS in tools/scenario_index.py")
+        else:
+            rows[mark["id"]] = RedEntry(mark["id"], "OPEN", area, file, test, ignore.line, " ".join(mark["reason"].split()))
+    marked = {(entry.path, entry.test): entry.entry_id for entry in rows.values()}
+    for entry in parse_entries(path):
+        if entry.entry_id in rows:
+            continue
+        if (test := scan.tests.get((entry.path, entry.test))) is None:
+            wrong.append(f"{path.name}: {entry.entry_id} names a test that is gone: {entry.path} has no {entry.test}")
+        elif renamed := marked.get((entry.path, entry.test)):
+            wrong.append(f"{path.name}: {entry.entry_id} names {entry.test}, which has the id {renamed} now")
+        else:
+            rows[entry.entry_id] = replace(entry, status="CLOSED", line=test.line)
+    if wrong:
+        raise ValueError("\n".join(wrong))
+    _write(path, rows.values())
+    return sorted(rows.values(), key=lambda entry: entry.entry_id)
+
+
+def unignore(ids: Sequence[str], root: Path = ROOT, ledger_path: Path | None = None) -> list[RedEntry]:
+    """Takes the RED `ignore` off the tests of these OPEN rows and closes the rows. Changes nothing if one of them cannot be closed."""
+    opened = {entry.entry_id: entry for entry in parse_entries(_ledger_of(root, ledger_path)) if entry.status == "OPEN"}
+    wrong = [f"{entry_id} is told {count} times" for entry_id, count in Counter(ids).items() if count > 1]
+    wrong += [f"{entry_id} is no OPEN row" for entry_id in ids if entry_id not in opened]
+    scan, files = scan_tests(root).red(), {}
+    due = [(entry, scan.get((entry.path, entry.test))) for entry in map(opened.get, ids) if entry is not None]
+    wrong += [f"{entry.entry_id}: {entry.test} has no RED `ignore`: run `sync` first" for entry, ignore in due if ignore is None]
+    for entry, ignore in sorted((each for each in due if each[1] is not None), key=lambda each: each[1].line, reverse=True):  # from below, so that no line moves
+        text = files[entry.path] if entry.path in files else (root / entry.path).read_text(encoding="utf-8")
+        if (kept := rust_source.without_ignore(text, ignore.line)) is None:
+            wrong.append(f"{entry.entry_id}: take the `ignore` at {entry.path}:{ignore.line} off by hand, for its attribute says more")
+        else:
+            files[entry.path] = kept
+    if wrong:
+        raise ValueError("\n".join(wrong))
+    for file, text in files.items():
+        (root / file).write_text(text, encoding="utf-8")
+    return sync_ledger(root, ledger_path)
+
+
 def open_red_matches_test(test_name: str, crate: str, entries: Sequence[RedEntry]) -> bool:
     """Whether an `OPEN` row names this very test: its crate, and its whole path in libtest."""
     return any(entry.test == test_name and entry.crate == crate for entry in entries)
@@ -218,6 +303,9 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument("--ledger", type=Path, default=None, help="path to red_ledger.tsv")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check", help="verify bijection between OPEN ledger rows and #[ignore = \"red: ...\"] tests")
+    sub.add_parser("sync", help="write the ledger as the sources have it")
+    take_off = sub.add_parser("unignore", help="take the RED `ignore` off the tests of these OPEN rows and close them, all or none")
+    take_off.add_argument("--ids-file", type=Path, required=True, metavar="FILE", help="an id on each line")
     sub.add_parser("stats", help="print summary counts by status and area")
     return parser.parse_args(argv)
 
@@ -236,6 +324,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         open_count = sum(1 for e in entries if e.status == "OPEN")
         closed_count = sum(1 for e in entries if e.status == "CLOSED")
         print(f"red-ledger: ok ({len(entries)} rows: {open_count} open, {closed_count} closed)")
+        return 0
+    if options.command in ("sync", "unignore"):
+        try:
+            if options.command == "unignore":
+                rows = unignore(options.ids_file.read_text(encoding="utf-8").split(), root, ledger)
+            else:
+                rows = sync_ledger(root, ledger)
+        except (OSError, ValueError) as error:
+            print("\n".join(f"red-ledger: {line}" for line in str(error).splitlines()), file=sys.stderr)
+            return 1
+        print(format_stats(rows))
         return 0
     if options.command == "stats":
         try:

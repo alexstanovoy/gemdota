@@ -254,6 +254,24 @@ def parse(text: str) -> Source:
     return source
 
 
+def without_ignore(text: str, line: int) -> str | None:
+    """A source without the `#[ignore ...]` that begins on this line, and without the line if nothing else is on it. None if no
+    attribute begins there that says just that: a `cfg_attr` may add more."""
+    if line < 1:
+        return None
+    _, code = mask(text)
+    lines = code.splitlines(keepends=True)
+    if line > len(lines):
+        return None
+    start = sum(len(each) for each in lines[:line - 1])
+    if (found := re.compile(r"[ \t]*\#\s*\[").match(code, start)) is None or _IGNORE_RE.match(code, found.end()) is None:
+        return None
+    end = _closing(code, found.end() - 1) + 1
+    if (blank := re.compile(r"[ \t]*\n").match(text, end)) is not None:
+        end = blank.end()
+    return text[:start] + text[end:]
+
+
 def read(root: Path, file: str) -> Source | None:
     """What a file of the checkout declares, or none if there is no such file."""
     path = root / file

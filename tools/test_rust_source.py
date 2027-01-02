@@ -162,6 +162,20 @@ class OneSource(unittest.TestCase):
                   if not any(test.path_in("") == "probes::probe" and test.ignore.is_red for test in rust_source.parse(file.read_text(encoding="utf-8") + FOLLOWING).tests)]
         self.assertEqual(hidden, [])
 
+    def test_without_ignore_removes_plain_ignore_attributes_and_refuses_compound_ones(self):
+        plain = '#[test]\n#[ignore = "red: GD-G01-001: why"]\nfn a() {}\n'
+        self.assertEqual(rust_source.without_ignore(plain, 2), "#[test]\nfn a() {}\n")
+        multiline = '#[test]\n    #[ignore =\n        "red: GD-G01-001: why"\n    ]\n    fn a() {}\n'
+        self.assertEqual(rust_source.without_ignore(multiline, 2), "#[test]\n    fn a() {}\n")
+        for kept, line in (
+            ('#[test]\n#[cfg_attr(unix, ignore = "red: GD-G01-001: why")]\nfn a() {}\n', 2),
+            ('#[test] #[ignore = "red: GD-G01-001: why"]\nfn a() {}\n', 1),
+            (plain, 0),
+            (plain, 99),
+        ):
+            with self.subTest(kept=kept, line=line):
+                self.assertIsNone(rust_source.without_ignore(kept, line))
+
 
 class FilesOfATarget(unittest.TestCase):
     def setUp(self):
