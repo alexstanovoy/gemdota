@@ -51,7 +51,7 @@ fn a_stone_is_called_down_with_its_sound() {
 }
 
 #[test]
-#[ignore = "red: GD-G07-007: Rolling Boulder bursts before Earth Spirit finishes rolling and its loop lingers after arrival"]
+#[ignore = "red: GD-G07-007: Rolling Boulder bursts before Earth Spirit finishes rolling"]
 fn a_boulder_closes_round_its_spirit_until_it_has_rolled_there() {
     let mut duel = Duel::alone(HeroId::EARTH_SPIRIT);
     // Wait out the spawn greeting before rolling so post-arrival silence checks only the boulder loop.
@@ -97,6 +97,9 @@ fn a_boulder_closes_round_its_spirit_until_it_has_rolled_there() {
 
     duel.ticks(45);
     let after_arrival = drawn_by(&duel, BOULDER);
+    // Wait past the 1.0 s loop fade-out and 1.67 s RollingBoulder.Destroy clip,
+    // while still well inside a lingering loop.
+    duel.ticks(40);
     duel.screen.forget();
     duel.ticks(20);
     let after_peak = duel.screen.peak();

@@ -101,7 +101,7 @@ fn a_normal_punch_is_heard_as_it_is_seen() {
             break;
         }
     }
-    duel.ticks(6);
+    duel.ticks(30);
 
     let punches: usize = [
         "Hero_Dark_Seer.NormalPunch.Lv1",

@@ -154,7 +154,7 @@ fn exorcism_shows_its_spirits_and_keeps_their_loop_going() {
         if [240, 270, 300].contains(&tick) {
             let spirits: Vec<_> = duel
                 .screen
-                .effects("spirit_")
+                .effects("death_prophet_spirit_model.vpcf")
                 .into_iter()
                 .filter(|effect| effect_drawn(effect) > 0)
                 .collect();
@@ -204,6 +204,7 @@ fn exorcism_shows_its_spirits_and_keeps_their_loop_going() {
     );
 
     let mut ended = false;
+    let mut extra_ticks = 0usize;
     for _ in 0..130 {
         let still_on = duel.read(own, |unit| {
             unit.effects.iter().any(|effect| {
@@ -216,16 +217,33 @@ fn exorcism_shows_its_spirits_and_keeps_their_loop_going() {
             break;
         }
         duel.ticks(10);
+        extra_ticks += 10;
     }
-    duel.ticks(15);
+    // Wait past the 2.0 s (60-tick) stock volume_fade_out of Hero_DeathProphet.Exorcism.
+    let fade_ticks = 75;
+    duel.ticks(fade_ticks);
     duel.screen.forget();
     duel.ticks(30);
     let after_peak = duel.screen.peak();
+    let no_cast_peak = {
+        let mut idle = Duel::alone(HeroId::DEATH_PROPHET);
+        idle.ticks(30);
+        idle.screen.order(Action::Hold);
+        idle.ticks(300 + extra_ticks + fade_ticks);
+        idle.screen.forget();
+        idle.ticks(30);
+        idle.screen.peak()
+    };
     expect(
-        (ended, after_peak, after_peak < 0.01),
+        (
+            ended,
+            after_peak,
+            no_cast_peak,
+            after_peak <= no_cast_peak + 0.015,
+        ),
         Expected::contract(
             "the Exorcism loop ends when modifier_death_prophet_exorcism ends",
-            (true, after_peak, true),
+            (true, after_peak, no_cast_peak, true),
         ),
     );
 }

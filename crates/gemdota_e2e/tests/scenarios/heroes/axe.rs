@@ -7,7 +7,6 @@ use gemdota_engine::api::Action;
 use gemdota_particles::CpIndex;
 use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
-use std::collections::BTreeMap;
 
 const KILL_EFFECTS: [&str; 3] = [
     "axe_culling_blade_kill",
@@ -108,15 +107,29 @@ fn a_culling_blade_that_kills_spreads_its_speed_around_axe_and_shows_no_failure(
     duel.cast("axe_culling_blade", Aim::Foe);
 
     let mut failed_drawn = false;
-    let mut boost_rings = BTreeMap::new();
+    let mut boost_rings: Vec<(i64, [f32; 3])> = Vec::new();
     for _ in 0..30 {
         duel.ticks(1);
         failed_drawn |= duel.screen.drawn("axe_culling_blade.vpcf") > 0;
+        let mut matched = vec![false; boost_rings.len()];
         for effect in duel.screen.effects("axe_culling_blade_boost.vpcf") {
             if effect_drawn(&effect) > 0 {
-                boost_rings
-                    .entry(effect.started_micros)
-                    .or_insert(effect.points[1]);
+                let spot = effect.points[1];
+                if let Some(idx) =
+                    boost_rings
+                        .iter()
+                        .enumerate()
+                        .position(|(i, &(started, prev))| {
+                            !matched[i]
+                                && started == effect.started_micros
+                                && (prev[0] - spot[0]).hypot(prev[1] - spot[1]) < 32.0
+                        })
+                {
+                    matched[idx] = true;
+                } else {
+                    boost_rings.push((effect.started_micros, spot));
+                    matched.push(true);
+                }
             }
         }
     }
@@ -126,12 +139,12 @@ fn a_culling_blade_that_kills_spreads_its_speed_around_axe_and_shows_no_failure(
         ("Hero_Axe.Culling_Blade_Fail", 0),
     ]);
     let rings_near_axe = boost_rings
-        .values()
-        .filter(|&&spot| distance(spot, own_pos) < 60.0)
+        .iter()
+        .filter(|&&(_, spot)| distance(spot, own_pos) < 60.0)
         .count();
     let rings_near_ally = boost_rings
-        .values()
-        .filter(|&&spot| distance(spot, ally_pos) < 60.0)
+        .iter()
+        .filter(|&&(_, spot)| distance(spot, ally_pos) < 60.0)
         .count();
     expect(
         (
