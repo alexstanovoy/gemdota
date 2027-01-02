@@ -859,3 +859,238 @@ fn the_text_of_every_effect_reads_as_filmed_or_is_not_shown() {
         Expected::contract("as filmed", (0, Vec::new(), Vec::new())),
     );
 }
+
+fn buff_ring_counts(screen: &Screen) -> [usize; 2] {
+    let ui = screen.ui();
+    let shown: Vec<_> = ui
+        .panels()
+        .iter()
+        .filter(|p| p.kind == "DOTABuff" && ui.is_panel_shown(p.id))
+        .collect();
+    let red = shown
+        .iter()
+        .filter(|p| p.classes.iter().any(|c| c == "is_debuff"))
+        .count();
+    [red, shown.len() - red]
+}
+
+#[test]
+#[ignore = "red: GD-G05-023: his own Ion Shell is shown in the red ring of a harm"]
+fn his_own_ion_shell_is_shown_as_a_boon() {
+    use super::duel::{Aim, Duel};
+    let mut duel = Duel::against(HeroId::DARK_SEER, HeroId::AXE, [900, 0]);
+    let [red_before, green_before] = buff_ring_counts(&duel.screen);
+    duel.screen.forget();
+    duel.cast("dark_seer_ion_shell", Aim::Own);
+    let mut drawn = 0;
+    for _ in 0..30 {
+        duel.ticks(1);
+        drawn = drawn.max(duel.screen.drawn("dark_seer_ion_shell"));
+    }
+    expect_that(drawn, drawn > 50, "Ion Shell is drawn");
+    duel.expect_heard(&[("Hero_Dark_Seer.Ion_Shield_Start", 1)]);
+    expect(
+        buff_ring_counts(&duel.screen),
+        Expected::contract(
+            "Ion Shell cast on self appears as a green boon ring",
+            [red_before, green_before + 1],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G05-030: Weave on himself has the red ring of a harm"]
+fn weave_on_himself_is_shown_as_a_boon() {
+    use super::duel::{Aim, Duel};
+    let mut duel = Duel::against(HeroId::DAZZLE, HeroId::AXE, [900, 0]);
+    duel.friend = Some(duel.summon(HeroId::CRYSTAL_MAIDEN, false, [250, 200]));
+    duel.ticks(60);
+    duel.screen.forget();
+    duel.cast("dazzle_shadow_wave", Aim::Friend);
+    duel.ticks(25);
+    duel.expect_heard(&[("Hero_Dazzle.Shadow_Wave", 1)]);
+    expect(
+        buff_ring_counts(&duel.screen),
+        Expected::contract(
+            "Weave on Dazzle himself appears as a green boon ring",
+            [0, 1],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G15-034: an effect of an item never says that nothing dispels it"]
+fn an_effect_of_an_item_that_nothing_dispels_says_so() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::hover_panel,
+    };
+    let mut duel = Duel::alone(HeroId::SVEN);
+    duel.give("item_crimson_guard");
+    duel.ticks(10);
+    duel.screen.forget();
+    duel.cast("item_crimson_guard", Aim::Nobody);
+    duel.ticks(10);
+    duel.expect_heard(&[("Item.CrimsonGuard.Cast", 1)]);
+    let hud = duel
+        .screen
+        .presenter
+        .client()
+        .match_hud()
+        .expect("hud")
+        .hud();
+    let buff_ids: Vec<PanelId> = hud
+        .buff_panels()
+        .iter()
+        .chain(hud.debuff_panels())
+        .copied()
+        .filter(|&id| duel.screen.ui().panel(id).is_ok_and(|p| p.geometry.visible))
+        .collect();
+    let mut guard_tip = None;
+    for id in buff_ids {
+        hover_panel(&mut duel.screen, id);
+        let tip = texts(duel.screen.ui(), &["DOTATooltipBuffWindow"])
+            .join(" ")
+            .to_ascii_lowercase();
+        if tip.contains("guard cooldown") {
+            guard_tip = Some(tip);
+            break;
+        }
+    }
+    let spent = guard_tip.expect("Guard Cooldown buff tooltip is shown on hover");
+    expect_that(
+        &spent,
+        spent.contains("undispellable"),
+        "Guard Cooldown buff tooltip says Undispellable",
+    );
+}
+
+/// Hovering an active hero buff opens its tooltip, keeps the ability icon inside the circular
+/// buff frame, and never displays a bogus "999+" stack counter.
+#[test]
+fn hovering_an_effect_opens_its_tooltip_within_its_ring_without_overflow_badge() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{hero as hero_by_slug, hover_panel},
+    };
+    let mut duel = Duel::alone(hero_by_slug("bristleback"));
+    duel.screen.forget();
+    duel.cast("bristleback_quill_spray", Aim::Nobody);
+    duel.ticks(15);
+    duel.cast("bristleback_quill_spray", Aim::Nobody);
+    duel.ticks(15);
+    let hud = duel
+        .screen
+        .presenter
+        .client()
+        .match_hud()
+        .expect("hud")
+        .hud();
+    let visible_buffs: Vec<PanelId> = hud
+        .buff_panels()
+        .iter()
+        .copied()
+        .filter(|&id| duel.screen.ui().panel(id).is_ok_and(|p| p.geometry.visible))
+        .collect();
+    expect_that(
+        visible_buffs.len(),
+        !visible_buffs.is_empty(),
+        "Bristleback gains a visible Warpath buff icon",
+    );
+    let mut warpath_tip = None;
+    let mut icon_inside_ring = false;
+    let mut has_overflow_badge = false;
+    for id in visible_buffs {
+        hover_panel(&mut duel.screen, id);
+        let ui = duel.screen.ui();
+        let badge_texts = texts(ui, &["buffs"]);
+        if badge_texts.iter().any(|t| t.contains("999+")) {
+            has_overflow_badge = true;
+        }
+        let tip = texts(ui, &["DOTATooltipBuffWindow"]);
+        if tip
+            .iter()
+            .any(|t| t.to_ascii_lowercase().contains("warpath"))
+        {
+            warpath_tip = Some(tip);
+            let outer = place_of(ui, id);
+            if let Ok(img) = ui.resolve(id, "BuffImage") {
+                let inner = place_of(ui, img);
+                icon_inside_ring = inner[0] >= outer[0].saturating_sub(2)
+                    && inner[1] >= outer[1].saturating_sub(2)
+                    && inner[0] + inner[2] <= outer[0] + outer[2] + 2
+                    && inner[1] + inner[3] <= outer[1] + outer[3] + 2;
+            }
+            break;
+        }
+    }
+    expect(
+        (
+            warpath_tip.as_ref().is_some_and(|t| t.len() >= 2),
+            icon_inside_ring,
+            has_overflow_badge,
+        ),
+        Expected::contract(
+            "hovering Warpath opens its tooltip, keeps BuffImage within the buff ring, and shows no 999+ badge",
+            (true, true, false),
+        ),
+    );
+}
+
+/// Repeated Quill Spray hits fold into a single debuff icon with the exact stack count rather than
+/// spawning separate unstacked rows.
+#[test]
+fn quill_spray_stacks_fold_into_a_single_debuff_icon_with_count() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{hero as hero_by_slug, hover_panel},
+    };
+    let mut duel = Duel::against(hero_by_slug("bristleback"), HeroId::AXE, [250, 0]);
+    let foe = duel.foe.expect("enemy Axe");
+    duel.screen.forget();
+    for _ in 0..3 {
+        duel.cast("bristleback_quill_spray", Aim::Nobody);
+        duel.ticks(20);
+    }
+    select(&mut duel.screen, foe);
+    let hud = duel
+        .screen
+        .presenter
+        .client()
+        .match_hud()
+        .expect("hud")
+        .hud();
+    let visible_debuffs: Vec<PanelId> = hud
+        .debuff_panels()
+        .iter()
+        .copied()
+        .filter(|&id| duel.screen.ui().panel(id).is_ok_and(|p| p.geometry.visible))
+        .collect();
+    let mut quill_icons = Vec::new();
+    for id in visible_debuffs {
+        hover_panel(&mut duel.screen, id);
+        let ui = duel.screen.ui();
+        let tip = texts(ui, &["DOTATooltipBuffWindow"])
+            .join(" ")
+            .to_ascii_lowercase();
+        if tip.contains("quill spray") {
+            let stack = ui
+                .resolve(id, "StackCount")
+                .ok()
+                .and_then(|s| ui.panel(s).ok())
+                .filter(|p| p.geometry.visible)
+                .and_then(|p| p.text.as_deref())
+                .map(str::trim)
+                .unwrap_or_default()
+                .to_owned();
+            quill_icons.push(stack);
+        }
+    }
+    expect(
+        quill_icons,
+        Expected::contract(
+            "three Quill Spray hits show as one debuff icon with stack count 3",
+            vec!["3".to_owned()],
+        ),
+    );
+}
