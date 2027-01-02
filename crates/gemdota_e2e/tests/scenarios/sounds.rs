@@ -12,24 +12,33 @@ mod pointer;
 mod screen;
 
 use super::{
+    Permit,
     deterministic_capture::{native_harness, playable_showcase_pack_dir},
+    gpu_permit,
     pack_cache::{open_cached_pack, pump_client_needed},
+    screen::{Screen as RenderScreen, at as screen_at},
 };
-use dotaoss_proto::{AbilitySlot, Cheat, EntityId, EventKind, HeroId, Target};
+use dotaoss_proto::{
+    AbilityId, AbilitySlot, ActionPhase, Cheat, CheatDamage, CheatGameTime, DamageKind, EntityId,
+    EventKind, HeroId, SlotId, Target, Team, UnitKind, UnitView, Vec2,
+};
 use duel::{DIRE, DRAFT, Listening, RADIANT, beside, chapter, duel, live, watching};
 use ear::{Ear, names, times};
 use gemdota_assets::{
-    BucketId, BucketRole, Cache, Epoch, JobOutcome, Link, LoadJob, Loader, Priority, SoundBank,
+    BucketId, BucketRole, Cache, Epoch, JobOutcome, Link, LoadJob, Loader, Pack, Priority,
+    SoundBank,
 };
-use gemdota_audio::{ANNOUNCER, AudioGains, Clip, SAMPLE_RATE, Source};
+use gemdota_audio::{ANNOUNCER, AudioGains, Clip, DeviceReader, SAMPLE_RATE, Source};
 use gemdota_client::{Client, audio::Sounded, hydrate};
 use gemdota_cooker::{CookOptions, HeroSelection, MapChoice};
-use gemdota_engine::api::{Action, Clock, Gesture, Perspective};
+use gemdota_engine::api::{Action, Clock, Gesture, Input, Perspective, Phase};
 use gemdota_feed::Match;
+use gemdota_particles::CpIndex;
 use gemdota_present::capture::SoundSnapshot;
 use gemdota_render::{FACE_REACH, FaceOffset};
+use gemdota_scratch::Scratch;
 use gemdota_testkit::{
-    Expected, Manual,
+    Client as MatchSeat, Expected, Manual, Server,
     capture::{
         CameraTarget, CaptureBackend, CapturePerspective, FrameSpec, native::mount_pack_any,
         web::WebHarness,
@@ -37,7 +46,11 @@ use gemdota_testkit::{
     expect, resolve_dota_dir,
 };
 use screen::Screen;
-use std::sync::Arc;
+use std::{
+    collections::BTreeSet,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 /// Sixty decibels below full scale. A quieter stretch counts as silence.
 const AUDIBLE: f32 = 1e-3;
@@ -1262,6 +1275,680 @@ fn a_face_that_does_not_fit_its_model_rests_and_costs_no_frame() {
             "a face pulled too far and one with too many vertices both rest, in the world and on \
              the portrait, and the hero speaks on when its own is back",
             (true, vec![answer(), answer()]),
+        ),
+    );
+}
+
+const LOUD_FLOOR: f32 = 0.05;
+const SKY_TURN_FLOOR: f32 = 0.02;
+const MIDDLE: i32 = 9216;
+const PIT: [[i32; 2]; 2] = [[-3194, 2395], [-3044, 2245]];
+
+fn roster_bundle() -> &'static (std::path::PathBuf, Cache, Arc<Pack>) {
+    static ROSTER: OnceLock<(std::path::PathBuf, Cache, Arc<Pack>)> = OnceLock::new();
+    ROSTER.get_or_init(|| {
+        let roster =
+            gemdota_cooker::pack_cache::roster(resolve_dota_dir()).expect("the pack of all heroes");
+        let cache = Cache::new(&roster.directory);
+        let pack = Arc::new(cache.open_current().expect("open the roster pack"));
+        (roster.directory.clone(), cache, pack)
+    })
+}
+
+fn roster_dir() -> &'static Path {
+    &roster_bundle().0
+}
+
+fn hero_id(short: &str) -> HeroId {
+    let key = if short.starts_with("npc_dota_hero_") {
+        short.to_owned()
+    } else {
+        format!("npc_dota_hero_{short}")
+    };
+    HeroId::from_key(&key).expect("a stock hero")
+}
+
+/// A headless hero demo on the shared roster pack with music muted.
+struct SoundDemo {
+    ear: Ear,
+    cache: &'static Cache,
+    pack: &'static Arc<Pack>,
+}
+
+impl SoundDemo {
+    fn open(hero: HeroId) -> Self {
+        let (_, cache, pack) = roster_bundle();
+        let mut ear = Ear::before(Arc::clone(pack));
+        ear.client.set_audio_gains(AudioGains {
+            music: 0,
+            ..AudioGains::UNITY
+        });
+        let at = ear.now();
+        ear.client.launch_demo(at, hero).expect("launch demo");
+        let mut demo = Self { ear, cache, pack };
+        for _ in 0..300 {
+            demo.step(1);
+            if demo.ear.client.phase() == Phase::Playing {
+                break;
+            }
+        }
+        demo.cheat(Cheat::CreepSpawning { on: false });
+        demo.cheat(Cheat::Levels { count: 29 });
+        demo.cheat(Cheat::MaxAbilities);
+        demo.cheat(Cheat::Wtf { on: true });
+        demo.step(10);
+        demo
+    }
+
+    fn step(&mut self, frames: usize) {
+        for _ in 0..frames {
+            let at = self.ear.now();
+            let (blocking, prefetch) = self.ear.client.desired_shard_requests_prioritized();
+            if !blocking.is_empty() || !prefetch.is_empty() {
+                for request in blocking.into_iter().chain(prefetch) {
+                    let bundle = self.cache.load(self.pack, request).expect("load bundle");
+                    self.ear
+                        .client
+                        .on_pack_ready(at, bundle)
+                        .expect("publish bundle");
+                }
+                self.ear.client.hydrate_pack(at);
+            }
+            self.ear.frame();
+        }
+    }
+
+    fn cheat(&mut self, cheat: Cheat) {
+        self.ear.order(Action::Setup(cheat));
+        self.step(3);
+    }
+
+    fn own(&mut self) -> UnitView {
+        self.ear.hero()
+    }
+
+    fn spawn_foe(&mut self, hero: HeroId, offset: [i32; 2]) -> EntityId {
+        let before: BTreeSet<EntityId> = self.units().into_iter().map(|u| u.id).collect();
+        let at = self.own().pos + Vec2::from_ints(offset[0], offset[1]);
+        self.cheat(Cheat::CreateHero {
+            hero,
+            enemy: true,
+            at,
+        });
+        self.cheat(Cheat::LevelBots { count: 24 });
+        self.step(8);
+        self.units()
+            .into_iter()
+            .find(|u| u.hero == Some(hero) && !before.contains(&u.id))
+            .expect("spawned foe")
+            .id
+    }
+
+    fn units(&mut self) -> Vec<UnitView> {
+        let at = self.ear.now();
+        self.ear
+            .client
+            .world_view(at)
+            .map(|view| view.units.clone())
+            .unwrap_or_default()
+    }
+
+    fn cast(&mut self, key: &str, target: Target) {
+        let ability = AbilityId::from_key(key).expect("a stock ability");
+        let own = self.own();
+        let slot = own
+            .abilities
+            .iter()
+            .position(|held| held.id == ability)
+            .unwrap_or_else(|| panic!("hero lacks {key}"));
+        self.ear.order(Action::Cast(
+            AbilitySlot::new(slot as u8).expect("valid slot"),
+            target,
+        ));
+    }
+
+    fn heard_at(&self, event: &str) -> Vec<u32> {
+        self.ear
+            .heard
+            .iter()
+            .filter_map(|(tick, sound)| (sound.event == event).then_some(*tick))
+            .collect()
+    }
+}
+
+/// A GPU-backed `Screen` with full `Sounded` history and music muted.
+struct HeardScreen {
+    screen: RenderScreen,
+    device: DeviceReader,
+    block: Vec<f32>,
+    heard: Vec<(u32, Sounded)>,
+    peak: f32,
+    _gpu: Permit,
+}
+
+impl HeardScreen {
+    fn in_demo(hero: HeroId) -> Self {
+        let gpu = gpu_permit();
+        let mut screen = RenderScreen::new(roster_dir(), [1280, 720]);
+        screen.play_demo(hero);
+        let client = screen.presenter.client_mut();
+        let gains = AudioGains {
+            music: 0,
+            ..client.audio_gains()
+        };
+        client.set_audio_gains(gains);
+        client.take_sounded();
+        let device = screen
+            .presenter
+            .supervisor_mut()
+            .attach(SAMPLE_RATE, 2)
+            .expect("attach stereo device");
+        Self {
+            screen,
+            device,
+            block: vec![0.0; 2 * SAMPLE_RATE as usize / 60],
+            heard: Vec::new(),
+            peak: 0.0,
+            _gpu: gpu,
+        }
+    }
+
+    fn ticks(&mut self, count: usize) {
+        for _ in 0..2 * count {
+            self.screen.settle();
+            self.device.fill(&mut self.block);
+            self.peak = self
+                .block
+                .iter()
+                .fold(self.peak, |peak, v| peak.max(v.abs()));
+            let tick = self.screen.tick();
+            let sounded = self.screen.presenter.client_mut().take_sounded();
+            self.heard
+                .extend(sounded.into_iter().map(|sound| (tick, sound)));
+        }
+    }
+
+    fn forget(&mut self) {
+        self.screen.presenter.client_mut().take_sounded();
+        self.heard.clear();
+        self.peak = 0.0;
+    }
+
+    fn own(&self) -> UnitView {
+        let snap = self
+            .screen
+            .presenter
+            .match_snapshot(screen_at(self.screen.now));
+        snap.frame
+            .as_ref()
+            .and_then(|frame| frame.hero(SlotId::of::<0>()))
+            .expect("own hero")
+            .observation()
+            .clone()
+    }
+
+    fn heard_prefix_count(&self, prefix: &str) -> usize {
+        self.heard
+            .iter()
+            .filter(|(_, sound)| sound.event.starts_with(prefix))
+            .count()
+    }
+}
+
+fn walk_steps_heard(hero: HeroId, event: &str) {
+    let mut demo = SoundDemo::open(hero);
+    let from = demo.own().pos;
+    demo.ear.forget();
+    demo.ear
+        .order(Action::Move(from + Vec2::from_ints(1200, 0)));
+    demo.step(120);
+    let walked = demo.own().pos.x.to_int() - from.x.to_int();
+    let steps = times(&demo.ear.heard, event);
+    expect(
+        (walked > 600, demo.ear.peak > LOUD_FLOOR, steps >= 4, steps),
+        Expected::contract(
+            "walking four seconds moves over 600 units and plays at least four footsteps aloud",
+            (true, true, true, steps),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-030: Earthshaker's Death sound fires on the kill tick and again when his totem lands"]
+fn the_totem_of_a_fallen_shaker_crashes_once_when_it_lands() {
+    let mut demo = SoundDemo::open(HeroId::EARTHSHAKER);
+    demo.ear.forget();
+    let killed = demo.ear.tick();
+    demo.cheat(Cheat::Suicide);
+    demo.step(60);
+    let after: Vec<u32> = demo
+        .heard_at("Hero_EarthShaker.Death")
+        .into_iter()
+        .map(|tick| tick.saturating_sub(killed))
+        .collect();
+    let landed_once = after.len() == 1 && after[0] > 30;
+    expect(
+        (
+            demo.ear.peak > LOUD_FLOOR,
+            times(&demo.ear.heard, "BodyImpact_Common.Heavy") > 0,
+            landed_once,
+            &after,
+        ),
+        Expected::contract(
+            "Earthshaker's totem crash is heard once, more than a second after death",
+            (true, true, true, &after),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G08-010: Gyrocopter's Death sound fires twice (on death and again from the animation)"]
+fn gyrocopter_is_heard_to_die_once() {
+    let mut demo = SoundDemo::open(HeroId::GYROCOPTER);
+    demo.ear.forget();
+    demo.cheat(Cheat::Suicide);
+    demo.step(70);
+    let heard = demo.heard_at("Hero_Gyrocopter.Death");
+    expect(
+        (demo.ear.peak > LOUD_FLOOR, heard.len()),
+        Expected::contract("Gyrocopter's death sound plays once aloud", (true, 1)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G07-036a: blended-run footstep markers for Earth Spirit are not bound"]
+fn earth_spirit_is_heard_to_walk() {
+    walk_steps_heard(HeroId::EARTH_SPIRIT, "Hero_EarthSpirit.Footsteps");
+}
+
+#[test]
+fn earthshaker_is_heard_to_walk() {
+    walk_steps_heard(HeroId::EARTHSHAKER, "Hero_EarthShaker.Footsteps");
+}
+
+#[test]
+fn elder_titan_is_heard_to_walk() {
+    walk_steps_heard(HeroId::ELDER_TITAN, "Hero_ElderTitan.Footsteps");
+}
+
+#[test]
+#[ignore = "red: GD-G07-036b: blended-run footstep markers for Ember Spirit are not bound"]
+fn ember_spirit_is_heard_to_walk() {
+    walk_steps_heard(HeroId::EMBER_SPIRIT, "Hero_EmberSpirit.Footsteps");
+}
+
+#[test]
+#[ignore = "red: GD-G07-036c: blended-run footstep markers for Enchantress are not bound"]
+fn enchantress_is_heard_to_walk() {
+    walk_steps_heard(HeroId::ENCHANTRESS, "Hero_Enchantress.Footsteps");
+}
+
+#[test]
+#[ignore = "red: GD-G09-043: Hoodwink's crossbow reload marker is silent during continuous firing"]
+fn hoodwink_is_heard_to_reload_after_each_shot() {
+    let mut demo = SoundDemo::open(HeroId::HOODWINK);
+    let axe = demo.spawn_foe(HeroId::AXE, [450, 0]);
+    demo.ear.forget();
+    demo.ear.order(Action::Attack(Target::Unit(axe)));
+    demo.step(150);
+    let shots = demo.heard_at("Hero_Hoodwink.Attack");
+    let reloads = demo.heard_at("Hero_Hoodwink.Reload");
+    expect(
+        (
+            demo.ear.peak > LOUD_FLOOR,
+            shots.len() > 3,
+            reloads.len() + 1 >= shots.len(),
+            shots.len(),
+            reloads.len(),
+        ),
+        Expected::contract(
+            "Hoodwink reloads aloud after each continuous crossbow shot",
+            (true, true, true, shots.len(), reloads.len()),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-017: a windup whose attack speed changes mid-swing replays its PreAttack marker"]
+fn huskar_is_heard_once_for_each_throw_while_his_health_comes_back() {
+    let mut demo = SoundDemo::open(HeroId::HUSKAR);
+    demo.cheat(Cheat::Wtf { on: false });
+    demo.cheat(Cheat::Refresh);
+    let axe = demo.spawn_foe(HeroId::AXE, [450, 0]);
+    demo.cast("huskar_life_break", Target::Unit(axe));
+    demo.step(40);
+    demo.ear.order(Action::Attack(Target::Unit(axe)));
+    demo.ear.forget();
+    let mut throws = BTreeSet::new();
+    for _ in 0..90 {
+        demo.step(1);
+        if let Some(action) = demo.own().action
+            && action.phase == ActionPhase::AttackWindup
+        {
+            throws.insert(action.began);
+        }
+    }
+    let started = times(&demo.ear.heard, "Hero_Huskar.PreAttack");
+    let impacts = times(&demo.ear.heard, "Hero_Huskar.ProjectileImpact");
+    expect(
+        (
+            throws.len() > 2,
+            impacts > 2,
+            demo.ear.peak > LOUD_FLOOR,
+            started,
+        ),
+        Expected::contract(
+            "Huskar plays PreAttack once per throw even while health regeneration shifts attack speed",
+            (true, true, true, throws.len()),
+        ),
+    );
+
+    // Invoker's Wex shifts attack speed mid-swing in the same way.
+    let mut invoker = SoundDemo::open(HeroId::INVOKER);
+    let axe = invoker.spawn_foe(HeroId::AXE, [450, 0]);
+    invoker.cast("invoker_quas", Target::None);
+    invoker.cast("invoker_quas", Target::None);
+    invoker.cast("invoker_quas", Target::None);
+    invoker.step(6);
+    invoker.ear.order(Action::Attack(Target::Unit(axe)));
+    invoker.ear.forget();
+    let mut inv_throws = BTreeSet::new();
+    for tick in 0..90 {
+        if tick % 15 == 5 {
+            invoker.cast("invoker_wex", Target::None);
+        }
+        invoker.step(1);
+        if let Some(action) = invoker.own().action
+            && action.phase == ActionPhase::AttackWindup
+        {
+            inv_throws.insert(action.began);
+        }
+    }
+    let inv_attacks = times(&invoker.ear.heard, "Hero_Invoker.Attack");
+    let inv_impacts = times(&invoker.ear.heard, "Hero_Invoker.ProjectileImpact");
+    expect(
+        (
+            inv_throws.len() > 2,
+            inv_impacts > 2,
+            invoker.ear.peak > LOUD_FLOOR,
+            inv_attacks <= inv_throws.len() + 1,
+        ),
+        Expected::contract(
+            "Invoker changing attack speed via Wex does not replay attack sounds mid-swing",
+            (true, true, true, true),
+        ),
+    );
+}
+
+#[test]
+fn a_hero_answers_a_walk_with_a_word_and_a_living_portrait() {
+    let mut demo = SoundDemo::open(hero_id("riki"));
+    demo.ear.client.still_faces();
+    demo.step(300);
+    let from = demo.own().pos;
+    demo.ear.forget();
+    demo.ear.order(Action::Move(from + Vec2::from_ints(400, 0)));
+    let mut portrait_moved = false;
+    for _ in 0..45 {
+        demo.step(1);
+        portrait_moved |= demo.ear.lips[1];
+    }
+    let spoken = demo
+        .ear
+        .heard
+        .iter()
+        .filter(|(_, sound)| sound.key.role == SPEECH)
+        .count();
+    let moved = demo.own().pos != from;
+    expect(
+        (spoken, demo.ear.peak > LOUD_FLOOR, moved, portrait_moved),
+        Expected::contract(
+            "Riki answers one walk order with one word aloud, moves, and animates his portrait",
+            (1, true, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-022: killing Roshan plays Roshan.Death without DOTAMusic_Stinger.009"]
+fn roshan_falls_to_a_stinger_of_his_own() {
+    let on_map = |[x, y]: [i32; 2]| Vec2::from_ints(x + MIDDLE, y + MIDDLE);
+    let scratch = Scratch::new("roshan_stinger");
+    let path = scratch.join("match.drp");
+    let server = Server::match_cheats_recording(path.clone());
+    let mut players = server.playing([HeroId::SVEN, HeroId::AXE]);
+    let [own, other] = &mut players;
+    let setup = |seat: &mut MatchSeat, cheat: Cheat| {
+        let stamp = seat.frame().presented();
+        seat.act(Input::Play(stamp, Action::Setup(cheat)));
+    };
+    setup(own, Cheat::StartGame);
+    setup(own, Cheat::CreepSpawning { on: false });
+    let noon = CheatGameTime::new(150).expect("noon game time");
+    setup(own, Cheat::SetGameTime { seconds: noon });
+    setup(own, Cheat::Levels { count: 29 });
+    setup(own, Cheat::Teleport { at: on_map(PIT[1]) });
+    for _ in 0..60 {
+        MatchSeat::step(own, other);
+    }
+    let at_tick = own.frame().header().tick;
+    let boss = {
+        let frame = own.frame();
+        let mut units = frame.units().map(|u| u.observation());
+        units
+            .find(|u| u.kind == UnitKind::Roshan)
+            .expect("Roshan in the pit")
+            .id
+    };
+    for _ in 0..12 {
+        setup(
+            own,
+            Cheat::Damage {
+                target: Target::Unit(boss),
+                amount: CheatDamage::new(1000).expect("damage"),
+                kind: DamageKind::Pure,
+            },
+        );
+    }
+    for _ in 0..200 {
+        MatchSeat::step(own, other);
+    }
+    own.act(Input::Leave);
+    other.act(Input::EndTurn);
+    own.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+    drop(players);
+    drop(server);
+    let replay = std::fs::read(&path).expect("recorded match");
+
+    let (_, cache, pack) = roster_bundle();
+    let mut ear = Ear::before(Arc::clone(pack));
+    let at = ear.now();
+    ear.client
+        .open_recording(at, replay, Perspective::Team(Team::Radiant))
+        .expect("open recording");
+    ear.client
+        .mount_pack(at, Arc::clone(pack))
+        .expect("mount roster pack after opening recording");
+    let step_fetch = |ear: &mut Ear| {
+        let at = ear.now();
+        let (blocking, prefetch) = ear.client.desired_shard_requests_prioritized();
+        if !blocking.is_empty() || !prefetch.is_empty() {
+            for request in blocking.into_iter().chain(prefetch) {
+                let bundle = cache.load(pack, request).expect("load bundle");
+                ear.client.on_pack_ready(at, bundle).expect("publish");
+            }
+            ear.client.hydrate_pack(at);
+        }
+        ear.frame();
+    };
+    for _ in 0..3000 {
+        if ear.tick() >= at_tick {
+            break;
+        }
+        step_fetch(&mut ear);
+    }
+    ear.watch(Some(SlotId::of::<0>()));
+    ear.forget();
+    for _ in 0..160 {
+        step_fetch(&mut ear);
+    }
+    expect(
+        (
+            times(&ear.heard, "Roshan.Death") > 0,
+            ear.peak > LOUD_FLOOR,
+            times(&ear.heard, "DOTAMusic_Stinger.009"),
+        ),
+        Expected::contract(
+            "Roshan's death plays Roshan.Death aloud and triggers DOTAMusic_Stinger.009 once",
+            (true, true, 1),
+        ),
+    );
+}
+
+#[test]
+fn night_falls_dark_and_day_breaks_bright_each_with_its_own_sound() {
+    let mut stage = HeardScreen::in_demo(HeroId::SVEN);
+    stage.ticks(20);
+    let mean_brightness = |stage: &HeardScreen| -> f32 {
+        let values = stage.screen.brightness([200, 100, 880, 420]);
+        values.iter().sum::<f32>() / values.len() as f32
+    };
+    let day = mean_brightness(&stage);
+    stage.forget();
+    stage
+        .screen
+        .order(Action::Setup(Cheat::TimeOfDay { night: true }));
+    stage.ticks(240);
+    let night_sound = times(&stage.heard, "General.Night");
+    let night_loud = stage.peak > SKY_TURN_FLOOR;
+    let night = mean_brightness(&stage);
+
+    stage.forget();
+    stage
+        .screen
+        .order(Action::Setup(Cheat::TimeOfDay { night: false }));
+    stage.ticks(240);
+    let morning_sound = times(&stage.heard, "General.Morning");
+    let morning_loud = stage.peak > SKY_TURN_FLOOR;
+    let morning = mean_brightness(&stage);
+
+    expect(
+        (
+            night_sound,
+            night_loud,
+            morning_sound,
+            morning_loud,
+            night < day * 0.9,
+            morning > night * 1.1,
+        ),
+        Expected::contract(
+            "night darkens the scene with General.Night and day brightens it with General.Morning",
+            (1, true, 1, true, true, true),
+        ),
+    );
+}
+
+fn face_answer(hero: &str, prefix: &str) -> [usize; 3] {
+    let mut stage = HeardScreen::in_demo(hero_id(hero));
+    stage.screen.presenter.client_mut().still_faces();
+    stage.ticks(360);
+    stage.forget();
+    let to = stage.own().pos + Vec2::from_ints(300, 0);
+    stage.screen.order(Action::Move(to));
+    let mut most = 0usize;
+    let mut last = 0usize;
+    for _ in 0..200 {
+        stage.ticks(1);
+        let speaking = stage.screen.presenter.speaking();
+        most = most.max(speaking);
+        last = speaking;
+    }
+    expect(
+        (hero, stage.peak > LOUD_FLOOR),
+        Expected::contract("hero voice answer is audible", (hero, true)),
+    );
+    [stage.heard_prefix_count(prefix), most, last]
+}
+
+#[test]
+fn heroes_with_a_mouth_move_it_in_the_world_and_on_the_portrait_while_they_answer() {
+    let told = [
+        ("storm_spirit", "stormspirit_"),
+        ("spirit_breaker", "spirit_breaker_"),
+        ("techies", "techies_"),
+        ("spectre", "spectre_"),
+    ]
+    .map(|(hero, prefix)| face_answer(hero, prefix));
+    expect(
+        told,
+        Expected::contract(
+            "each hero speaks one line moving both world and portrait mouths, then rests",
+            [[1, 2, 0]; 4],
+        ),
+    );
+}
+
+#[test]
+fn heroes_with_a_mouth_move_it_while_they_answer_an_order() {
+    for (hero, prefix) in [
+        ("windrunner", "windrunner_wind_"),
+        ("winter_wyvern", "winter_wyvern_winwyv_"),
+        ("witch_doctor", "witchdoctor_wdoc_"),
+        ("skeleton_king", "skeleton_king_wraith_"),
+        ("zuus", "zuus_zuus_"),
+    ] {
+        let [lines, most, after] = face_answer(hero, prefix);
+        expect(
+            (hero, lines, most >= 2, after),
+            Expected::contract(
+                "each hero answers once, moves at least world and portrait faces, then rests",
+                (hero, 1, true, 0),
+            ),
+        );
+    }
+}
+
+#[test]
+fn io_answers_an_order_with_a_tone_and_no_face() {
+    expect(
+        face_answer("wisp", "wisp_"),
+        Expected::contract(
+            "Io answers once with a tone and zero moving faces",
+            [1, 0, 0],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-025: nothing binds wisp_talk or drives CP12 with Io's voice loudness"]
+fn io_flashes_as_it_speaks() {
+    let mut stage = HeardScreen::in_demo(hero_id("wisp"));
+    stage.ticks(360);
+    stage.forget();
+    let to = stage.own().pos + Vec2::from_ints(300, 0);
+    stage.screen.order(Action::Move(to));
+    let cp12 = CpIndex::new(12).expect("cp 12");
+    let mut drawn = 0u32;
+    let mut peak_cp12 = 0.0f32;
+    for _ in 0..90 {
+        stage.ticks(1);
+        drawn = drawn.max(stage.screen.drawn("wisp_talk"));
+        for effect in stage.screen.presenter.client().live_effects() {
+            if effect.tree.definition.path.contains("wisp_talk") {
+                peak_cp12 = peak_cp12.max(effect.points[cp12].pos.length());
+            }
+        }
+    }
+    expect(
+        (
+            stage.heard_prefix_count("wisp_move") > 0,
+            stage.peak > LOUD_FLOOR,
+            drawn > 0,
+            peak_cp12 > 0.0,
+        ),
+        Expected::contract(
+            "Io speaks aloud while wisp_talk is drawn and CP12 follows its voice loudness",
+            (true, true, true, true),
         ),
     );
 }
