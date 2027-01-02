@@ -139,3 +139,33 @@ fn resonant_pulse_brings_a_mote_back_from_the_enemy_it_strikes() {
         ),
     );
 }
+
+#[test]
+#[ignore = "red: GD-G24-048: Resonant Pulse draws no impact effect on the enemy it strikes"]
+fn resonant_pulse_shows_its_impact_on_the_enemy_it_strikes() {
+    let (mut duel, axe) = void_before_axe();
+    let before_hp = duel.read(axe, |unit| unit.hp);
+    duel.cast("void_spirit_resonant_pulse", Aim::Nobody);
+    let (mut pulse, mut impact, mut struck) = (0u32, 0u32, false);
+    for _ in 0..40 {
+        duel.ticks(1);
+        pulse = pulse.max(exact_drawn(&duel, "void_spirit_pulse"));
+        impact = impact.max(duel.screen.drawn("void_spirit_pulse_impact.vpcf"));
+        struck |= duel.read(axe, |unit| unit.hp) < before_hp;
+    }
+    duel.expect_heard(&[("Hero_VoidSpirit.Pulse.Cast", 1)]);
+    expect(
+        (pulse > 0, struck),
+        Expected::contract(
+            "Resonant Pulse radiates and strikes the enemy",
+            (true, true),
+        ),
+    );
+    expect(
+        impact > 0,
+        Expected::contract(
+            "Resonant Pulse draws its impact effect on the struck enemy",
+            true,
+        ),
+    );
+}
