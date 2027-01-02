@@ -1148,6 +1148,18 @@ class RedOpen(MockedCli):
         self.assertEqual(status, 1, told)
         self.assertIn("reported no result: scenarios::clock::ticks", told)
 
+    def test_a_harvest_clears_stale_closable_file_at_start_but_dry_run_does_not(self):
+        closable = self.root / "stale-closable.txt"
+        closable.write_text("STALE-1\n", encoding="utf-8")
+        status, told = self.red("--dry-run", "--write-closable", str(closable), rows=(self.NATIVE,))
+        self.assertEqual(status, 0, told)
+        self.assertEqual(closable.read_text(encoding="utf-8"), "STALE-1\n")
+
+        gone = red_ledger.RedEntry("RED-7", "OPEN", "hud", self.NATIVE.path, "scenarios::clock::gone", 2, "x")
+        status, told = self.red("--write-closable", str(closable), rows=(gone,))
+        self.assertEqual(status, 1, told)
+        self.assertEqual(closable.read_text(encoding="utf-8"), "")
+
     def test_write_closable_requires_red_open(self):
         done = self.run_cli("--write-closable", str(self.root / "out.txt"))
         self.assertEqual(done.returncode, 2)

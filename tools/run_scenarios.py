@@ -1456,11 +1456,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     total_ran = total_tests = 0
     try:
         if options.red_open:
+            if options.write_closable is not None:
+                options.write_closable.parent.mkdir(parents=True, exist_ok=True)
+                options.write_closable.write_text("", encoding="utf-8")
             rows = red_rows(options.red_parts, filters)
             if not rows:
-                if options.write_closable is not None:
-                    options.write_closable.parent.mkdir(parents=True, exist_ok=True)
-                    options.write_closable.write_text("", encoding="utf-8")
                 print("run-scenarios: no OPEN red ledger tests")
                 return 0
 

@@ -401,6 +401,13 @@ class WrittenLedger(CratesOfATest):
         errors = red_ledger.check_ledger(self.root, self.ledger)
         self.assertTrue(any("'GD-G01-002: no trail' has an id and no `red:`" in error for error in errors), errors)
 
+    def test_row_id_mismatch_with_mark_id_fails_check_and_unignore(self):
+        _write(self.root, self.FILE, '#[test]\n#[ignore = "red: GD-G01-777: different"]\nfn a_spark_is_drawn() {}\n')
+        self.write_ledger(f"GD-G01-001\tOPEN\tfx\t{self.FILE}\tscenarios::fx_rows::a_spark_is_drawn\t2\tdifferent")
+        errors = red_ledger.check_ledger(self.root, self.ledger)
+        self.assertTrue(any("disagrees with #[ignore] id GD-G01-777" in error for error in errors), errors)
+        self.assertIn("has #[ignore] id GD-G01-777", self.refused(red_ledger.unignore, ["GD-G01-001"]))
+
     def test_unignore_takes_off_just_those_marks_and_closes_their_rows(self):
         red_ledger.sync_ledger(self.root, self.ledger)
         red_ledger.unignore(["GD-G01-002"], self.root, self.ledger)

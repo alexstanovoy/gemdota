@@ -170,6 +170,8 @@ def _source_errors(entry: RedEntry, scan: Scan) -> list[str]:
     errors = []
     if entry.line > 0 and red.line != entry.line:
         errors.append(f"{row} ({entry.test}) records line {entry.line}, but #[ignore = \"red: ...\"] is on line {red.line}")
+    if (mark := _MARK_RE.search(red.reason)) is not None and mark["id"] != entry.entry_id:
+        errors.append(f"{row} ({entry.test}) disagrees with #[ignore] id {mark['id']} ({entry.path}:{red.line})")
     # The runners know a test by its crate and name alone, and would leave out its namesake in another target as well.
     errors += (f"{row} ({entry.test}) also names a test of {file}, which would not run either: rename one"
                for file in sorted(scan.files[entry.crate, entry.test] - {entry.path}))
@@ -272,7 +274,11 @@ def unignore(ids: Sequence[str], root: Path = ROOT, ledger_path: Path | None = N
     wrong += [f"{entry_id} is no OPEN row" for entry_id in ids if entry_id not in opened]
     scan, files = scan_tests(root).red(), {}
     due = [(entry, scan.get((entry.path, entry.test))) for entry in map(opened.get, ids) if entry is not None]
-    wrong += [f"{entry.entry_id}: {entry.test} has no RED `ignore`: run `sync` first" for entry, ignore in due if ignore is None]
+    for entry, ignore in due:
+        if ignore is None:
+            wrong.append(f"{entry.entry_id}: {entry.test} has no RED `ignore`: run `sync` first")
+        elif (mark := _MARK_RE.search(ignore.reason)) is not None and mark["id"] != entry.entry_id:
+            wrong.append(f"{entry.entry_id}: {entry.test} has #[ignore] id {mark['id']}: run `sync` first")
     for entry, ignore in sorted((each for each in due if each[1] is not None), key=lambda each: each[1].line, reverse=True):  # from below, so that no line moves
         text = files[entry.path] if entry.path in files else (root / entry.path).read_text(encoding="utf-8")
         if (kept := rust_source.without_ignore(text, ignore.line)) is None:
