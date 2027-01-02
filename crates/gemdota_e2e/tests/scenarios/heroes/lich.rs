@@ -1,11 +1,33 @@
 //! What Lich shows and sounds like.
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target, UnitView, Vec2};
+use gemdota_audio::{Book, Cast};
 use gemdota_present::capture::EffectSnapshot;
-use gemdota_testkit::{Expected, expect};
-use std::collections::BTreeMap;
+use gemdota_testkit::{Expected, Install, expect};
+use std::collections::{BTreeMap, BTreeSet};
 
 const ON_IT: f32 = 100.0;
+
+fn death_cries(script: &str) -> Vec<String> {
+    let install = Install::open();
+    let book =
+        Book::read(&mut |path: &str| install.read(path), script).expect("hero talker script");
+    let nobody = BTreeSet::new();
+    let class = book.classname.as_deref().expect("hero talker class");
+    let mut events = BTreeSet::new();
+    for line in book.candidates(Cast::Hero {
+        class,
+        targets: &nobody,
+        things: &nobody,
+    }) {
+        for event in line.events {
+            if event.contains("_death_") {
+                events.insert(event);
+            }
+        }
+    }
+    events.into_iter().collect()
+}
 
 fn against_axe(away: i32) -> Duel {
     let mut duel = Duel::against(HeroId::LICH, HeroId::AXE, [away, 0]);
@@ -31,10 +53,12 @@ fn apart(point: [f32; 3], unit: &UnitView) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapshot> {
+fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> (Vec<EffectSnapshot>, u32) {
     let mut seen: BTreeMap<(i64, usize), EffectSnapshot> = BTreeMap::new();
+    let mut whole = 0;
     for _ in 0..ticks {
         duel.ticks(1);
+        whole = whole.max(duel.screen.drawn_whole(file));
         let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
         for effect in duel.screen.effects(file) {
             let turn = turns.entry(effect.started_micros).or_default();
@@ -46,7 +70,7 @@ fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapsho
             }
         }
     }
-    seen.into_values().collect()
+    (seen.into_values().collect(), whole)
 }
 
 #[test]
@@ -60,8 +84,11 @@ fn each_beat_of_a_frost_shield_is_seen_and_heard() {
     duel.cast("lich_frost_shield", Aim::Friend);
     let mut shields: BTreeMap<(i64, usize), EffectSnapshot> = BTreeMap::new();
     let mut waves: BTreeMap<(i64, usize), EffectSnapshot> = BTreeMap::new();
+    let (mut shield_whole, mut wave_whole) = (0, 0);
     for _ in 0..195 {
         duel.ticks(1);
+        shield_whole = shield_whole.max(duel.screen.drawn_whole("/lich_ice_age.vpcf"));
+        wave_whole = wave_whole.max(duel.screen.drawn_whole("/lich_ice_age_dmg.vpcf"));
         for (file, map) in [
             ("/lich_ice_age.vpcf", &mut shields),
             ("/lich_ice_age_dmg.vpcf", &mut waves),
@@ -78,9 +105,10 @@ fn each_beat_of_a_frost_shield_is_seen_and_heard() {
             }
         }
     }
+    let shield_count = shields.values().filter(|fx| drawn(fx) > 0).count();
     expect(
-        shields.len(),
-        Expected::contract("one Frost Shield stands on the ally", 1),
+        (shield_count, shield_whole > 0),
+        Expected::contract("one Frost Shield renders whole on the ally", (1, true)),
     );
     expect(
         (
@@ -95,11 +123,12 @@ fn each_beat_of_a_frost_shield_is_seen_and_heard() {
         (
             beats,
             wave_count,
+            wave_whole > 0,
             (5..=6).contains(&beats) && (5..=6).contains(&wave_count),
         ),
         Expected::contract(
-            "five to six pulse beats are heard and draw a damage wave each second",
-            (beats, wave_count, true),
+            "five to six pulse beats are heard and draw a whole damage wave each second",
+            (beats, wave_count, true, true),
         ),
     );
 }
@@ -108,9 +137,16 @@ fn each_beat_of_a_frost_shield_is_seen_and_heard() {
 #[ignore = "red: GD-G11-004: Chain Frost ball flies unseen and impact sounds are missing"]
 fn each_blow_of_chain_frost_is_seen_and_heard() {
     let mut duel = against_axe(450);
+    let own = duel.own();
     let foe = duel.foe.expect("a foe");
-    let max_hp = duel.read(foe, |unit| unit.max_hp);
-    let creep_spot = duel.read(foe, |unit| unit.pos) + Vec2::from_ints(120, 0);
+    let caster = duel.read(own, |unit| unit.clone());
+    let enemy = duel.read(foe, |unit| unit.clone());
+    let mid = [
+        (caster.pos.x.to_f32() + enemy.pos.x.to_f32()) / 2.0,
+        (caster.pos.y.to_f32() + enemy.pos.y.to_f32()) / 2.0,
+    ];
+    let max_hp = enemy.max_hp;
+    let creep_spot = enemy.pos + Vec2::from_ints(120, 0);
     duel.cheat(Cheat::CreateCreeps {
         enemy: true,
         at: creep_spot,
@@ -118,11 +154,26 @@ fn each_blow_of_chain_frost_is_seen_and_heard() {
     duel.ticks(20);
     duel.screen.forget();
     duel.cast("lich_chain_frost", Aim::Foe);
-    let mut ball_drawn = 0;
+    let mut ball_halfway = false;
+    let mut blows_whole = 0;
     let mut blows: BTreeMap<(i64, usize), EffectSnapshot> = BTreeMap::new();
     for _ in 0..90 {
         duel.ticks(1);
-        ball_drawn = ball_drawn.max(duel.screen.drawn("/lich_chain_frost.vpcf"));
+        if duel.screen.drawn_whole("/lich_chain_frost.vpcf") > 0 {
+            ball_halfway |= duel
+                .screen
+                .effects("/lich_chain_frost.vpcf")
+                .iter()
+                .any(|fx| {
+                    let pos = fx.points[3];
+                    let d_mid = ((pos[0] - mid[0]).powi(2) + (pos[1] - mid[1]).powi(2)).sqrt();
+                    drawn(fx) > 0
+                        && apart(pos, &caster) > 100.0
+                        && apart(pos, &enemy) > 100.0
+                        && d_mid < 150.0
+                });
+        }
+        blows_whole = blows_whole.max(duel.screen.drawn_whole("/lich_chain_frost_frostbound.vpcf"));
         let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
         for effect in duel.screen.effects("/lich_chain_frost_frostbound.vpcf") {
             let turn = turns.entry(effect.started_micros).or_default();
@@ -134,9 +185,10 @@ fn each_blow_of_chain_frost_is_seen_and_heard() {
             }
         }
     }
+    let drawn_blows = blows.values().filter(|fx| drawn(fx) > 0).count();
     expect(
-        !blows.is_empty(),
-        Expected::contract("Chain Frost freezes whom it strikes", true),
+        (drawn_blows > 0, blows_whole > 0),
+        Expected::contract("Chain Frost freezes whom it strikes whole", (true, true)),
     );
     expect(
         duel.read(foe, |unit| unit.hp) < max_hp,
@@ -149,11 +201,11 @@ fn each_blow_of_chain_frost_is_seen_and_heard() {
         (
             hero_hits > 0,
             creep_hits > 0,
-            hero_hits + creep_hits >= blows.len(),
-            ball_drawn > 0,
+            hero_hits + creep_hits >= drawn_blows,
+            ball_halfway,
         ),
         Expected::contract(
-            "Chain Frost ball is drawn in flight and every hero and creep impact is heard",
+            "Chain Frost ball is drawn whole halfway to the victim and every hero and creep impact is heard",
             (true, true, true, true),
         ),
     );
@@ -166,15 +218,19 @@ fn frost_nova_bursts_on_its_target_where_it_is_heard() {
     let foe = duel.foe.expect("a foe");
     let enemy = duel.read(foe, |unit| unit.clone());
     duel.cast("lich_frost_nova", Aim::Foe);
-    let bursts = watch_started(&mut duel, "/lich_frost_nova.vpcf", 30);
+    let (bursts, burst_whole) = watch_started(&mut duel, "/lich_frost_nova.vpcf", 30);
+    let drawn_bursts: Vec<_> = bursts.into_iter().filter(|fx| drawn(fx) > 0).collect();
     duel.expect_heard(&[("Ability.FrostNova", 1)]);
-    expect(bursts.len(), Expected::contract("one Frost Nova burst", 1));
-    let burst_drawn = drawn(&bursts[0]);
+    expect(
+        (drawn_bursts.len(), burst_whole > 0),
+        Expected::contract("one Frost Nova burst renders whole", (1, true)),
+    );
+    let burst_drawn = drawn(&drawn_bursts[0]);
     expect(
         (burst_drawn, burst_drawn > 20),
         Expected::contract("Frost Nova draws its burst", (burst_drawn, true)),
     );
-    let off = apart(bursts[0].points[0], &enemy);
+    let off = apart(drawn_bursts[0].points[0], &enemy);
     expect(
         (off, off < ON_IT),
         Expected::contract("Frost Nova bursts on its target", (off, true)),
@@ -188,18 +244,15 @@ fn lich_is_seen_and_heard_to_shield_himself() {
     duel.ticks(3);
     duel.screen.forget();
     duel.cast("lich_frost_shield", Aim::Own);
-    let shields = watch_started(&mut duel, "/lich_ice_age.vpcf", 30);
+    let (shields, shield_whole) = watch_started(&mut duel, "/lich_ice_age.vpcf", 30);
+    let drawn_shields = shields.iter().filter(|fx| drawn(fx) > 0).count();
     expect(
         duel.screen.heard("General.Cancel"),
         Expected::contract("self-cast Frost Shield is not refused", 0),
     );
     expect(
-        shields.len(),
-        Expected::contract("Frost Shield is drawn on Lich", 1),
-    );
-    expect(
-        drawn(&shields[0]) > 0,
-        Expected::contract("Frost Shield draws particles", true),
+        (drawn_shields, shield_whole > 0),
+        Expected::contract("Frost Shield renders whole on Lich", (1, true)),
     );
     duel.expect_heard(&[("Hero_Lich.IceAge", 1)]);
 }
@@ -258,12 +311,15 @@ fn lich_is_seen_and_heard_to_gaze_at_an_enemy() {
     let foe = duel.foe.expect("a foe");
     let enemy = duel.read(foe, |unit| unit.clone());
     duel.cast("lich_sinister_gaze", Aim::Foe);
-    let gazes = watch_started(&mut duel, "/lich_gaze.vpcf", 18);
+    let (gazes, gaze_whole) = watch_started(&mut duel, "/lich_gaze.vpcf", 18);
     expect(
-        gazes
-            .iter()
-            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
-        Expected::contract("Sinister Gaze is drawn on the enemy", true),
+        (
+            gaze_whole > 0,
+            gazes
+                .iter()
+                .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
+        ),
+        Expected::contract("Sinister Gaze renders whole on the enemy", (true, true)),
     );
     expect(
         (
@@ -286,8 +342,12 @@ fn lich_is_seen_and_heard_to_gaze_at_an_enemy() {
         duel.screen.presenter.client().cast().active_corpse_count(),
         Expected::contract("Lich leaves a corpse on death", 1),
     );
+    let cries: usize = death_cries("scripts/talker/response_rules_lich.vrr")
+        .iter()
+        .map(|event| duel.screen.heard(event))
+        .sum();
     expect(
-        duel.screen.peak() > 0.05,
-        Expected::contract("Lich's death is heard aloud", true),
+        (duel.screen.peak() > 0.05, cries),
+        Expected::contract("Lich cries out once aloud on death", (true, 1)),
     );
 }
