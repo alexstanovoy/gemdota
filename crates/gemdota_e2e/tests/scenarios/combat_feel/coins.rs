@@ -341,3 +341,66 @@ fn coins_rise_over_the_map_around_them() {
         Expected::owner("heard every time, and never dropped", (vec![true; 3], 0)),
     );
 }
+
+#[test]
+#[ignore = "red: GD-G01-010: what the greed pays looks like any other gold"]
+fn what_greed_pays_has_coins_and_a_number_of_its_own() {
+    use super::super::{
+        duel::Duel,
+        hud_heroes::{expect_that, hero},
+    };
+    use dotaoss_proto::{Cheat, CheatHp, CheatVitals, Target, Vec2};
+    use gemdota_engine::api::Action;
+
+    let mut duel = Duel::against(hero("alchemist"), HeroId::AXE, [900, 0]);
+    let at = duel.read(duel.own(), |u| u.pos) + Vec2::from_ints(-250, 0);
+    duel.cheat(Cheat::CreateCreeps { enemy: true, at });
+    duel.ticks(5);
+    let creep = duel
+        .units(|u| {
+            u.template
+                .and_then(|t| t.key())
+                .is_some_and(|k| k.contains("creep_badguys_melee"))
+                .then_some(u.id)
+        })
+        .into_iter()
+        .next()
+        .expect("enemy melee creep");
+    duel.cheat(Cheat::SetVitals {
+        target: Target::Unit(creep),
+        vitals: CheatVitals::Hp(CheatHp::of::<10>()),
+    });
+    duel.screen.forget();
+    duel.screen.order(Action::Attack(Target::Unit(creep)));
+    let mut plain_coins = 0u32;
+    let mut greed_coins = 0u32;
+    let mut greed_gold = 0u32;
+    for _ in 0..48 {
+        duel.ticks(1);
+        plain_coins = plain_coins.max(duel.screen.drawn("generic_gameplay/lasthit_coins"));
+        greed_coins = greed_coins.max(duel.screen.drawn("alchemist_lasthit_coins"));
+        greed_gold = greed_gold.max(duel.screen.drawn("alchemist_lasthit_msg_gold"));
+    }
+    expect_that(
+        (
+            duel.screen.heard("General.Coins"),
+            plain_coins,
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("General.Coins") > 0 && plain_coins > 0 && duel.screen.peak() > 0.05,
+        "last-hitting a creep pays gold with coins",
+    );
+    expect(
+        [
+            ("alchemist_lasthit_coins.vpcf", greed_coins > 0),
+            ("alchemist_lasthit_msg_gold.vpcf", greed_gold > 0),
+        ],
+        Expected::contract(
+            "Greevil's Greed plays Alchemist's own bonus coins and gold floater",
+            [
+                ("alchemist_lasthit_coins.vpcf", true),
+                ("alchemist_lasthit_msg_gold.vpcf", true),
+            ],
+        ),
+    );
+}
