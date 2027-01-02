@@ -954,9 +954,27 @@ fn a_first_blood_is_told_and_called_out() {
     );
     expect_that(
         &rows,
-        rows.iter()
-            .any(|row| row.says.contains("right") || row.says.contains("first blood")),
-        "the feed tells of first blood",
+        rows.iter().any(|row| row.says.contains("right")),
+        "the combat feed row tells of first blood",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G19-044: the top banner does not announce who drew first blood"]
+fn a_first_blood_banner_tells_who_drew_first_blood() {
+    use super::hud_heroes::texts;
+    let _gpu = super::gpu_permit();
+    let (screen, _rows) = watch_chapter("first_blood", 60);
+    let hud_lines: Vec<String> = texts(screen.ui(), &[])
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    expect_that(
+        &hud_lines,
+        hud_lines
+            .iter()
+            .any(|line| line.contains("left drew first blood by killing right")),
+        "the top banner announces 'left drew first blood by killing right'",
     );
 }
 
@@ -1033,9 +1051,7 @@ fn a_side_that_kills_is_named_as_in_the_game() {
         .collect();
     expect_that(
         &feed_texts,
-        feed_texts
-            .iter()
-            .any(|t| t == "the dire" || t.contains("the dire")),
+        feed_texts.iter().any(|t| t == "the dire"),
         "a Dire creep kill calls the side 'The Dire'",
     );
     expect_that(

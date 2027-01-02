@@ -8,7 +8,7 @@ use super::{
 };
 use dotaoss_proto::{
     AbilityId, AbilitySlot, ActionPhase, Cheat, CheatHitDamage, ControlKind, DamageKind, DemoUnit,
-    HeroId, ModifierTicks, NeutralId, Target, Team, Vec2,
+    HeroId, ModifierTicks, NeutralId, SlotId, Target, Team, UnitKind, Vec2,
 };
 use gemdota_cooker::{inspect_replay, options_from_replay};
 use gemdota_engine::api::{Action, Input};
@@ -939,25 +939,90 @@ fn the_state_over_a_hero_is_written_as_in_the_stock_sheet() {
 #[test]
 #[ignore = "red: GD-G05-005: health that was just lost leaves no white trail"]
 fn health_just_lost_is_white_for_a_moment() {
-    let mut duel = Duel::against(HeroId::CRYSTAL_MAIDEN, HeroId::AXE, [350, 0]);
-    let foe = duel.foe.expect("foe");
-    duel.screen.order(Action::Attack(Target::Unit(foe)));
-    duel.ticks(20);
-    let own = duel.own();
-    duel.cheat(Cheat::Hit {
+    use super::roster_sweep::AudioWatch;
+    let _gpu = super::gpu_permit();
+    let mut screen = Screen::new(super::hud_heroes::roster_pack(), [1920, 1080]);
+    screen.play_demo(HeroId::CRYSTAL_MAIDEN);
+    let mut audio = AudioWatch::attach(&mut screen);
+    screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    audio.ticks(&mut screen, 2);
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    screen.order(Action::Setup(Cheat::Wtf { on: true }));
+    audio.ticks(&mut screen, 5);
+    let own_pos = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("own hero")
+        .observation()
+        .pos;
+    screen.order(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::AXE,
+        enemy: true,
+        at: own_pos + Vec2::from_ints(350, 0),
+    }));
+    audio.ticks(&mut screen, 10);
+    let (own, foe) = {
+        let snap = screen.presenter.match_snapshot(at(screen.now));
+        let frame = snap.frame.as_ref().expect("frame");
+        let own = frame.hero(SlotId::of::<0>()).expect("own").observation().id;
+        let foe = frame
+            .units()
+            .find(|u| {
+                u.observation().hero == Some(HeroId::AXE) && u.observation().team == Team::Dire
+            })
+            .expect("enemy Axe")
+            .observation()
+            .id;
+        (own, foe)
+    };
+    audio.forget(&mut screen);
+    screen.order(Action::Attack(Target::Unit(foe)));
+    audio.ticks(&mut screen, 20);
+    screen.order(Action::Setup(Cheat::Hit {
         target: Target::Unit(own),
         amount: CheatHitDamage::new(900).expect("damage"),
         kind: DamageKind::Pure,
         attributed: false,
-    });
-    duel.ticks(3);
-    let lost = duel.read(own, |u| u.max_hp.saturating_sub(u.hp));
+    }));
+    audio.ticks(&mut screen, 3);
+    let (hp, max_hp) = {
+        let snap = screen.presenter.match_snapshot(at(screen.now));
+        let obs = snap
+            .frame
+            .as_ref()
+            .expect("frame")
+            .hero(SlotId::of::<0>())
+            .expect("own")
+            .observation();
+        (obs.hp, obs.max_hp)
+    };
+    let lost = max_hp.saturating_sub(hp);
     expect_that(lost, lost > 500, "the hit removed over 500 health");
     expect_that(
-        duel.screen.peak(),
-        duel.screen.peak() > 0.05,
-        "combat audio is heard",
+        (audio.heard_prefix("hero_Crystal"), audio.peak),
+        audio.heard_prefix("hero_Crystal") > 0 && audio.peak > 0.05,
+        "Crystal Maiden's attack sound is heard aloud",
     );
+    let bar_width = screen
+        .presenter
+        .client()
+        .world_overlay()
+        .bars()
+        .expect("world bars")
+        .shown_plates()
+        .find(|p| p.kind == gemdota_ui::hud::PlateKind::OwnHero)
+        .map_or(0, |p| p.hp_bar.geometry.bounds().size[0].raw() / 64);
+    expect_that(
+        bar_width,
+        bar_width > 50,
+        "own overhead health bar has width",
+    );
+    let expected_trail =
+        ((f64::from(bar_width) * f64::from(lost)) / f64::from(max_hp.max(1))).round() as i32;
     let trail_width = |screen: &Screen| -> i32 {
         bar_panels(screen, "HPDamageBar")
             .into_iter()
@@ -965,35 +1030,70 @@ fn health_just_lost_is_white_for_a_moment() {
             .max()
             .unwrap_or(0)
     };
-    let immediate = trail_width(&duel.screen);
-    duel.ticks(60);
-    let later = trail_width(&duel.screen);
+    let immediate = trail_width(&screen);
+    audio.ticks(&mut screen, 60);
+    let later = trail_width(&screen);
     expect_that(
-        (immediate, later),
-        immediate > 10 && later == 0,
-        "HPDamageBar shows a white damage trail immediately after a hit and disappears later",
+        (immediate, expected_trail, bar_width, lost, max_hp, later),
+        immediate.abs_diff(expected_trail) <= 4 && later == 0,
+        "HPDamageBar matches the width of the health lost immediately after a hit and disappears later",
     );
 }
 
 #[test]
 fn a_stun_is_told_over_the_head_of_a_foe() {
-    let mut duel = Duel::against(HeroId::CRYSTAL_MAIDEN, HeroId::AXE, [350, 0]);
-    let foe = duel.foe.expect("foe");
-    duel.screen.order(Action::Attack(Target::Unit(foe)));
-    duel.cheat(Cheat::Control {
+    use super::roster_sweep::AudioWatch;
+    let _gpu = super::gpu_permit();
+    let mut screen = Screen::new(super::hud_heroes::roster_pack(), [1920, 1080]);
+    screen.play_demo(HeroId::CRYSTAL_MAIDEN);
+    let mut audio = AudioWatch::attach(&mut screen);
+    screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    audio.ticks(&mut screen, 2);
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    screen.order(Action::Setup(Cheat::Wtf { on: true }));
+    audio.ticks(&mut screen, 5);
+    let own_pos = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("own hero")
+        .observation()
+        .pos;
+    screen.order(Action::Setup(Cheat::CreateHero {
+        hero: HeroId::AXE,
+        enemy: true,
+        at: own_pos + Vec2::from_ints(350, 0),
+    }));
+    audio.ticks(&mut screen, 10);
+    let foe = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .units()
+        .find(|u| u.observation().hero == Some(HeroId::AXE) && u.observation().team == Team::Dire)
+        .expect("enemy Axe")
+        .observation()
+        .id;
+    audio.forget(&mut screen);
+    screen.order(Action::Attack(Target::Unit(foe)));
+    screen.order(Action::Setup(Cheat::Control {
         target: Target::Unit(foe),
         control: ControlKind::Stun,
         ticks: ModifierTicks::new(90).expect("ticks"),
-    });
-    duel.ticks(20);
+    }));
+    audio.ticks(&mut screen, 20);
     expect(
-        status_words(&duel.screen),
+        status_words(&screen),
         Expected::contract("a stunned enemy shows STUNNED", vec!["STUNNED".to_owned()]),
     );
     expect_that(
-        duel.screen.peak(),
-        duel.screen.peak() > 0.05,
-        "combat audio is heard",
+        (audio.heard_prefix("hero_Crystal"), audio.peak),
+        audio.heard_prefix("hero_Crystal") > 0 && audio.peak > 0.05,
+        "Crystal Maiden's attack sound is heard aloud",
     );
 }
 
@@ -1013,11 +1113,7 @@ fn a_town_portal_scroll_is_told_over_the_head_of_who_reads_it() {
             Some(ActionPhase::Channel),
         ),
     );
-    expect_that(
-        duel.screen.peak(),
-        duel.screen.peak() > 0.05,
-        "teleport channel is heard",
-    );
+    duel.expect_heard(&[("Portal.Loop_Disappear", 1)]);
     expect(
         status_words(&duel.screen),
         Expected::contract(
@@ -1138,13 +1234,14 @@ fn whom_an_echo_stomp_puts_to_sleep_is_called_asleep() {
 #[test]
 #[ignore = "red: GD-G08-014: the word over a bar is told for channels only, and his teleport is a wind-up"]
 fn furion_teleportation_is_told_over_his_bar() {
+    // Case 1: Nature's Prophet Teleportation (wind-up).
     let mut duel = Duel::alone(HeroId::FURION);
     duel.screen.forget();
     duel.cast("furion_teleportation", Aim::Ground([300, -300]));
-    let mut words = Vec::new();
+    let mut windup_words = Vec::new();
     for _ in 0..45 {
         duel.ticks(1);
-        words = status_words(&duel.screen);
+        windup_words = status_words(&duel.screen);
     }
     expect_that(
         (
@@ -1154,11 +1251,48 @@ fn furion_teleportation_is_told_over_his_bar() {
         duel.screen.heard("Hero_Furion.Teleport_Grow") > 0 && duel.screen.peak() > 0.05,
         "Teleportation is heard",
     );
+    drop(duel);
+
+    // Case 2: Town Portal Scroll channel.
+    let mut scroll = Duel::alone(HeroId::FURION);
+    scroll.give("item_tpscroll");
+    scroll.screen.forget();
+    scroll.cast("item_tpscroll", Aim::Ground([300, -2800]));
+    scroll.ticks(30);
+    scroll.expect_heard(&[("Portal.Loop_Disappear", 1)]);
+    let scroll_words = status_words(&scroll.screen);
+    drop(scroll);
+
+    // Case 3: Boots of Travel channel onto an allied creep (Boots of Travel upgrades TOWN_PORTAL).
+    let mut boots = Duel::alone(HeroId::FURION);
+    boots.give("item_travel_boots");
+    boots.give("item_tpscroll");
+    let creep_spot = boots.read(boots.own(), |u| u.pos) + Vec2::from_ints(1200, 0);
+    boots.cheat(Cheat::CreateCreeps {
+        enemy: false,
+        at: creep_spot,
+    });
+    boots.ticks(8);
+    let ally_creep = boots
+        .units(|u| (u.kind == UnitKind::CreepMelee && u.team == Team::Radiant).then_some(u.id))
+        .into_iter()
+        .next()
+        .expect("allied Radiant creep for Boots of Travel");
+    boots.screen.forget();
+    boots.screen.order(Action::Use(
+        dotaoss_proto::ItemSlot::TOWN_PORTAL,
+        Target::Unit(ally_creep),
+    ));
+    boots.ticks(30);
+    boots.expect_heard(&[("Portal.Loop_Disappear", 1)]);
+    let boots_words = status_words(&boots.screen);
+
+    let want = vec!["TELEPORTING".to_owned()];
     expect(
-        words,
+        (windup_words, scroll_words, boots_words),
         Expected::contract(
-            "Teleportation writes TELEPORTING over Nature's Prophet",
-            vec!["TELEPORTING".to_owned()],
+            "Teleportation wind-up, Town Portal Scroll, and Boots of Travel all write TELEPORTING over the bar",
+            (want.clone(), want.clone(), want),
         ),
     );
 }
@@ -1166,28 +1300,56 @@ fn furion_teleportation_is_told_over_his_bar() {
 #[test]
 #[ignore = "red: GD-G09-002: the bar over a spinning Juggernaut says DISARMED"]
 fn juggernaut_wears_no_word_over_his_head_while_he_spins() {
-    let mut duel = Duel::against(HeroId::JUGGERNAUT, HeroId::AXE, [900, 0]);
+    use super::roster_sweep::AudioWatch;
+    let _gpu = super::gpu_permit();
+    let mut screen = Screen::new(super::hud_heroes::roster_pack(), [1920, 1080]);
+    screen.play_demo(HeroId::JUGGERNAUT);
+    let mut audio = AudioWatch::attach(&mut screen);
+    screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    audio.ticks(&mut screen, 2);
+    screen.order(Action::Setup(Cheat::MaxAbilities));
+    screen.order(Action::Setup(Cheat::Wtf { on: true }));
+    audio.wait_quiet(&mut screen, 210);
     expect(
-        status_words(&duel.screen),
+        status_words(&screen),
         Expected::contract(
             "nobody has a status label before casting",
             Vec::<String>::new(),
         ),
     );
-    duel.cast("juggernaut_blade_fury", Aim::Nobody);
+    let slot = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("own")
+        .observation()
+        .abilities
+        .iter()
+        .position(|a| {
+            dotaoss_core::ability_def(a.id).is_some_and(|d| d.key == "juggernaut_blade_fury")
+        })
+        .expect("Blade Fury slot");
+    audio.forget(&mut screen);
+    screen.order(Action::Cast(
+        dotaoss_proto::AbilitySlot::new(slot as u8).expect("slot"),
+        Target::None,
+    ));
     let mut blades = 0u32;
     for _ in 0..30 {
-        duel.ticks(1);
-        blades = blades.max(duel.screen.drawn("juggernaut_blade_fury"));
+        audio.ticks(&mut screen, 1);
+        blades = blades.max(screen.drawn("juggernaut_blade_fury"));
     }
     expect_that(blades, blades > 20, "Blade Fury is drawn");
     expect_that(
-        duel.screen.peak(),
-        duel.screen.peak() > 0.05,
-        "Blade Fury is heard",
+        (audio.heard_prefix("juggernaut_jug"), audio.peak),
+        audio.heard_prefix("juggernaut_jug") > 0 && audio.peak > 0.05,
+        "Juggernaut's Blade Fury line is heard aloud",
     );
     expect(
-        status_words(&duel.screen),
+        status_words(&screen),
         Expected::contract(
             "Juggernaut wears no status word while spinning",
             Vec::<String>::new(),
@@ -1336,41 +1498,56 @@ fn sun_ray_does_not_call_phoenix_disarmed() {
 #[test]
 #[ignore = "red: GD-G19-015: nothing shows who killed the player: the stock panel is always collapsed"]
 fn whoever_killed_the_player_is_shown() {
-    let mut duel = Duel::against(HeroId::SILENCER, HeroId::PUDGE, [400, 0]);
-    duel.cheat(Cheat::Suicide);
-    duel.ticks(60);
-    expect_that(
-        duel.screen.peak(),
-        duel.screen.peak() > 0.05,
-        "the death is loud enough",
+    use super::roster_sweep::AudioWatch;
+    let _gpu = super::gpu_permit();
+    let mut screen = Screen::new(super::hud_heroes::roster_pack(), [1920, 1080]);
+    screen.play_demo(HeroId::SILENCER);
+    let mut audio = AudioWatch::attach(&mut screen);
+    screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+    screen.order(Action::Setup(Cheat::Levels { count: 29 }));
+    audio.ticks(&mut screen, 60);
+    audio.forget(&mut screen);
+    screen.order(Action::Setup(Cheat::Suicide));
+    audio.ticks(&mut screen, 60);
+    expect(
+        (
+            audio.heard_prefix("silencer_silen_death"),
+            audio.peak > 0.05,
+        ),
+        Expected::contract("Silencer's death voice is heard once aloud", (1, true)),
     );
-    let ui = duel.screen.ui();
-    let said: Vec<String> = texts(ui, &[])
-        .into_iter()
-        .map(|t| t.to_ascii_lowercase())
-        .collect();
-    let killcam_visible = ui
-        .resolve(ui.root(), "KillCam")
-        .is_ok_and(|id| ui.is_panel_shown(id));
-    let has_killer_portrait = ui.resolve(ui.root(), "KillCam").ok().is_some_and(|root| {
-        ui.descendants(root)
-            .expect("KillCam descendants")
-            .iter()
-            .any(|p| {
-                p.geometry.visible
-                    && (p.kind == "DOTAHeroImage"
-                        || p.name
-                            .as_deref()
-                            .is_some_and(|n| n.contains("Portrait") || n.contains("Hero")))
-            })
+    let ui = screen.ui();
+    let killcam_root = ui.resolve(ui.root(), "KillCam").ok();
+    let killcam_visible = killcam_root.is_some_and(|id| ui.is_panel_shown(id));
+    let killcam_said: Vec<String> = if killcam_visible {
+        texts(ui, &["KillCam"])
+            .into_iter()
+            .map(|t| t.to_ascii_lowercase())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let has_killer_portrait = killcam_root.is_some_and(|root| {
+        killcam_visible
+            && ui
+                .descendants(root)
+                .expect("KillCam descendants")
+                .iter()
+                .any(|p| {
+                    p.geometry.visible
+                        && (p.kind == "DOTAHeroImage"
+                            || p.name
+                                .as_deref()
+                                .is_some_and(|n| n.contains("Portrait") || n.contains("Hero")))
+                })
     });
     expect_that(
-        (&said, killcam_visible, has_killer_portrait),
-        said.iter().any(|t| t.contains("killed by"))
-            && said.iter().any(|t| t.contains("silencer"))
-            && killcam_visible
+        (&killcam_said, killcam_visible, has_killer_portrait),
+        killcam_visible
+            && killcam_said.iter().any(|t| t.contains("killed by"))
+            && killcam_said.iter().any(|t| t.contains("silencer"))
             && has_killer_portrait,
-        "the killcam shows who killed the player with their name and portrait",
+        "KillCam itself displays who killed the player with their name and portrait",
     );
 }
 
