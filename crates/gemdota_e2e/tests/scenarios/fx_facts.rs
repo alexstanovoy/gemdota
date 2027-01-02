@@ -621,39 +621,102 @@ fn the_creeps_of_a_camp_come_up_in_a_light() {
 }
 
 #[test]
-#[ignore = "red: GD-G21-024: Spectre and Spirit Breaker die without their own death effects"]
+#[ignore = "red: GD-G21-024: heroes with unique death effects do not draw them across the 17 filmed heroes"]
 fn spectre_and_spirit_breaker_die_each_in_an_effect_of_their_own() {
     use super::bodies::stage::Stage;
     use dotaoss_proto::HeroId;
+    use gemdota_engine::api::Action;
 
-    let mut own_stage = Stage::alone(HeroId::SPECTRE);
-    own_stage.cheat(Cheat::Suicide);
-    let own_film = own_stage.film_ticks(30);
-    own_stage.expect_heard(&[("Hero_Spectre.Death", 1)]);
+    // 1. Own hero death (Spectre): must draw its death effect without relying on teammate chime.
+    let mut missed: Vec<(&'static str, &'static str)> = Vec::new();
+    {
+        let mut own_stage = Stage::alone(HeroId::SPECTRE);
+        own_stage.cheat(Cheat::Suicide);
+        let own_film = own_stage.film_ticks(45);
+        own_stage.expect_heard(&[("Hero_Spectre.Death", 1)]);
+        if !own_film.saw("spectre_death.vpcf") {
+            missed.push(("npc_dota_hero_spectre", "spectre_death.vpcf"));
+        }
+    }
 
-    let mut foe_stage = Stage::against(HeroId::SVEN, HeroId::SPIRIT_BREAKER, [500, 0]);
-    let foe = foe_stage.foe().id;
-    foe_stage.cheat(Cheat::Destroy {
-        target: Target::Unit(foe),
-    });
-    let foe_film = foe_stage.film_ticks(30);
-    foe_stage.expect_aloud(0.05);
-
-    let missed: Vec<&str> = [
-        ("spectre_death.vpcf", own_film.saw("spectre_death.vpcf")),
+    // 2. Remaining 16 of the 17 filmed heroes with hero-specific death effects, slain as enemies.
+    const ENEMY_DEATHS: [(&str, &str, bool); 16] = [
+        ("npc_dota_hero_arc_warden", "arc_warden_death.vpcf", false),
+        ("npc_dota_hero_grimstroke", "grimstroke_death.vpcf", false),
+        ("npc_dota_hero_gyrocopter", "gyro_death.vpcf", false),
+        ("npc_dota_hero_lina", "lina_death.vpcf", false),
         (
-            "spirit_breaker_death.vpcf",
-            foe_film.saw("spirit_breaker_death.vpcf"),
+            "npc_dota_hero_phantom_lancer",
+            "phantom_lancer_death.vpcf",
+            false,
         ),
-    ]
-    .into_iter()
-    .filter_map(|(effect, drawn)| (!drawn).then_some(effect))
-    .collect();
+        ("npc_dota_hero_phoenix", "phoenix_death.vpcf", false),
+        (
+            "npc_dota_hero_spirit_breaker",
+            "spirit_breaker_death.vpcf",
+            false,
+        ),
+        ("npc_dota_hero_tiny", "tiny04_death.vpcf", false),
+        ("npc_dota_hero_invoker", "invoker_death.vpcf", false),
+        ("npc_dota_hero_wisp", "wisp_death.vpcf", false),
+        (
+            "npc_dota_hero_lycan",
+            "lycan_shapeshift_death_fwd.vpcf",
+            true,
+        ),
+        ("npc_dota_hero_nevermore", "nevermore_death.vpcf", false),
+        ("npc_dota_hero_terrorblade", "terrorblade_death.vpcf", false),
+        ("npc_dota_hero_shredder", "shredder_death.vpcf", false),
+        ("npc_dota_hero_winter_wyvern", "wyvern_death.vpcf", false),
+        (
+            "npc_dota_hero_skeleton_king",
+            "wraith_king_death.vpcf",
+            false,
+        ),
+    ];
+
+    for chunk in ENEMY_DEATHS.chunks(4) {
+        let mut stage = Stage::alone(HeroId::SVEN);
+        let own = stage.own().id;
+        let focus_at = stage.spot([300, 0]);
+        stage.focus(focus_at);
+        stage.ticks(10);
+        for &(hero_key, system, needs_wolf_form) in chunk {
+            let foe_id = stage.summon(hero_by(hero_key), true, [500, 0]);
+            if hero_key == "npc_dota_hero_tiny" || needs_wolf_form {
+                stage.cheat(Cheat::LevelBots { count: 29 });
+                stage.ticks(4);
+                stage.select(foe_id);
+                stage.order(Action::UnitCheat {
+                    cheat: Cheat::MaxAbilities,
+                    skip_own_hero: true,
+                });
+                stage.select(own);
+                stage.ticks(6);
+            }
+            if needs_wolf_form {
+                stage.cast_by(foe_id, "lycan_shapeshift", Target::None);
+                stage.ticks(60);
+            } else {
+                stage.ticks(15);
+            }
+            stage.forget();
+            stage.cheat(Cheat::Destroy {
+                target: Target::Unit(foe_id),
+            });
+            let film = stage.film_ticks(45);
+            if !film.saw(system) {
+                missed.push((hero_key, system));
+            }
+            stage.ticks(20);
+        }
+    }
+
     expect(
         missed,
         Expected::contract(
-            "both an own hero and an enemy hero draw their own death effects",
-            Vec::<&str>::new(),
+            "all 17 filmed heroes draw their own death particle system when slain",
+            Vec::<(&str, &str)>::new(),
         ),
     );
 }
@@ -872,10 +935,10 @@ fn each_familiar_bursts_out_of_the_ground_where_it_is_heard_to_be_summoned() {
         })
         .count();
     expect(
-        (far, bursts),
+        (!bursts.is_empty(), far, &bursts),
         Expected::contract(
             "each familiar has a summon burst within 60 units of where it spawns",
-            (0, Vec::new()),
+            (true, 0, &bursts),
         ),
     );
 }

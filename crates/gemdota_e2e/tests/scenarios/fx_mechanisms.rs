@@ -3085,41 +3085,6 @@ fn mech_roughness(picture: &[u8], stride_w: usize, [left, top, w, h]: [usize; 4]
     sum / ((w - 2) * h).max(1) as f64
 }
 
-fn mech_ring_lit(
-    stage: &super::bodies::stage::Stage,
-    before: &[u8],
-    spot: Vec2,
-    above: i64,
-    inner: i32,
-    outer: i32,
-) -> usize {
-    let [cx, cy] = stage.pixel_of(spot, above);
-    let [width, height] = stage.screen.size;
-    let now = stage.screen.picture();
-    let (inner_sq, outer_sq) = (inner * inner, outer * outer);
-    let y0 = (cy as i32 - outer).max(0) as u32;
-    let y1 = (cy as i32 + outer).min(height as i32) as u32;
-    let x0 = (cx as i32 - outer).max(0) as u32;
-    let x1 = (cx as i32 + outer).min(width as i32) as u32;
-    let mut lit = 0usize;
-    for y in y0..y1 {
-        for x in x0..x1 {
-            let dx = x as i32 - cx as i32;
-            let dy = y as i32 - cy as i32;
-            let d2 = dx * dx + dy * dy;
-            if d2 >= inner_sq && d2 < outer_sq {
-                let at = ((y * width + x) * 4) as usize;
-                let dr = i32::from(now[at]) - i32::from(before[at]);
-                let dg = i32::from(now[at + 1]) - i32::from(before[at + 1]);
-                if dr > 50 && dg > 50 {
-                    lit += 1;
-                }
-            }
-        }
-    }
-    lit
-}
-
 fn mech_model_draw_check(
     hero_key: &str,
     ability: &str,
@@ -3571,19 +3536,30 @@ fn solar_guardian_burns_in_gold_and_not_in_green() {
     stage.ticks(40);
     stage.forget();
     let is_neon = |[r, g, b]: [u8; 3]| g > 200 && r < 170 && b < 80;
+    let is_gold = |[r, g, b]: [u8; 3]| r > 180 && g > 110 && b < 100 && r > b + 90;
     let to = stage.unit(friend).pos;
-    let before = stage.colored_above(to, 0, 280, is_neon);
+    let before_green = stage.colored_above(to, 0, 280, is_neon);
+    let before_gold = stage.colored_above(to, 0, 280, is_gold);
     stage.cast("dawnbreaker_solar_guardian", Target::Pos(to));
-    stage.ticks(40);
+    let film = stage.film_ticks(40);
     stage.expect_heard(&[("Hero_Dawnbreaker.Solar_Guardian.Channel", 1)]);
     let green = stage
         .colored_above(to, 0, 280, is_neon)
-        .saturating_sub(before);
+        .saturating_sub(before_green);
+    let gold = stage
+        .colored_above(to, 0, 280, is_gold)
+        .saturating_sub(before_gold);
     expect(
-        (green < 500, green),
+        (
+            film.saw("dawnbreaker_solar_guardian_aoe"),
+            gold > 200,
+            green < 500,
+            gold,
+            green,
+        ),
         Expected::contract(
-            "Solar Guardian burns gold with fewer than 500 added neon-green pixels",
-            (true, green),
+            "Solar Guardian draws its AoE in golden fire (>200 added gold pixels) with fewer than 500 added neon-green pixels",
+            (true, true, true, gold, green),
         ),
     );
 }
@@ -3675,35 +3651,30 @@ fn the_rocks_of_a_fissure_sink_slowly_once_it_has_ended() {
     use dotaoss_proto::HeroId;
 
     let mut stage = Stage::alone(HeroId::EARTHSHAKER);
-    let check_spot = stage.spot([450, 0]);
-    let edges = |stage: &Stage| -> usize {
-        let [cx, cy] = stage.pixel_of(check_spot, 10);
-        let [width, height] = stage.screen.size;
-        let pic = stage.screen.picture();
-        let mut count = 0usize;
-        for y in cy.saturating_sub(75)..(cy + 75).min(height) {
-            for x in cx.saturating_sub(75)..(cx + 75).min(width.saturating_sub(1)) {
-                let at = ((y * width + x) * 4) as usize;
-                let next = pic.get(at + 5).copied().unwrap_or(0);
-                if pic[at + 1].abs_diff(next) > 28 {
-                    count += 1;
-                }
-            }
-        }
-        count
-    };
-    let bare = edges(&stage);
     let aim = stage.spot([700, 0]);
     stage.cast("earthshaker_fissure", Target::Pos(aim));
     stage.ticks(200);
-    let whole = edges(&stage);
+    let rocks_now = |stage: &Stage| -> Vec<[f32; 3]> {
+        stage
+            .screen
+            .presenter
+            .drawn_particle_model_positions("earthshaker_fissure.vpcf")
+            .into_iter()
+            .map(|(_, pos)| pos)
+            .collect()
+    };
+    let whole = rocks_now(&stage);
     expect(
-        (whole > 2 * bare, whole, bare),
+        (whole.len() >= 10, whole.len()),
         Expected::contract(
-            "Fissure rock models stand along the wall with over twice the ground edges",
-            (true, whole, bare),
+            "Fissure rock particle models stand along the wall",
+            (true, whole.len()),
         ),
     );
+    let mean_z = |pts: &[[f32; 3]]| -> f32 {
+        pts.iter().map(|p| p[2]).sum::<f32>() / pts.len().max(1) as f32
+    };
+    let standing_z = mean_z(&whole);
     let mut film = Film::default();
     let mut ended = false;
     for _ in 0..120 {
@@ -3719,17 +3690,20 @@ fn the_rocks_of_a_fissure_sink_slowly_once_it_has_ended() {
     );
     stage.ticks(27);
     stage.expect_aloud(0.05);
-    let left = edges(&stage);
+    let left = rocks_now(&stage);
+    let left_z = mean_z(&left);
     expect(
         (
-            left.saturating_sub(bare) > (whole - bare) / 2,
-            left,
-            whole,
-            bare,
+            left.len() > whole.len() / 2,
+            left_z < standing_z - 5.0,
+            left.len(),
+            whole.len(),
+            left_z,
+            standing_z,
         ),
         Expected::contract(
-            "more than half of the Fissure rock edges remain visible 0.9 s after ending",
-            (true, left, whole, bare),
+            "more than half of the Fissure rock models remain drawn and sinking 0.9 s after ending",
+            (true, true, left.len(), whole.len(), left_z, standing_z),
         ),
     );
 }
@@ -3782,7 +3756,6 @@ fn the_wisps_of_natures_attendants_fly_round_her() {
     use dotaoss_proto::HeroId;
 
     let mut stage = Stage::alone(HeroId::ENCHANTRESS);
-    let before = stage.screen.picture();
     stage.cast("enchantress_natures_attendants", Target::None);
     let film = stage.film_ticks(45);
     stage.expect_aloud(0.05);
@@ -3793,26 +3766,24 @@ fn the_wisps_of_natures_attendants_fly_round_her() {
         ),
         Expected::contract("Nature's Attendants starts and sounds", (true, true)),
     );
-    let mut most = 0usize;
-    let mut farthest_model = 0.0_f32;
     let own_pos = stage.own().pos;
-    for _ in 0..4 {
-        stage.ticks(10);
-        most = most.max(mech_ring_lit(&stage, &before, own_pos, 100, 75, 260));
-        for (_, [x, y, _]) in stage
-            .screen
-            .presenter
-            .drawn_particle_model_positions("enchantress_natures_attendants_heal.vpcf")
-        {
-            farthest_model =
-                farthest_model.max((x - own_pos.x.to_f32()).hypot(y - own_pos.y.to_f32()));
+    let [ox, oy] = [own_pos.x.to_f32(), own_pos.y.to_f32()];
+    let mut farthest_wisp = 0.0_f32;
+    for (sys, positions, _) in
+        stage.evaluate_live_particles("enchantress_natures_attendants_count14.vpcf", 120)
+    {
+        if !sys.contains("wisp") {
+            continue;
+        }
+        for [x, y, _] in positions {
+            farthest_wisp = farthest_wisp.max((x - ox).hypot(y - oy));
         }
     }
     expect(
-        (most > 60 || farthest_model > 200.0, most, farthest_model),
+        (farthest_wisp > 200.0, farthest_wisp),
         Expected::contract(
-            "wisps orbit away from Enchantress rather than staying stuck on her body",
-            (true, most, farthest_model),
+            "Nature's Attendants wisp particles orbit over 200 units away from Enchantress",
+            (true, farthest_wisp),
         ),
     );
 }
@@ -3847,25 +3818,43 @@ fn a_kobold_cup_ripples_without_glare() {
 }
 
 #[test]
-#[ignore = "red: GD-G08-016: animation-triggered cast particles like Grimstroke brush blur are omitted"]
+#[ignore = "red: GD-G08-016: animation-triggered cast particles like Grimstroke brush blur and Earthshaker totem blur are omitted"]
 fn grimstroke_brush_sweeps_as_he_strokes() {
     use super::bodies::stage::Stage;
     use dotaoss_proto::HeroId;
 
-    let mut stage = Stage::against(HeroId::GRIMSTROKE, HeroId::AXE, [450, 0]);
-    let aim = stage.spot([700, 0]);
-    stage.cast("grimstroke_dark_artistry", Target::Pos(aim));
-    let film = stage.film_ticks(50);
-    stage.expect_heard(&[("Hero_Grimstroke.DarkArtistry.Cast", 1)]);
+    let mut grim = Stage::against(HeroId::GRIMSTROKE, HeroId::AXE, [450, 0]);
+    let aim = grim.spot([700, 0]);
+    grim.cast("grimstroke_dark_artistry", Target::Pos(aim));
+    let grim_film = grim.film_ticks(50);
+    grim.expect_heard(&[("Hero_Grimstroke.DarkArtistry.Cast", 1)]);
     expect(
-        film.saw("grimstroke_cast2_ground"),
+        grim_film.saw("grimstroke_cast2_ground"),
         Expected::contract("Dark Artistry ink draws on the ground", true),
     );
+    drop(grim);
+
+    // Second row: Earthshaker's animation-started Enchant Totem swirl (`earthshaker_totem_blur`).
+    let mut shaker = Stage::against(HeroId::EARTHSHAKER, HeroId::AXE, [150, 0]);
+    let foe = Target::Unit(shaker.foe().id);
+    shaker.cast("earthshaker_enchant_totem", Target::None);
+    let mut shaker_film = shaker.film_ticks(20);
+    shaker.order(Action::Attack(foe));
+    shaker.record_ticks(35, &mut shaker_film);
+    shaker.expect_aloud(0.05);
     expect(
-        film.saw("grimstroke_cast2_brush_blur"),
+        shaker.heard("Hero_EarthShaker.Totem") > 0,
+        Expected::contract("Enchant Totem sounds when cast", true),
+    );
+
+    expect(
+        (
+            grim_film.saw("grimstroke_cast2_brush_blur"),
+            shaker_film.saw("earthshaker_totem_blur"),
+        ),
         Expected::contract(
-            "Grimstroke's cast animation sweeps grimstroke_cast2_brush_blur",
-            true,
+            "Grimstroke's cast sweeps grimstroke_cast2_brush_blur and Earthshaker's totem swing draws earthshaker_totem_blur",
+            (true, true),
         ),
     );
 }
@@ -4019,7 +4008,7 @@ fn an_echo_of_kez_runs_along_with_the_slash_that_is_heard() {
 #[test]
 #[ignore = "red: GD-G13-001: Arena of Blood walls draw but its scorched floor decal is missing"]
 fn mars_arena_of_blood_raises_its_ring_of_walls_and_is_heard_to_open() {
-    use super::bodies::stage::Stage;
+    use super::bodies::stage::{Film, Stage};
     use dotaoss_proto::HeroId;
 
     const ARENA_WALLS: usize = 14;
@@ -4037,11 +4026,12 @@ fn mars_arena_of_blood_raises_its_ring_of_walls_and_is_heard_to_open() {
     ];
     let before = stage.screen.picture();
     stage.cast("mars_arena_of_blood", Target::Pos(aim));
+    let mut film = Film::default();
     let mut max_walls = 0usize;
     let mut scorched = 0.0_f64;
     let root = "mars_arena_of_blood.vpcf";
     for _ in 0..60 {
-        stage.ticks(1);
+        stage.record_ticks(1, &mut film);
         let walls = stage
             .screen
             .presenter
@@ -4053,11 +4043,18 @@ fn mars_arena_of_blood_raises_its_ring_of_walls_and_is_heard_to_open() {
         scorched = scorched.max(mech_darkened_share(&stage, &before, floor_box));
     }
     stage.expect_heard(&[("Hero_Mars.ArenaOfBlood.Start", 1)]);
+    // Without the scorched floor decal, Arena walls and shadows alone darken ~0.133 of floor_box;
+    // the scorched floor decal darkens well over 0.35 of the interior ground.
     expect(
-        (max_walls, scorched > 0.15, scorched),
+        (
+            max_walls,
+            film.drawn_whole(root) > 0,
+            scorched > 0.35,
+            scorched,
+        ),
         Expected::contract(
-            "Arena of Blood raises all 14 colosseum walls and scorches the arena floor",
-            (ARENA_WALLS, true, scorched),
+            "Arena of Blood draws whole, raises all 14 colosseum walls, and scorches >35% of the arena floor",
+            (ARENA_WALLS, true, true, scorched),
         ),
     );
 }
@@ -4079,10 +4076,14 @@ fn mars_spear_leaves_its_smoke_behind_where_it_is_heard_to_fly() {
     stage.expect_heard(&[("Hero_Mars.Spear", 1)]);
     expect(
         (
-            film.saw_any_part("mars_spear_sparks"),
-            film.saw_any_part("mars_spear_smoke"),
+            film.drawn_whole("mars_spear.vpcf") > 0,
+            film.saw_any_part_whole("mars_spear_sparks"),
+            film.saw_any_part_whole("mars_spear_smoke"),
         ),
-        Expected::contract("Mars Spear draws both sparks and smoke trail", (true, true)),
+        Expected::contract(
+            "Mars Spear draws whole with both sparks and smoke trail",
+            (true, true, true),
+        ),
     );
 }
 
@@ -4150,11 +4151,12 @@ fn mirana_starfall_falls_from_the_sky_onto_the_foe_it_is_heard_to_hit() {
 }
 
 #[test]
-#[ignore = "red: GD-G14-004: ropes ignore m_bUseScalarForTextureCoordinate leaving radial spokes in The Calling"]
+#[ignore = "red: GD-G14-004: ropes ignore m_bUseScalarForTextureCoordinate leaving radial spokes in The Calling and Guardian Angel"]
 fn the_calling_is_heard_and_its_mist_has_no_spokes() {
     use super::bodies::stage::Stage;
     use dotaoss_proto::HeroId;
 
+    // 1. Muerta's The Calling mist: must draw visibly and stay smooth without spoke bands.
     let mut stage = Stage::alone(HeroId::MUERTA);
     let spot = stage.spot([350, 0]);
     stage.ticks(15);
@@ -4166,16 +4168,57 @@ fn the_calling_is_heard_and_its_mist_has_no_spokes() {
     let inside = [left, top, 180.min(width.saturating_sub(left)), 120];
     let before = stage.screen.picture();
     stage.cast("muerta_the_calling", Target::Pos(spot));
-    stage.ticks(60);
+    let calling_film = stage.film_ticks(60);
     let during = stage.screen.picture();
     stage.expect_heard(&[("Hero_Muerta.Revenants", 1)]);
+    let calling_changed = mech_changed_around(&stage, &before, spot, 0, 120);
     let bare = mech_roughness(&before, width, inside);
     let misty = mech_roughness(&during, width, inside);
+    drop(stage);
+
+    // 2. Omniknight's Guardian Angel ring: shares m_bUseScalarForTextureCoordinate ropes.
+    let mut omni = Stage::alone(mech_hero("npc_dota_hero_omniknight"));
+    let center = omni.own().pos;
+    omni.focus(center);
+    omni.ticks(10);
+    omni.forget();
+    let [ox, oy] = omni.pixel_of(center, 0).map(|v| v as usize);
+    let [ow, oh] = omni.screen.size.map(|s| s as usize);
+    let o_left = ox.saturating_sub(140);
+    let o_top = oy.saturating_sub(60);
+    let omni_box = [
+        o_left,
+        o_top,
+        280.min(ow.saturating_sub(o_left)),
+        140.min(oh.saturating_sub(o_top)),
+    ];
+    let omni_before = omni.screen.picture();
+    omni.cast("omniknight_guardian_angel", Target::None);
+    let omni_film = omni.film_ticks(20);
+    let omni_during = omni.screen.picture();
+    omni.expect_aloud(0.05);
+    let omni_changed = mech_changed_around(&omni, &omni_before, center, 0, 140);
+    let omni_bare = mech_roughness(&omni_before, ow, omni_box);
+    let omni_ring = mech_roughness(&omni_during, ow, omni_box);
+
     expect(
-        (misty < 1.3 * bare, bare, misty),
+        (
+            calling_film.saw("muerta_calling_aoe"),
+            calling_changed > 200,
+            misty < 1.3 * bare,
+            omni_film.saw("omniknight_guardian_angel_aura"),
+            omni_changed > 200,
+            omni_ring < 1.3 * omni_bare,
+            bare,
+            misty,
+            omni_bare,
+            omni_ring,
+        ),
         Expected::contract(
-            "The Calling mist stays smooth without high-frequency spoke bands",
-            (true, bare, misty),
+            "The Calling mist and Guardian Angel ring both draw visibly and stay smooth without radial spoke bands",
+            (
+                true, true, true, true, true, true, bare, misty, omni_bare, omni_ring,
+            ),
         ),
     );
 }
@@ -4204,10 +4247,10 @@ fn a_burrow_throws_clods_of_earth_behind_him() {
     expect(
         (
             stage.heard("Hero_NyxAssassin.Burrow.In") > 0,
-            film.saw("nyx_assassin_burrow.vpcf"),
+            film.drawn_whole("nyx_assassin_burrow.vpcf") > 0,
         ),
         Expected::contract(
-            "Nyx Burrow sounds and draws its burrow system",
+            "Nyx Burrow sounds and draws its burrow system whole",
             (true, true),
         ),
     );
@@ -4236,55 +4279,107 @@ fn a_burrow_throws_clods_of_earth_behind_him() {
     );
 }
 
-#[test]
-#[ignore = "red: GD-G15-020: Fortune's End swirl glows excessive crimson and turns into black smoke"]
-fn fortunes_end_leaves_a_dark_swirl_that_neither_glows_nor_smokes() {
+fn film_fortunes_end_at_medallion() -> (
+    super::bodies::stage::Stage,
+    super::bodies::stage::Film,
+    Vec2,
+) {
     use super::bodies::stage::Stage;
     use dotaoss_proto::HeroId;
 
-    let mut stage = Stage::against(mech_hero("npc_dota_hero_oracle"), HeroId::AXE, [400, 0]);
-    let foe = stage.foe().id;
-    let foe_pos = stage.foe().pos;
+    // Radiant mid-lane medallion on the full map (Valve [-3800, -3500] relative to map middle 9216).
+    const RADIANT_MEDALLION: [i32; 2] = [9216 - 3800, 9216 - 3500];
+    let mut stage = Stage::on_map(mech_hero("npc_dota_hero_oracle"));
+    let medallion = Vec2::from_ints(RADIANT_MEDALLION[0], RADIANT_MEDALLION[1]);
+    let oracle_at = medallion + Vec2::from_ints(-400, 0);
+    stage.cheat(Cheat::Teleport { at: oracle_at });
+    stage.ticks(5);
+    let foe = stage.summon(HeroId::AXE, true, [400, 0]);
+    stage.cheat(Cheat::LevelBots { count: 29 });
+    stage.ticks(20);
+    let foe_pos = stage.unit(foe).pos;
+    stage.focus(foe_pos);
+    stage.ticks(15);
+    stage.forget();
     stage.cast("oracle_fortunes_end", Target::Unit(foe));
     let mut film = stage.film_ticks(82);
     stage.order(Action::Hold);
     stage.record_ticks(38, &mut film);
-    let share_around = |stage: &Stage, pred: fn([i32; 3]) -> bool| -> usize {
-        let [cx, cy] = stage.pixel_of(foe_pos, 0).map(|v| v as usize);
-        let [width, height] = stage.screen.size.map(|s| s as usize);
-        let pic = stage.screen.picture();
-        let (mut all, mut hit) = (0usize, 0usize);
-        for row in cy.saturating_sub(110)..(cy + 110).min(height) {
-            for col in cx.saturating_sub(145)..(cx + 145).min(width) {
-                if col.abs_diff(cx) < 67 && row < cy + 30 {
-                    continue;
-                }
-                let at = (row * width + col) * 4;
-                let rgb = [0, 1, 2].map(|c| i32::from(pic[at + c]));
-                all += 1;
-                if pred(rgb) {
-                    hit += 1;
-                }
+    (stage, film, foe_pos)
+}
+
+fn fortunes_end_share_around(
+    stage: &super::bodies::stage::Stage,
+    foe_pos: Vec2,
+    pred: fn([i32; 3]) -> bool,
+) -> usize {
+    let [cx, cy] = stage.pixel_of(foe_pos, 0).map(|v| v as usize);
+    let [width, height] = stage.screen.size.map(|s| s as usize);
+    let pic = stage.screen.picture();
+    let (mut all, mut hit) = (0usize, 0usize);
+    for row in cy.saturating_sub(110)..(cy + 110).min(height) {
+        for col in cx.saturating_sub(145)..(cx + 145).min(width) {
+            if col.abs_diff(cx) < 67 && row < cy + 30 {
+                continue;
+            }
+            let at = (row * width + col) * 4;
+            let rgb = [0, 1, 2].map(|c| i32::from(pic[at + c]));
+            all += 1;
+            if pred(rgb) {
+                hit += 1;
             }
         }
-        100 * hit / all.max(1)
-    };
-    let crimson = share_around(&stage, |[r, g, b]| r - g.max(b) > 50);
-    stage.record_ticks(54, &mut film);
-    let black = share_around(&stage, |rgb| rgb.iter().all(|&c| c < 24));
+    }
+    100 * hit / all.max(1)
+}
+
+#[test]
+#[ignore = "red: GD-G15-020a: Fortune's End point 0 sits at feet instead of attach_hitloc so its decal glows crimson on the ground"]
+fn fortunes_end_leaves_a_dark_swirl_that_neither_glows_nor_smokes() {
+    let (stage, film, foe_pos) = film_fortunes_end_at_medallion();
+    let crimson = fortunes_end_share_around(&stage, foe_pos, |[r, g, b]| r - g.max(b) > 50);
     stage.expect_aloud(0.05);
     expect(
         (
             stage.heard("Hero_Oracle.FortunesEnd.Target") > 0,
-            film.saw("oracle_fortune_aoe.vpcf"),
+            film.drawn_whole("oracle_fortune_aoe.vpcf") > 0,
         ),
-        Expected::contract("Fortune's End hits with sound and AoE swirl", (true, true)),
+        Expected::contract(
+            "Fortune's End hits with sound and draws oracle_fortune_aoe whole",
+            (true, true),
+        ),
     );
     expect(
-        (crimson <= 4, black <= 4, crimson, black),
+        (crimson <= 4, crimson),
         Expected::contract(
-            "Fortune's End ground swirl stays <=4% crimson at 1s and <=4% black at 3s",
-            (true, true, crimson, black),
+            "Fortune's End ground swirl stays <=4% crimson at 1 s on the Radiant medallion",
+            (true, crimson),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G15-020b: unclamped ground decal falloff turns Fortune's End into black smoke at 3 s"]
+fn fortunes_end_leaves_a_dark_swirl_without_black_smoke() {
+    let (mut stage, mut film, foe_pos) = film_fortunes_end_at_medallion();
+    stage.record_ticks(54, &mut film);
+    let black = fortunes_end_share_around(&stage, foe_pos, |rgb| rgb.iter().all(|&c| c < 24));
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Oracle.FortunesEnd.Target") > 0,
+            film.drawn_whole("oracle_fortune_aoe.vpcf") > 0,
+        ),
+        Expected::contract(
+            "Fortune's End hits with sound and draws oracle_fortune_aoe whole",
+            (true, true),
+        ),
+    );
+    expect(
+        (black <= 4, black),
+        Expected::contract(
+            "Fortune's End ground swirl stays <=4% black at 3 s on the Radiant medallion",
+            (true, black),
         ),
     );
 }
@@ -4309,10 +4404,10 @@ fn the_glow_of_a_guardian_angel_is_round() {
     expect(
         (
             stage.heard("Hero_Omniknight.GuardianAngel.Cast") > 0,
-            film.saw("omniknight_guardian_angel_aura.vpcf"),
+            film.drawn_whole("omniknight_guardian_angel_aura.vpcf") > 0,
         ),
         Expected::contract(
-            "Guardian Angel cast sounds and draws its aura",
+            "Guardian Angel cast sounds and draws its aura whole",
             (true, true),
         ),
     );
@@ -4338,50 +4433,157 @@ fn the_glow_of_a_guardian_angel_is_round() {
 }
 
 #[test]
-#[ignore = "red: GD-G16-029: a debuff effect on a foe restarts when its caster dies"]
+#[ignore = "red: GD-G16-029: a debuff effect on a foe restarts when its caster leaves sight, returns, or dies"]
 fn what_is_put_on_a_foe_goes_on_through_the_death_of_who_did_it() {
-    use super::bodies::stage::Stage;
-    use dotaoss_proto::HeroId;
+    use super::bodies::stage::{DirectStage, Stage};
+    use dotaoss_proto::{AbilitySlot, HeroId, Order, RulePreset, Team};
 
     const DEBUFF: &str = "phantom_assassin_stifling_dagger_debuff.vpcf";
-    let mut stage = Stage::against(
-        mech_hero("npc_dota_hero_phantom_assassin"),
-        HeroId::AXE,
-        [600, 0],
+    let pa_hero = mech_hero("npc_dota_hero_phantom_assassin");
+    // Real two-sided match on the full Dota map with fog of war: Radiant Axe (seat 0) views Dire PA
+    // (seat 1) cast Stifling Dagger on Axe, then PA teleports into Dire fog, returns to mid, and dies.
+    let mut direct = DirectStage::new(
+        dotaoss_core::DOTA_ID,
+        RulePreset::Default,
+        false,
+        &[HeroId::AXE, pa_hero],
     );
-    let foe = stage.foe().id;
-    stage.cast("phantom_assassin_stifling_dagger", Target::Unit(foe));
-    stage.ticks(45);
-    expect(
-        stage.heard("Hero_PhantomAssassin.Dagger.Target"),
-        Expected::contract("Stifling Dagger hits Axe once", 1),
-    );
-    let before_started: Vec<i64> = stage
-        .effects(DEBUFF)
+    direct.cheat(0, None, Cheat::StartGame);
+    direct.cheat(0, None, Cheat::CreepSpawning { on: false });
+    direct.step_ticks(2, None);
+    direct.cheat(0, None, Cheat::Levels { count: 24 });
+    direct.cheat(1, None, Cheat::Levels { count: 24 });
+    direct.step_ticks(2, None);
+    direct.cheat(0, None, Cheat::MaxAbilities);
+    direct.cheat(1, None, Cheat::MaxAbilities);
+    direct.step_ticks(2, None);
+    let mid = Vec2::from_ints(9216, 9216);
+    let pa_near = Vec2::from_ints(9216 + 400, 9216);
+    let pa_fog = Vec2::from_ints(9216 + 5000, 9216 + 5000);
+    direct.cheat(0, None, Cheat::Teleport { at: mid });
+    direct.cheat(1, None, Cheat::Teleport { at: pa_near });
+    direct.step_ticks(20, None);
+    direct.stage.focus(mid);
+    direct.step_ticks(6, None);
+
+    // Radiant-side ID for PA (to check fog-of-war visibility in Radiant's view).
+    let pa_rad = direct
+        .stage
+        .units()
         .into_iter()
-        .map(|fx| fx.started_micros)
-        .collect();
+        .find(|u| u.hero == Some(pa_hero) && u.team == Team::Dire)
+        .expect("Dire PA visible to Radiant at mid")
+        .id;
+    // Dire-side IDs for PA and Axe (seat 1 orders use Dire's projected entity IDs).
+    let pa_dire = direct
+        .seat1_units
+        .iter()
+        .find(|u| u.hero == Some(pa_hero) && u.team == Team::Dire)
+        .expect("PA in Dire view")
+        .clone();
+    let axe_dire_id = direct
+        .seat1_units
+        .iter()
+        .find(|u| u.hero == Some(HeroId::AXE) && u.team == Team::Radiant)
+        .expect("Axe visible to Dire at mid")
+        .id;
+    let dagger_slot = pa_dire
+        .abilities
+        .iter()
+        .position(|ab| ab.id.key() == Some("phantom_assassin_stifling_dagger"))
+        .expect("PA has Stifling Dagger");
+    let slot = AbilitySlot::new(dagger_slot as u8).expect("valid slot");
+
+    direct.stage.forget();
+    direct.order(
+        1,
+        Some(pa_dire.id),
+        Order::Cast {
+            slot,
+            target: Target::Unit(axe_dire_id),
+        },
+    );
+    let mut struck = false;
+    for _ in 0..45 {
+        direct.step_ticks(1, None);
+        if direct.stage.heard("Hero_PhantomAssassin.Dagger.Target") > 0
+            && !direct.stage.effects(DEBUFF).is_empty()
+        {
+            struck = true;
+            break;
+        }
+    }
     expect(
-        !before_started.is_empty(),
+        (
+            struck,
+            direct.stage.heard("Hero_PhantomAssassin.Dagger.Target"),
+        ),
         Expected::contract(
-            "Stifling Dagger debuff is active on Axe before PA dies",
-            true,
+            "Stifling Dagger hits Axe once and starts its debuff",
+            (true, 1),
         ),
     );
-    stage.forget();
-    stage.cheat(Cheat::Suicide);
-    stage.ticks(8);
-    stage.expect_aloud(0.05);
-    let after_started: Vec<i64> = stage
-        .effects(DEBUFF)
-        .into_iter()
-        .map(|fx| fx.started_micros)
-        .collect();
+    let started = |stage: &Stage| -> Vec<i64> {
+        stage
+            .effects(DEBUFF)
+            .into_iter()
+            .map(|fx| fx.started_micros)
+            .collect()
+    };
+    let before_started = started(&direct.stage);
+
+    // 1. PA teleports deep into Dire fog of war -> leaves Radiant sight.
+    direct.cheat(1, None, Cheat::Teleport { at: pa_fog });
+    let mut pa_hidden = false;
+    for _ in 0..60 {
+        direct.step_ticks(1, None);
+        if !direct.stage.units().iter().any(|u| u.id == pa_rad) {
+            pa_hidden = true;
+            break;
+        }
+    }
+    let while_hidden = started(&direct.stage);
+
+    // 2. PA teleports back to mid -> returns to Radiant sight.
+    direct.cheat(1, None, Cheat::Teleport { at: pa_near });
+    let mut pa_back = false;
+    for _ in 0..20 {
+        direct.step_ticks(1, None);
+        if direct
+            .stage
+            .units()
+            .iter()
+            .any(|u| u.hero == Some(pa_hero) && u.team == Team::Dire)
+        {
+            pa_back = true;
+            break;
+        }
+    }
+    let when_back = started(&direct.stage);
+
+    // 3. PA dies in sight.
+    direct.stage.forget();
+    direct.cheat(1, None, Cheat::Suicide);
+    direct.step_ticks(10, None);
+    direct.stage.expect_aloud(0.05);
+    let after_death = started(&direct.stage);
+
     expect(
-        after_started,
+        (pa_hidden, pa_back),
         Expected::contract(
-            "Stifling Dagger debuff keeps running with the same start time when PA dies",
-            before_started,
+            "Phantom Assassin leaves Radiant sight and returns before dying",
+            (true, true),
+        ),
+    );
+    expect(
+        (while_hidden, when_back, after_death),
+        Expected::contract(
+            "Stifling Dagger debuff keeps running with the same start time when PA leaves sight, returns, and dies",
+            (
+                before_started.clone(),
+                before_started.clone(),
+                before_started,
+            ),
         ),
     );
 }
@@ -4417,10 +4619,11 @@ fn pudge_dismember_is_heard_and_spills_blood() {
 #[ignore = "red: GD-G17-047: Aghanim's Scepter light goes out after three seconds instead of staying while held"]
 fn the_light_of_the_scepter_stays_with_who_has_it() {
     use super::bodies::stage::Stage;
+    use dotaoss_proto::ItemSlot;
 
     let mut stage = Stage::alone(mech_hero("npc_dota_hero_queenofpain"));
     stage.forget();
-    stage.cheat(Cheat::ToggleUpgrade { scepter: true });
+    stage.give("item_ultimate_scepter");
     let initial = stage.film_ticks(30);
     stage.expect_aloud(0.05);
     expect(
@@ -4435,8 +4638,20 @@ fn the_light_of_the_scepter_stays_with_who_has_it() {
     expect(
         later.saw("scepter_aura"),
         Expected::contract(
-            "Scepter aura stays visible ten seconds later while held",
+            "Scepter aura stays visible ten seconds later while held in main inventory",
             true,
+        ),
+    );
+    // Moving the Scepter into the backpack removes the active upgrade and its ring.
+    let scepter_slot = item_slot_of(&stage.own(), "item_ultimate_scepter");
+    stage.order(Action::MoveItem(scepter_slot, ItemSlot::of::<6>()));
+    stage.ticks(15);
+    let backpacked = stage.film_ticks(20);
+    expect(
+        backpacked.saw("scepter_aura"),
+        Expected::contract(
+            "Scepter aura goes away when the Scepter is moved into the backpack",
+            false,
         ),
     );
 }
@@ -4741,26 +4956,31 @@ fn the_swarm_has_its_small_beetles() {
 #[test]
 #[ignore = "red: GD-G24-027: Shukuchi trail begins with a sharp step instead of fading smoothly"]
 fn the_trail_of_shukuchi_fades_out_behind_him() {
-    use super::bodies::stage::Stage;
+    use super::bodies::stage::{Film, Stage};
 
     let mut stage = Stage::alone(mech_hero("npc_dota_hero_weaver"));
     let start_pos = stage.own().pos;
     stage.cast("weaver_shukuchi", Target::None);
-    stage.ticks(8);
+    let mut film = Film::default();
+    stage.record_ticks(8, &mut film);
     let dest = stage.spot([700, 0]);
     stage.order(Action::Move(dest));
-    stage.ticks(14);
+    stage.record_ticks(14, &mut film);
     let running = stage.screen.picture();
     stage.expect_heard(&[("Hero_Weaver.Shukuchi", 1)]);
     stage.ticks(90);
     let gone = stage.screen.picture();
     let [sx, sy] = stage.pixel_of(start_pos, 0).map(|v| v as usize);
     let [width, height] = stage.screen.size.map(|s| s as usize);
-    let x0 = sx.saturating_sub(90);
+    // Measure only the opening 12 columns where the Shukuchi trail begins at `start_pos`
+    // (`sx - 10 .. sx + 2`). Without Shukuchi cast, Weaver's walking body has already moved far
+    // to the right (`sx + 76`) so these 12 columns are 0; with Shukuchi cast, the trail opens
+    // with a sharp step inside this exact 12-column window.
+    let x0 = sx.saturating_sub(10);
+    let head_len = 12usize.min(width.saturating_sub(x0));
     let y0 = sy.saturating_sub(52);
     let y1 = (sy + 38).min(height);
-    let full_len = 255usize.min(width.saturating_sub(x0));
-    let profile: Vec<i32> = (0..full_len)
+    let profile: Vec<i32> = (0..head_len)
         .map(|dx| {
             let x = x0 + dx;
             (y0..y1)
@@ -4773,19 +4993,22 @@ fn the_trail_of_shukuchi_fades_out_behind_him() {
         .collect();
     let most = profile.iter().copied().max().unwrap_or(0);
     expect(
-        most > 200,
-        Expected::contract("Shukuchi leaves a visible trail behind Weaver", true),
+        (film.saw("weaver_shukuchi"), most > 200, most),
+        Expected::contract(
+            "Shukuchi draws its trail effect and leaves a visible trail in the opening 12 columns",
+            (true, true, most),
+        ),
     );
     let steepest = profile
-        .windows(6)
-        .map(|w| (w[5] - w[0]).abs())
+        .windows(4)
+        .map(|w| (w[3] - w[0]).abs())
         .max()
         .unwrap_or(0);
     expect(
-        (3 * steepest < most, steepest, most),
+        (3 * steepest < most, steepest, most, &profile),
         Expected::contract(
-            "the Shukuchi trail fades smoothly without a hard step or dark blades",
-            (true, steepest, most),
+            "the Shukuchi trail opening 12 columns fade smoothly without a hard step",
+            (true, steepest, most, &profile),
         ),
     );
 }
