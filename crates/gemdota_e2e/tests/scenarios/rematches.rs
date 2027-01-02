@@ -285,21 +285,53 @@ mod chromium {
         told.as_u64().expect("a number of bytes")
     }
 
+    /// Where the HUD menu button and the in-match disconnect button sit at `SCREEN`.
+    fn leave_buttons(pack: &std::path::Path) -> [[u32; 2]; 2] {
+        let mut screen = Screen::with_menu(pack, SCREEN);
+        screen.play_demo(hero(HEROES[0]));
+        let dashboard = screen.middle_of(&["DashboardButton"]);
+        screen.click(&["DashboardButton"], 10);
+        let disconnect = screen.middle_of(&["DisconnectButton"]);
+        [dashboard, disconnect]
+    }
+
+    /// Waits for `condition` on `page`, reporting console and page errors if it never arrives.
+    fn wait_for(page: &mut PlayedPage, condition: &str, what: &'static str) {
+        if let Err(err) = page.wait_for(condition) {
+            let errors = page.errors().unwrap_or_default();
+            let warnings = page
+                .eval("window.__gemdotaCanvasSpy?.consoleWarnings ?? []")
+                .ok();
+            hold(what, false, (err.to_string(), errors, warnings));
+        }
+    }
+
     /// Plays the demo of a hero, and tells what is held once it is left.
-    fn try_out(page: &mut PlayedPage, key: &str) -> [u64; 2] {
+    fn try_out(
+        page: &mut PlayedPage,
+        key: &str,
+        [dashboard, disconnect]: [[u32; 2]; 2],
+    ) -> [u64; 2] {
         page.eval(&format!("window.__client.launch_demo('{key}', {NOW})"))
             .expect("start the demo");
-        page.wait_for(&format!(
-            "window.__client.phase() === 'Playing' && window.__client.is_screen_ready()
-                && {STATUS}.blocking_pending === 0"
-        ))
-        .expect("the demo is on");
+        wait_for(
+            page,
+            &format!(
+                "window.__client.phase() === 'Playing' && window.__client.is_screen_ready()
+                    && {STATUS}.blocking_pending === 0"
+            ),
+            "the demo is on",
+        );
         page.frames(30).expect("draw it");
         let on = held(page);
-        page.eval(&format!("window.__client.disconnect({NOW})"))
-            .expect("leave");
-        page.wait_for("window.__client.phase() === 'Offline'")
-            .expect("the menu is back");
+        page.click(dashboard).expect("open the menu over the match");
+        page.frames(10).expect("draw the menu over the match");
+        page.click(disconnect).expect("leave the demo");
+        wait_for(
+            page,
+            "window.__client.phase() === 'Offline'",
+            "the menu is back",
+        );
         page.frames(30).expect("draw the menu");
         [on, held(page)]
     }
@@ -313,11 +345,14 @@ mod chromium {
         let heroes = &HEROES[..4];
         let pack = rematch_pack_dir(native_harness());
         let _gpu = gpu_permit();
+        let leave = leave_buttons(pack);
         let mut page = PlayedPage::open(pack, "", SCREEN).expect("open the menu");
         let rounds: [Vec<[u64; 2]>; ROUNDS] = std::array::from_fn(|_| {
-            let demos = heroes.iter().map(|key| try_out(&mut page, key));
+            let demos = heroes.iter().map(|key| try_out(&mut page, key, leave));
             demos.collect()
         });
+        let errors = page.errors().expect("read the console");
+        hold("without an error", errors.is_empty(), errors);
         let [_, second, third] = &rounds;
         let both = second.iter().flatten().zip(third.iter().flatten());
         let is_alike = both
@@ -331,7 +366,5 @@ mod chromium {
             refused.as_u64() == Some(0),
             refused,
         );
-        let errors = page.errors().expect("read the console");
-        hold("without an error", errors.is_empty(), errors);
     }
 }

@@ -1417,9 +1417,45 @@ async function driveToMatch(client, loader, sim) {
     return { popIn, peakBytes, steady };
 }
 
+function parseButton(params, key) {
+    const raw = params.get(key);
+    if (!raw) throw new Error(`missing button query param: ${key}`);
+    const parts = raw.split(",").map(Number);
+    if (parts.length !== 2 || parts.some((n) => !Number.isFinite(n))) {
+        throw new Error(`invalid button query param ${key}=${raw}`);
+    }
+    return parts;
+}
+
+function clickButton(client, loader, sim, [x, y]) {
+    for (const kind of [0, 1, 2]) {
+        sim.ms += 16;
+        client.pointer_event(toMicros(sim.ms), kind, x, y, false);
+    }
+    loader.pumpNeeded(false);
+    sim.ms += 16;
+    client.present(toMicros(sim.ms));
+}
+
+function leaveToMenu(client, loader, sim, dashboardBtn, disconnectBtn) {
+    clickButton(client, loader, sim, dashboardBtn);
+    clickButton(client, loader, sim, disconnectBtn);
+    if (client.phase() !== "Offline") {
+        throw new Error(`leaving match stayed in phase ${client.phase()}`);
+    }
+    for (let i = 0; i < 3; i++) {
+        loader.pumpNeeded(false);
+        sim.ms += 16;
+        client.present(toMicros(sim.ms));
+    }
+}
+
 (async () => {
     try {
         await init();
+        const params = new URLSearchParams(window.location.search);
+        const dashboardBtn = parseButton(params, "dash");
+        const disconnectBtn = parseButton(params, "disc");
         const canvas = document.getElementById("c");
         const sim = { ms: 0 };
         const client = WebClient.open_menu(0n);
@@ -1434,25 +1470,13 @@ async function driveToMatch(client, loader, sim) {
         const demo1 = await driveToMatch(client, loader, sim);
 
         // 2. Demo -> Menu -> Practice (Lina on full Dota map; evicts Demo map & hero blobs).
-        sim.ms += 16;
-        client.disconnect(toMicros(sim.ms));
-        for (let i = 0; i < 3; i++) {
-            loader.pumpNeeded(false);
-            sim.ms += 16;
-            client.present(toMicros(sim.ms));
-        }
+        leaveToMenu(client, loader, sim, dashboardBtn, disconnectBtn);
         sim.ms += 16;
         client.launch_practice("lina", toMicros(sim.ms));
         const practice = await driveToMatch(client, loader, sim);
 
         // 3. Practice -> Menu -> Demo (Shadow Fiend) re-entry after eviction.
-        sim.ms += 16;
-        client.disconnect(toMicros(sim.ms));
-        for (let i = 0; i < 3; i++) {
-            loader.pumpNeeded(false);
-            sim.ms += 16;
-            client.present(toMicros(sim.ms));
-        }
+        leaveToMenu(client, loader, sim, dashboardBtn, disconnectBtn);
         sim.ms += 16;
         client.launch_demo("nevermore", toMicros(sim.ms));
         const demo2 = await driveToMatch(client, loader, sim);
@@ -2456,6 +2480,92 @@ fn run_missing_audio_case(ctx: &EndUserCaseCtx<'_>) -> Result<MissingAudioCase, 
     outcome.map_err(|e| CaptureError::Web(format!("{e}\nchromium stderr:\n{stderr}")))
 }
 
+fn panel_center(ui: &gemdota_ui::Ui, name: &str) -> Result<[u32; 2], CaptureError> {
+    let id = ui
+        .resolve(ui.root(), name)
+        .map_err(|e| CaptureError::Web(format!("resolve {name}: {e}")))?;
+    let panel = ui
+        .panel(id)
+        .map_err(|e| CaptureError::Web(format!("panel {name}: {e}")))?;
+    let phys = ui.viewport().physical(panel.geometry.bounds());
+    Ok([
+        ((i64::from(phys[0].raw()) + i64::from(phys[2].raw()) / 2) / 64).max(0) as u32,
+        ((i64::from(phys[1].raw()) + i64::from(phys[3].raw()) / 2) / 64).max(0) as u32,
+    ])
+}
+
+/// Locate `#DashboardButton` in the match HUD and `#DisconnectButton` in the in-match Dashboard
+/// overlay on pure CPU so browser lifecycle checks leave matches as a player does.
+fn leave_button_centers(
+    pack_dir: &Path,
+    viewport: [u32; 2],
+) -> Result<[[u32; 2]; 2], CaptureError> {
+    let cache = gemdota_assets::Cache::new(pack_dir);
+    let pack = Arc::new(
+        cache
+            .open_current()
+            .map_err(|e| CaptureError::Web(format!("open pack for button layout: {e}")))?,
+    );
+    let at = |nanos| {
+        gemdota_engine::api::Clock::new(crate::Manual { nanos })
+            .now()
+            .expect("manual clock")
+    };
+    let mut client = gemdota_present::Client::new(gemdota_feed::Match::network(), at(0), viewport);
+    client
+        .mount_pack(at(0), Arc::clone(&pack))
+        .map_err(|e| CaptureError::Web(format!("mount pack for button layout: {e}")))?;
+    let pump = |client: &mut gemdota_present::Client, now| -> Result<(), CaptureError> {
+        for _ in 0..32 {
+            let reqs = client.desired_shard_requests();
+            if reqs.is_empty() {
+                break;
+            }
+            for req in reqs {
+                let comp = cache
+                    .load(&pack, req)
+                    .map_err(|e| CaptureError::Web(format!("load shard: {e}")))?;
+                client
+                    .on_pack_ready(now, comp)
+                    .map_err(|e| CaptureError::Web(format!("publish shard: {e}")))?;
+            }
+            client.hydrate_pack(now);
+        }
+        Ok(())
+    };
+    pump(&mut client, at(1_000_000))?;
+    client
+        .launch_demo(at(16_000_000), dotaoss_proto::HeroId::SHADOW_FIEND)
+        .map_err(|e| CaptureError::Web(format!("launch demo for button layout: {e}")))?;
+    pump(&mut client, at(32_000_000))?;
+    let _ = client
+        .try_commit_pending_transition(at(48_000_000), true)
+        .map_err(|e| CaptureError::Web(format!("commit demo for button layout: {e}")))?;
+    client
+        .advance_frame(at(64_000_000))
+        .map_err(|e| CaptureError::Web(format!("advance demo for button layout: {e}")))?;
+    let _ = client
+        .prepare_frame(at(64_000_000))
+        .map_err(|e| CaptureError::Web(format!("prepare demo for button layout: {e}")))?;
+    let dashboard = {
+        let ui = client
+            .active_ui()
+            .ok_or_else(|| CaptureError::Web("missing match HUD UI".into()))?;
+        panel_center(ui, "DashboardButton")?
+    };
+    client.open_dashboard_over_match(at(80_000_000));
+    let _ = client
+        .prepare_frame(at(80_000_000))
+        .map_err(|e| CaptureError::Web(format!("prepare dashboard overlay: {e}")))?;
+    let disconnect = {
+        let ui = client
+            .active_ui()
+            .ok_or_else(|| CaptureError::Web("missing dashboard overlay UI".into()))?;
+        panel_center(ui, "DisconnectButton")?
+    };
+    Ok([dashboard, disconnect])
+}
+
 /// Run real headless Chromium WebGPU multi-transition residency lifecycle E2E check:
 /// `Menu -> Demo(nevermore) -> Menu -> Practice(lina, Dota map) -> Menu -> Demo(nevermore)`
 /// proving `Assets::release_blobs()`, bounded LRU eviction, clean re-entry, 0 pop-in,
@@ -2464,13 +2574,15 @@ pub fn run_end_user_web_lifecycle_check(
     pack_dir: &Path,
 ) -> Result<EndUserWebLifecycleReport, CaptureError> {
     let pkg_dir = resolve_web_pkg()?;
+    let [[dash_x, dash_y], [disc_x, disc_y]] = leave_button_centers(pack_dir, [1280, 720])?;
+    let query = format!("?dash={dash_x},{dash_y}&disc={disc_x},{disc_y}");
     let ctx = EndUserCaseCtx {
         pack_dir,
         pkg_dir: &pkg_dir,
         menu_blob_rel: "",
         replay_bytes: &[],
     };
-    let result = run_one_end_user_case(&ctx, EndUserFaultMode::LifecycleCycle, "", |evs| {
+    let result = run_one_end_user_case(&ctx, EndUserFaultMode::LifecycleCycle, &query, |evs| {
         !evs.is_empty()
     })?;
     let (_, raw_json) = result.events.last().ok_or_else(|| {

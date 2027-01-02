@@ -2298,7 +2298,7 @@ mod chromium {
         expect(
             (
                 report.ok,
-                report.error.is_none(),
+                report.error.as_deref(),
                 demo1_dropped,
                 practice_dropped,
                 steady_bounded,
@@ -2308,7 +2308,7 @@ mod chromium {
             ),
             Expected::contract(
                 "Headless Chromium WebGPU Menu -> Demo -> Menu -> Practice -> Menu -> Demo drops >40% CPU RAM on Demo 1 (with creeps halted) and >50% on Practice and Demo 2 via Assets::release_blobs(), keeps steady RAM bounded across map switch & re-entry, 0 pop-in, 1 GpuScene init, and 0 residency failures",
-                (true, true, true, true, true, 0_u32, 1_u64, 0_u64),
+                (true, None, true, true, true, 0_u32, 1_u64, 0_u64),
             ),
         );
     }
