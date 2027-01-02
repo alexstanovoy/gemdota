@@ -167,15 +167,13 @@ fn ringmaster_wheel_is_seen_to_roll_and_to_stand() {
 #[ignore = "red: GD-G18-009: the dagger of Impalement Arts flies unseen"]
 fn ringmaster_dagger_is_seen_to_fly() {
     let mut duel = against_axe();
-    let foe = duel.foe.expect("a foe");
     let before = duel.screen.picture();
     duel.cast("ringmaster_impalement", Aim::Ground([300, 0]));
     let (mut flies, mut bleed) = (false, false);
     for _ in 0..45 {
         duel.ticks(1);
         flies |= duel.screen.drawn("ringmaster_wheel_dagger") > 0;
-        bleed |= duel.screen.drawn("ringmaster_dagger_target_bleed") > 0
-            || bears(&duel, foe, "modifier_ringmaster_impalement_bleed");
+        bleed |= duel.screen.drawn("ringmaster_dagger_target_bleed") > 0;
     }
     let diff = changed(&before, &duel.screen.picture());
     expect(
@@ -258,7 +256,7 @@ fn ringmaster_whip_cracks_over_all_it_frightens() {
         Expected::contract("the whip is seen and heard", (true, true, true)),
     );
     let width = radius.expect("the whip is seen to crack");
-    let in_range = width >= min_radius * 0.95 && width <= max_radius * 1.05;
+    let in_range = (min_radius..=max_radius).contains(&width);
     expect(
         (width, min_radius, max_radius, in_range),
         Expected::contract(
