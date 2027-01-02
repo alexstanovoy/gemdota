@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 import csv
 from dataclasses import asdict, dataclass, field, replace
 import functools
@@ -80,10 +80,11 @@ class Scan:
         return {key: test.ignore for key, test in self.tests.items() if test.ignore is not None and test.ignore.is_red}
 
 
-def scan_tests(root: Path = ROOT) -> Scan:
+def scan_tests(root: Path = ROOT, overrides: Mapping[str, str] | None = None) -> Scan:
     """Reads `crates/` target by target, as cargo does, and then each source that no target has, so that no RED test goes unseen."""
     scan = Scan()
-    read = functools.cache(functools.partial(rust_source.read, root))
+    edited = overrides or {}
+    read = functools.cache(lambda file: rust_source.parse(edited[file]) if file in edited else rust_source.read(root, file))
     seen: dict[str, rust_source.Source] = {}
     for crate in sorted(path.relative_to(root).as_posix() for path in root.glob("crates/*") if path.is_dir()):
         for entry in rust_source.target_roots(root, crate):
@@ -225,9 +226,9 @@ def _area_of(file: str, test: str) -> str | None:
     return next(iter(scenario_index.MODULE_AREAS.get(parts[1], ())), None) if len(parts) >= 2 else None
 
 
-def sync_ledger(root: Path = ROOT, ledger_path: Path | None = None) -> list[RedEntry]:
-    """Writes the ledger as the sources have it and returns its rows, or refuses and leaves it alone where they do not say enough."""
-    path, scan = _ledger_of(root, ledger_path), scan_tests(root)
+def _synced_rows(root: Path, path: Path, overrides: Mapping[str, str] | None = None) -> list[RedEntry]:
+    """Computes and validates the synced ledger rows against the candidate tree without writing any file."""
+    scan = scan_tests(root, overrides)
     rows: dict[str, RedEntry] = {}
     wrong: list[str] = [f"{file}:{line}: #[ignore = \"red: ...\"] {detail}" for file, line, detail in sorted(scan.strays)]
     for (file, test), ignore in sorted(scan.red().items()):
@@ -252,13 +253,21 @@ def sync_ledger(root: Path = ROOT, ledger_path: Path | None = None) -> list[RedE
             rows[entry.entry_id] = replace(entry, status="CLOSED", line=test.line)
     if wrong:
         raise ValueError("\n".join(wrong))
-    _write(path, rows.values())
     return sorted(rows.values(), key=lambda entry: entry.entry_id)
+
+
+def sync_ledger(root: Path = ROOT, ledger_path: Path | None = None) -> list[RedEntry]:
+    """Writes the ledger as the sources have it and returns its rows, or refuses and leaves it alone where they do not say enough."""
+    path = _ledger_of(root, ledger_path)
+    rows = _synced_rows(root, path)
+    _write(path, rows)
+    return rows
 
 
 def unignore(ids: Sequence[str], root: Path = ROOT, ledger_path: Path | None = None) -> list[RedEntry]:
     """Takes the RED `ignore` off the tests of these OPEN rows and closes the rows. Changes nothing if one of them cannot be closed."""
-    opened = {entry.entry_id: entry for entry in parse_entries(_ledger_of(root, ledger_path)) if entry.status == "OPEN"}
+    path = _ledger_of(root, ledger_path)
+    opened = {entry.entry_id: entry for entry in parse_entries(path) if entry.status == "OPEN"}
     wrong = [f"{entry_id} is told {count} times" for entry_id, count in Counter(ids).items() if count > 1]
     wrong += [f"{entry_id} is no OPEN row" for entry_id in ids if entry_id not in opened]
     scan, files = scan_tests(root).red(), {}
@@ -272,9 +281,11 @@ def unignore(ids: Sequence[str], root: Path = ROOT, ledger_path: Path | None = N
             files[entry.path] = kept
     if wrong:
         raise ValueError("\n".join(wrong))
+    rows = _synced_rows(root, path, overrides=files)
     for file, text in files.items():
         (root / file).write_text(text, encoding="utf-8")
-    return sync_ledger(root, ledger_path)
+    _write(path, rows)
+    return rows
 
 
 def open_red_matches_test(test_name: str, crate: str, entries: Sequence[RedEntry]) -> bool:

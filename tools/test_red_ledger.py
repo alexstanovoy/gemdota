@@ -430,6 +430,55 @@ class WrittenLedger(CratesOfATest):
         red_ledger.sync_ledger(self.root, self.ledger)
         self.assertIn("take the `ignore` at", self.refused(red_ledger.unignore, ["GD-G01-001"]))
 
+    def test_unignore_is_all_or_none_when_closing_sync_refuses(self):
+        other = "crates/gemdota_e2e/tests/scenarios/spells.rs"
+        red_a = '#[test]\n#[ignore = "red: GD-G01-001: no spark"]\nfn a_spark_is_drawn() {}\n'
+        row_open = f"GD-G01-001\tOPEN\tfx\t{self.FILE}\tscenarios::fx_rows::a_spark_is_drawn\t2\tno spark"
+        cases = (
+            (
+                "missing test for a CLOSED row",
+                red_a,
+                (row_open, f"GD-G01-009\tCLOSED\tfx\t{self.FILE}\tscenarios::fx_rows::gone\t2\tfolded"),
+                {},
+                "GD-G01-009 names a test that is gone",
+            ),
+            (
+                "another red mark without an ID",
+                red_a + '#[test]\n#[ignore = "red: no id yet"]\nfn unmarked_second() {}\n',
+                (row_open,),
+                {},
+                "has no id",
+            ),
+            (
+                "id ignore without red: in another file",
+                red_a,
+                (row_open,),
+                {other: '#[test]\n#[ignore = "GD-G22-001: why"]\nfn other_test() {}\n'},
+                "has an id and no `red:`",
+            ),
+        )
+        ids_file = self.root / "closable.txt"
+        ids_file.write_text("GD-G01-001\n", encoding="utf-8")
+        for label, src, rows, extra, expected_err in cases:
+            with self.subTest(label):
+                other_path = self.root / other
+                other_path.unlink(missing_ok=True)
+                _write(self.root, self.FILE, src)
+                for rel, text in extra.items():
+                    _write(self.root, rel, text)
+                self.write_ledger(*rows)
+                watched = [self.source, self.ledger, *(self.root / rel for rel in extra)]
+                before = {p: (p.read_text(encoding="utf-8"), p.stat().st_mtime_ns) for p in watched}
+
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    status = red_ledger.main(["--root", str(self.root), "--ledger", str(self.ledger), "unignore", "--ids-file", str(ids_file)])
+
+                self.assertNotEqual(status, 0)
+                self.assertIn(expected_err, err.getvalue())
+                after = {p: (p.read_text(encoding="utf-8"), p.stat().st_mtime_ns) for p in watched}
+                self.assertEqual(after, before, f"files were modified on refused unignore ({label})")
+
     def test_cli_sync_and_unignore_ids_file_roundtrip(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
