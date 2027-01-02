@@ -1904,3 +1904,245 @@ fn native_dota_7029_overhead_healthbars_match_plate_geometry_and_statuses() {
         ),
     );
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+fn overhead_statuses(screen: &super::screen::Screen) -> Vec<String> {
+    let bars = screen
+        .presenter
+        .client()
+        .world_overlay()
+        .bars()
+        .expect("world bars");
+    let ui = bars.ui();
+    ui.descendants(ui.root())
+        .expect("world bar panels")
+        .iter()
+        .filter(|p| p.geometry.visible && p.name.as_deref() == Some("StatusLabel"))
+        .filter_map(|p| p.text.as_deref().map(str::trim))
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G11-014: whom Lich gazes at is called silenced and not hypnotized"]
+fn whom_lich_gazes_at_is_called_hypnotized() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::expect_that,
+    };
+    let mut duel = Duel::against(HeroId::LICH, HeroId::AXE, [450, 0]);
+    duel.screen.forget();
+    duel.cast("lich_sinister_gaze", Aim::Foe);
+    let mut gaze_drawn = 0;
+    for _ in 0..20 {
+        duel.ticks(1);
+        gaze_drawn = gaze_drawn.max(duel.screen.drawn("lich_gaze"));
+    }
+    expect_that(gaze_drawn, gaze_drawn > 0, "Sinister Gaze beam is drawn");
+    expect_that(
+        (
+            duel.screen.heard("Hero_Lich.SinisterGaze.Target"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Lich.SinisterGaze.Target") > 0 && duel.screen.peak() > 0.05,
+        "Sinister Gaze is heard on the enemy",
+    );
+    let states = overhead_statuses(&duel.screen);
+    let has = |word: &str| states.iter().any(|s| s.eq_ignore_ascii_case(word));
+    expect_that(&states, has("channeling"), "Lich displays CHANNELING");
+    expect_that(
+        &states,
+        has("hypnotized"),
+        "the gazed enemy displays HYPNOTIZED instead of SILENCED",
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G12-014: STUNNED is written over Lycan while he turns into a wolf"]
+fn nothing_is_written_over_lycan_while_he_becomes_a_wolf() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+    };
+    let mut duel = Duel::against(hero("lycan"), HeroId::AXE, [500, 0]);
+    duel.screen.forget();
+    duel.cast("lycan_shapeshift", Aim::Nobody);
+    duel.ticks(20);
+    let during = overhead_statuses(&duel.screen);
+    expect_that(
+        (
+            duel.screen.heard("Hero_Lycan.Shapeshift.Cast"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Lycan.Shapeshift.Cast") > 0 && duel.screen.peak() > 0.05,
+        "Shapeshift cast is heard",
+    );
+    duel.ticks(40);
+    let after = overhead_statuses(&duel.screen);
+    expect(
+        (after, during),
+        Expected::contract(
+            "no overhead status word appears over Lycan during or after Shapeshift",
+            (Vec::<String>::new(), Vec::<String>::new()),
+        ),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G14-001: DISARMED comes before ETHEREAL in the order of states over a bar"]
+fn ghost_shroud_is_heard_and_says_ethereal_over_its_caster() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::expect_that,
+    };
+    let mut duel = Duel::alone(HeroId::NECROPHOS);
+    let before = duel.screen.picture();
+    duel.screen.forget();
+    duel.cast("necrolyte_ghost_shroud", Aim::Nobody);
+    duel.ticks(15);
+    let during = duel.screen.picture();
+    duel.expect_heard(&[("Hero_Necrolyte.SpiritForm.Cast", 1)]);
+    expect(
+        before != during,
+        Expected::contract("Ghost Shroud changes the rendered scene", true),
+    );
+    let lower: Vec<String> = overhead_statuses(&duel.screen)
+        .into_iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    expect_that(
+        &lower,
+        !lower.iter().any(|s| s == "disarmed") && lower.iter().any(|s| s == "ethereal"),
+        "Ghost Shroud displays ETHEREAL rather than DISARMED",
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G15-041: who digs himself in is called rooted"]
+fn nyx_assassin_is_not_called_rooted_in_his_burrow() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+    };
+    use dotaoss_proto::{ControlKind, ModifierTicks, Target};
+    let mut duel = Duel::against(hero("nyx_assassin"), HeroId::AXE, [500, 0]);
+    let foe = duel.foe.expect("enemy Axe");
+    duel.cheat(Cheat::ToggleUpgrade { scepter: true });
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(foe),
+        control: ControlKind::Root,
+        ticks: ModifierTicks::new(180).expect("ticks"),
+    });
+    duel.ticks(10);
+    duel.screen.forget();
+    duel.cast("nyx_assassin_burrow", Aim::Nobody);
+    duel.ticks(60);
+    expect_that(
+        (
+            duel.screen.heard("Hero_NyxAssassin.Burrow.In"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_NyxAssassin.Burrow.In") > 0 && duel.screen.peak() > 0.05,
+        "Burrow is heard",
+    );
+    let labels = overhead_statuses(&duel.screen);
+    let rooted = labels
+        .iter()
+        .filter(|s| s.eq_ignore_ascii_case("rooted"))
+        .count();
+    expect(
+        rooted,
+        Expected::contract(
+            "only the rooted enemy shows ROOTED, not Nyx Assassin in Burrow",
+            1,
+        ),
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G15-018: no label tells that a unit is banished"]
+fn who_is_banished_has_a_label_that_tells_so() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, hero},
+    };
+    let mut duel = Duel::against(hero("obsidian_destroyer"), HeroId::AXE, [400, 0]);
+    duel.screen.forget();
+    duel.cast("obsidian_destroyer_astral_imprisonment", Aim::Foe);
+    let mut prison_drawn = 0;
+    for _ in 0..30 {
+        duel.ticks(1);
+        prison_drawn = prison_drawn.max(duel.screen.drawn("obsidian_destroyer_prison"));
+    }
+    expect_that(
+        prison_drawn,
+        prison_drawn > 0,
+        "Astral Imprisonment effect is drawn",
+    );
+    expect_that(
+        (
+            duel.screen
+                .heard("Hero_ObsidianDestroyer.AstralImprisonment"),
+            duel.screen.peak(),
+        ),
+        duel.screen
+            .heard("Hero_ObsidianDestroyer.AstralImprisonment")
+            > 0
+            && duel.screen.peak() > 0.05,
+        "Astral Imprisonment is heard",
+    );
+    let labels = overhead_statuses(&duel.screen);
+    let enemy_bars = duel
+        .screen
+        .presenter
+        .client()
+        .world_overlay()
+        .bars()
+        .expect("world bars")
+        .shown_plates()
+        .filter(|p| p.kind == gemdota_ui::hud::PlateKind::EnemyHero && p.hp_bar.geometry.visible)
+        .count();
+    expect_that(
+        (&labels, enemy_bars),
+        labels.iter().any(|s| s.eq_ignore_ascii_case("banished")) && enemy_bars == 0,
+        "banished hero displays BANISHED without a visible health bar",
+    );
+}
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G21-014: every root is told over the head of its bearer, also one that is part of its own leap"]
+fn blast_off_writes_no_root_over_its_own_caster() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::hero,
+    };
+    let mut duel = Duel::alone(hero("techies"));
+    duel.screen.forget();
+    duel.cast("techies_suicide", Aim::Ground([500, 0]));
+    duel.ticks(40);
+    duel.expect_heard(&[("Hero_Techies.BlastOff.Cast", 1)]);
+    let leaping = duel.read(duel.own(), |u| {
+        u.effects
+            .iter()
+            .any(|e| e.id.key() == Some("modifier_techies_suicide_leap"))
+    });
+    expect(
+        leaping,
+        Expected::contract("Techies is mid-leap during Blast Off", true),
+    );
+    let statuses = overhead_statuses(&duel.screen);
+    expect(
+        statuses,
+        Expected::contract(
+            "Techies shows no ROOTED label over his head while leaping",
+            Vec::<String>::new(),
+        ),
+    );
+}
