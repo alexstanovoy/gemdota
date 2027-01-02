@@ -747,8 +747,9 @@ impl Client {
                     && let Some(view) = ctx.view()
                     && let Some(unit) = view.unit(id)
                 {
-                    return gemdota_engine::api::World::seat_of(view, unit)
-                        .map(|player| player.slot);
+                    return unit.hero.and(unit.owner).or_else(|| {
+                        gemdota_engine::api::World::seat_of(view, unit).map(|player| player.slot)
+                    });
                 }
                 focus
             });
@@ -7173,6 +7174,395 @@ mod tests {
         assert_eq!(
             clip_err.to_string(),
             "missing sound asset sounds/test.vsnd_c"
+        );
+    }
+
+    #[test]
+    fn spectator_floaters_resolve_selected_clone_double_and_illusion() {
+        use dotaoss_proto::{
+            ActivityView, Angle, Attributes, DamageKind, EventKind, Fixed, FullRecord, GameSpan,
+            GoldWhy, HeroId, MatchInfo, Payment, Pick, PlayerId, PlayerView, Role, RulePreset,
+            SeatKey, ServerMsg, SlotId, StatusFlags, Team, Tick, TickMode, Ticks, UnitKind,
+            UnitUpgrades, UnitView, Vec2, WorldView,
+        };
+        use gemdota_engine::api::{Duration, Input, Manual};
+        use gemdota_ui::hud::FloaterKind;
+
+        let make_unit = |idx: u32,
+                         kind: UnitKind,
+                         team: Team,
+                         hero: Option<HeroId>,
+                         owner: Option<SlotId>,
+                         is_illusion: bool| UnitView {
+            id: EntityId::new(idx, 1),
+            kind,
+            team,
+            pos: Vec2::ZERO,
+            facing: Angle::default(),
+            hp: 700,
+            max_hp: 1000,
+            mana: 250,
+            max_mana: 400,
+            move_speed: Fixed::ZERO,
+            attack_damage: 60,
+            attack_range: Fixed::ZERO,
+            attack_time: GameSpan::ZERO,
+            attack_point: GameSpan::ZERO,
+            attack_speed: Fixed::from_int(100),
+            armor: Fixed::ZERO,
+            magic_resist: Fixed::ZERO,
+            collision: Fixed::ZERO,
+            bound: Fixed::ZERO,
+            statuses: StatusFlags::default(),
+            attributes: Attributes::ZERO,
+            primary: None,
+            hero,
+            owner,
+            level: 6,
+            abilities: vec![],
+            items: vec![],
+            effects: vec![],
+            attack_damage_min: 55,
+            attack_damage_max: 65,
+            hp_regen: Fixed::ZERO,
+            mana_regen: Fixed::ZERO,
+            town_portal: None,
+            neutral_creep: None,
+            status_resist: Fixed::ZERO,
+            evasion: Fixed::ZERO,
+            seen_by: None,
+            hit_health: None,
+            vision_grant: None,
+            gathering: None,
+            lit_for: None,
+            forced: None,
+            creep_tier: None,
+            action: None,
+            neutral: None,
+            is_illusion,
+            barriers: vec![],
+            activity: ActivityView::default(),
+            summoned_by: None,
+            host: None,
+            template: None,
+            objective_ready: None,
+            look: 0,
+            upgrades: UnitUpgrades::default(),
+            own: None,
+        };
+
+        let own = SlotId::of::<0>();
+        let foe = SlotId::of::<1>();
+        let main_id = EntityId::new(10, 1);
+        let foe_id = EntityId::new(20, 1);
+        let clone_id = EntityId::new(40, 1);
+        let illusion_id = EntityId::new(41, 1);
+        let creep_id = EntityId::new(50, 1);
+
+        let make_view = |tick: u32| WorldView {
+            tick: Tick::new(tick),
+            clock: dotaoss_proto::MatchClock {
+                game: tick as i32,
+                day: Ticks::new(tick),
+                ..dotaoss_proto::MatchClock::default()
+            },
+            viewer: None,
+            players: vec![
+                PlayerView {
+                    slot: own,
+                    team: Team::Radiant,
+                    hero: HeroId::AXE,
+                    unit: Some(main_id),
+                    level: 6,
+                    kills: 0,
+                    deaths: 0,
+                    assists: 0,
+                    respawn_left: Ticks::ZERO,
+                    seen_at: None,
+                    bought_back_at: None,
+                    abandoned: false,
+                    connected: true,
+                    own: None,
+                },
+                PlayerView {
+                    slot: foe,
+                    team: Team::Dire,
+                    hero: HeroId::GRIMSTROKE,
+                    unit: Some(foe_id),
+                    level: 6,
+                    kills: 0,
+                    deaths: 0,
+                    assists: 0,
+                    respawn_left: Ticks::ZERO,
+                    seen_at: None,
+                    bought_back_at: None,
+                    abandoned: false,
+                    connected: true,
+                    own: None,
+                },
+            ],
+            units: vec![
+                make_unit(
+                    10,
+                    UnitKind::Hero,
+                    Team::Radiant,
+                    Some(HeroId::AXE),
+                    Some(own),
+                    false,
+                ),
+                make_unit(
+                    20,
+                    UnitKind::Hero,
+                    Team::Dire,
+                    Some(HeroId::GRIMSTROKE),
+                    Some(foe),
+                    false,
+                ),
+                make_unit(
+                    40,
+                    UnitKind::Hero,
+                    Team::Radiant,
+                    Some(HeroId::AXE),
+                    Some(own),
+                    false,
+                ),
+                make_unit(
+                    41,
+                    UnitKind::Hero,
+                    Team::Radiant,
+                    Some(HeroId::AXE),
+                    Some(own),
+                    true,
+                ),
+                make_unit(50, UnitKind::CreepMelee, Team::Radiant, None, None, false),
+            ],
+            ..WorldView::default()
+        };
+
+        let t0 = Manual::instant(0);
+        let step_ns: u64 = 33_333_334;
+        let at = |n: u64| t0.after(Duration::from_nanos(n * step_ns)).unwrap();
+
+        let mut client = Client::new(Match::network(), t0, [1920, 1080]);
+        client
+            .observe_session(|session, _obs| {
+                session.input(
+                    at(1),
+                    Input::Connect {
+                        name: "spectator".into(),
+                        role: Role::Spectator,
+                    },
+                )
+            })
+            .unwrap();
+        client
+            .observe_session(|session, obs| {
+                session.receive_msg(
+                    at(2),
+                    ServerMsg::Welcome {
+                        player_id: PlayerId(1),
+                        slot: None,
+                        tick_rate: 30,
+                        mode: TickMode::Lockstep,
+                        rejoin: SeatKey([0; 32]),
+                    },
+                    obs,
+                )
+            })
+            .unwrap();
+        client
+            .observe_session(|session, obs| {
+                session.receive_msg(
+                    at(3),
+                    ServerMsg::MatchStart {
+                        info: Box::new(MatchInfo {
+                            match_id: 1,
+                            map: dotaoss_core::DOTA_ID,
+                            tick_rate: 30,
+                            mode: TickMode::Lockstep,
+                            picks: vec![
+                                Pick {
+                                    slot: own,
+                                    team: Team::Radiant,
+                                    hero: HeroId::AXE,
+                                },
+                                Pick {
+                                    slot: foe,
+                                    team: Team::Dire,
+                                    hero: HeroId::GRIMSTROKE,
+                                },
+                            ],
+                            cheats: false,
+                            catalogue: dotaoss_core::ITEMS.len() as u16,
+                            neutral_items: false,
+                            rules: dotaoss_core::map::rules_for(
+                                dotaoss_core::DOTA_ID,
+                                RulePreset::Default,
+                            ),
+                        }),
+                    },
+                    obs,
+                )
+            })
+            .unwrap();
+        client
+            .observe_session(|session, obs| {
+                session.receive_msg(
+                    at(4),
+                    ServerMsg::Spectate(Box::new(FullRecord::new(
+                        Tick::new(2),
+                        make_view(2),
+                        vec![],
+                    ))),
+                    obs,
+                )
+            })
+            .unwrap();
+
+        let advance_floaters = |client: &mut Client, when: Instant| -> Vec<(FloaterKind, u32)> {
+            let frame = client.session.app().sample(when).unwrap();
+            let camera = client
+                .camera
+                .camera(when, client.viewport, &client.terrain, Some(Vec2::ZERO))
+                .unwrap();
+            let stage = combat_floaters::Stage {
+                frame: &frame,
+                camera: &camera,
+                terrain: &client.terrain,
+                viewport: client.viewport,
+                combat_meta: &client.unit_combat_meta,
+            };
+            client.floaters.advance(&stage);
+            client
+                .floaters
+                .shown()
+                .iter()
+                .map(|f| (f.kind, f.amount))
+                .collect()
+        };
+
+        // 1. Selecting a Meepo clone / Tempest Double resolves its owner seat and renders
+        //    damage, heal, and gold floaters.
+        let stamp = client.session.app().sample(at(4)).unwrap().presented();
+        client
+            .observe_session(|session, _| session.input(at(5), Input::Select(stamp, clone_id)))
+            .unwrap();
+        client
+            .observe_session(|session, obs| {
+                session.receive_msg(
+                    at(6),
+                    ServerMsg::Spectate(Box::new(FullRecord::new(
+                        Tick::new(3),
+                        make_view(3),
+                        vec![
+                            EventKind::Damaged {
+                                source: Some(clone_id),
+                                target: foe_id,
+                                amount: 120,
+                                kind: DamageKind::Physical,
+                                inflictor: None,
+                                removal: false,
+                                critical: false,
+                            },
+                            EventKind::Healed {
+                                source: Some(clone_id),
+                                target: clone_id,
+                                amount: 80,
+                                mana: 0,
+                                inflictor: None,
+                            },
+                            EventKind::Paid {
+                                to: own,
+                                team: Team::Radiant,
+                                payment: Payment::Gold {
+                                    amount: 50,
+                                    gross: 50,
+                                    why: GoldWhy::KillBounty,
+                                },
+                                from: Some(foe_id),
+                            },
+                        ],
+                    ))),
+                    obs,
+                )
+            })
+            .unwrap();
+        let shown = advance_floaters(&mut client, at(7));
+        assert!(
+            shown.contains(&(FloaterKind::Physical, 120)),
+            "expected damage floater for selected clone, got {shown:?}"
+        );
+        assert!(
+            shown.contains(&(FloaterKind::Heal, 80)),
+            "expected heal floater for selected clone, got {shown:?}"
+        );
+        assert!(
+            shown.contains(&(FloaterKind::Gold, 50)),
+            "expected gold floater for selected clone, got {shown:?}"
+        );
+
+        // 2. Selecting a lane creep still yields no seat and hides combat floaters.
+        let stamp = client.session.app().sample(at(7)).unwrap().presented();
+        client
+            .observe_session(|session, _| session.input(at(8), Input::Select(stamp, creep_id)))
+            .unwrap();
+        client
+            .observe_session(|session, obs| {
+                session.receive_msg(
+                    at(9),
+                    ServerMsg::Spectate(Box::new(FullRecord::new(
+                        Tick::new(4),
+                        make_view(4),
+                        vec![EventKind::Damaged {
+                            source: Some(main_id),
+                            target: foe_id,
+                            amount: 90,
+                            kind: DamageKind::Physical,
+                            inflictor: None,
+                            removal: false,
+                            critical: false,
+                        }],
+                    ))),
+                    obs,
+                )
+            })
+            .unwrap();
+        let shown = advance_floaters(&mut client, at(10));
+        assert!(
+            shown.is_empty(),
+            "selecting a creep should hide spectator floaters, got {shown:?}"
+        );
+
+        // 3. Selecting a hero illusion independently resolves its owner seat and renders floaters.
+        let stamp = client.session.app().sample(at(10)).unwrap().presented();
+        client
+            .observe_session(|session, _| session.input(at(11), Input::Select(stamp, illusion_id)))
+            .unwrap();
+        client
+            .observe_session(|session, obs| {
+                session.receive_msg(
+                    at(12),
+                    ServerMsg::Spectate(Box::new(FullRecord::new(
+                        Tick::new(5),
+                        make_view(5),
+                        vec![EventKind::Damaged {
+                            source: Some(illusion_id),
+                            target: foe_id,
+                            amount: 60,
+                            kind: DamageKind::Magical,
+                            inflictor: None,
+                            removal: false,
+                            critical: false,
+                        }],
+                    ))),
+                    obs,
+                )
+            })
+            .unwrap();
+        let shown = advance_floaters(&mut client, at(13));
+        assert!(
+            shown.contains(&(FloaterKind::Magical, 60)),
+            "expected damage floater for selected illusion, got {shown:?}"
         );
     }
 }
