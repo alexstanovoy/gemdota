@@ -160,3 +160,44 @@ fn an_owned_component_changes_the_live_offer_and_revokes_the_previous_price() {
         ),
     );
 }
+
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+#[ignore = "red: GD-G09-045: an item that is completed by buying it as a whole is left out of what combines"]
+fn a_wand_that_is_completed_in_the_shop_is_heard_to_combine() {
+    use super::{
+        duel::Duel,
+        hud_demo::{open_shop, take},
+        hud_heroes::expect_that,
+    };
+    use dotaoss_proto::{Cheat, CheatGold};
+    let mut duel = Duel::alone(HeroId::JUGGERNAUT);
+    duel.cheat(Cheat::Gold {
+        amount: CheatGold::new(5000).expect("gold"),
+    });
+    open_shop(&mut duel.screen, "GridBasicsTab");
+    for part in ["item_branches", "item_branches", "item_magic_stick"] {
+        take(&mut duel.screen, part, None);
+    }
+    duel.screen.click(&["shop", "GridUpgradesTab"], 20);
+    duel.screen.forget();
+    take(&mut duel.screen, "item_magic_wand", None);
+    duel.ticks(20);
+    let held = duel.read(duel.own(), |u| u.items.iter().flatten().count());
+    expect(
+        held,
+        Expected::contract("components combined into a single Magic Wand", 1),
+    );
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "completing Magic Wand is audible",
+    );
+    expect(
+        duel.screen.heard("General.Combine"),
+        Expected::contract(
+            "buying the completed Magic Wand plays General.Combine once",
+            1,
+        ),
+    );
+}
