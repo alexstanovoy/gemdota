@@ -149,33 +149,45 @@ fn the_count_over_an_unleashed_marci_tells_how_many_punches_are_left() {
                 }
             })
     };
-    duel.cast("marci_unleash", Aim::Nobody);
-    duel.ticks(12);
-    expect(
-        (
-            duel.screen.peak() > 0.05,
-            duel.screen.heard("Hero_Marci.Unleash.Cast") > 0,
-        ),
-        Expected::contract("Unleash cast is heard aloud", (true, true)),
-    );
-    let initial = read_counter(&duel).expect("the Unleash stack counter is live");
-    let mut counter_whole = duel.screen.drawn_whole("/marci_unleash_stack.vpcf");
     let foe = duel.foe.expect("a foe");
-    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    duel.cast("marci_unleash", Aim::Nobody);
+    let mut initial = None;
     let mut after_punch = None;
-    for _ in 0..20 {
+    let mut counter_whole = 0;
+    let mut ordered_attack = false;
+    for _ in 0..32 {
         duel.ticks(1);
         counter_whole = counter_whole.max(duel.screen.drawn_whole("/marci_unleash_stack.vpcf"));
-        if duel.screen.heard("Hero_Marci.Flurry.Attack") > 0 {
+        let punched = duel.screen.heard("Hero_Marci.Flurry.Attack") > 0;
+        if initial.is_none() && !punched {
+            initial = read_counter(&duel);
+        }
+        if initial.is_some() && !ordered_attack && !punched {
+            duel.screen.order(Action::Attack(Target::Unit(foe)));
+            ordered_attack = true;
+        }
+        if punched {
             after_punch = read_counter(&duel);
             break;
         }
     }
-    let after = after_punch.unwrap_or(initial);
+    expect(
+        (
+            duel.screen.peak() > 0.05,
+            duel.screen.heard("Hero_Marci.Unleash.Cast") > 0,
+            duel.screen.heard("Hero_Marci.Flurry.Attack") > 0,
+        ),
+        Expected::contract(
+            "Unleash cast and first flurry punch are heard aloud",
+            (true, true, true),
+        ),
+    );
+    let initial = initial.expect("the Unleash stack counter appears before the first punch");
+    let after = after_punch.expect("the Unleash stack counter is live at the first flurry punch");
     expect(
         (initial, after, counter_whole > 0),
         Expected::contract(
-            "the counter renders whole at five punches and drops to four after a punch",
+            "the counter renders whole at five punches when Unleash begins and drops to four at the first punch",
             (5, 4, true),
         ),
     );
