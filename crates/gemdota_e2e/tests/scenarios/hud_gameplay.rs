@@ -1,7 +1,18 @@
 //! What a player's hand does in a match: clicks, boxes and drags over the world and the HUD.
-use super::{deterministic_capture::native_harness, menu_screens::menu_pack_dir, screen::Screen};
-use dotaoss_proto::{AbilitySlot, Cheat, EntityId, HeroId, ItemId, SlotId, UnitKind, Vec2};
-use gemdota_engine::api::{Action, AllyClick, Gesture};
+use super::{
+    deterministic_capture::native_harness,
+    duel::{Aim, Duel},
+    hud_heroes::{
+        expect_that, fresh_demo, hero, hover, panel, place, step_ticks, texts, unit_name,
+    },
+    hud_states::mean,
+    menu_screens::menu_pack_dir,
+    screen::{Screen, at},
+};
+use dotaoss_proto::{
+    AbilitySlot, Cheat, EntityId, HeroId, ItemId, ItemSlot, SlotId, Target, UnitKind, Vec2,
+};
+use gemdota_engine::api::{Action, AllyClick, Gesture, Input};
 use gemdota_present::Modifiers;
 use gemdota_testkit::{Expected, expect};
 
@@ -2676,6 +2687,565 @@ fn neutral_slot_shows_bound_hotkey_hides_when_passive_and_highlights_when_aiming
                 true,
                 false,
             ),
+        ),
+    );
+}
+
+fn told_after(told: &[String], label: &str) -> Vec<String> {
+    told.iter()
+        .skip_while(|text| *text != label)
+        .skip(1)
+        .take_while(|text| !text.ends_with(':'))
+        .cloned()
+        .collect()
+}
+
+fn pixel_share(colours: &[[u8; 3]], holds: impl Fn([u8; 3]) -> bool) -> f32 {
+    let count = colours.iter().filter(|&&c| holds(c)).count();
+    count as f32 / colours.len().max(1) as f32
+}
+
+#[test]
+#[ignore = "red: GD-G04-033: attributes are cut down to whole numbers, not rounded"]
+fn attributes_of_chen_are_rounded_as_in_the_game() {
+    let mut duel = Duel::alone(HeroId::CHEN);
+    duel.screen.forget();
+    duel.cast("chen_divine_favor", Aim::Own);
+    duel.ticks(30);
+    expect_that(
+        (
+            duel.screen.heard("Hero_Chen.DivineFavor.Cast"),
+            duel.screen.peak(),
+        ),
+        duel.screen.heard("Hero_Chen.DivineFavor.Cast") > 0 && duel.screen.peak() > 0.05,
+        "Divine Favor is heard",
+    );
+    expect(
+        texts(duel.screen.ui(), &["stragiint"]),
+        Expected::contract(
+            "Chen's level-30 attributes round to 101, 90, 126",
+            vec!["101".to_owned(), "90".to_owned(), "126".to_owned()],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-008: the scenes HealthBurner and ManaBurner of the stock bars are not drawn"]
+fn the_bars_of_health_and_mana_glow_at_their_left_ends() {
+    let mut duel = Duel::alone(HeroId::JUGGERNAUT);
+    duel.screen.forget();
+    duel.screen.click(&["ShopButton"], 10);
+    duel.expect_heard(&[("Shop.PanelUp", 1)]);
+    let [hx, hy, hw, hh] = place(duel.screen.ui(), &["health_mana", "HealthProgress"]);
+    let eighth = hw / 8;
+    let h_end = mean(&duel.screen.colours([hx + 2, hy + hh / 4, eighth, hh / 2]));
+    let h_mid = mean(
+        &duel
+            .screen
+            .colours([hx + 2 * eighth, hy + hh / 4, eighth, hh / 2]),
+    );
+    expect_that(h_mid, h_mid[1] > 100.0, "the health bar is green");
+    expect_that(
+        (h_end, h_mid),
+        h_end[1] > h_mid[1] + 30.0,
+        "HealthBurner brightens the left end of the health bar",
+    );
+    let [mx, my, mw, mh] = place(duel.screen.ui(), &["health_mana", "ManaProgress"]);
+    let m_eighth = mw / 8;
+    let m_end = mean(&duel.screen.colours([mx + 2, my + mh / 4, m_eighth, mh / 2]));
+    let m_mid = mean(
+        &duel
+            .screen
+            .colours([mx + 2 * m_eighth, my + mh / 4, m_eighth, mh / 2]),
+    );
+    expect_that(
+        (m_end, m_mid),
+        m_end[2] > m_mid[2] + 30.0,
+        "ManaBurner brightens the left end of the mana bar",
+    );
+
+    // Second case: ManaBurner animates over frames while a hero attacks without spending mana.
+    let mut wr = Duel::against(HeroId::WINDRUNNER, HeroId::AXE, [450, 0]);
+    let [bx, by] = wr
+        .screen
+        .middle_of(&["ManaBurner"])
+        .map(|side| side as usize);
+    let foe = wr.foe.expect("foe");
+    wr.screen.order(Action::Attack(Target::Unit(foe)));
+    let frames: Vec<Vec<[u8; 3]>> = (0..4)
+        .map(|_| {
+            wr.ticks(15);
+            wr.screen.colours([bx.saturating_sub(90), by, 50, 1])
+        })
+        .collect();
+    expect_that(
+        (wr.screen.heard("Hero_Windrunner.Attack"), wr.screen.peak()),
+        wr.screen.heard("Hero_Windrunner.Attack") > 0 && wr.screen.peak() > 0.05,
+        "Windrunner attacks aloud",
+    );
+    expect(
+        frames.windows(2).any(|pair| pair[0] != pair[1]),
+        Expected::contract("ManaBurner animates across frames over the mana bar", true),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-025: the row that the game leaves where Huskar or a courier has no mana is not laid out"]
+fn the_health_of_huskar_stands_as_high_as_that_of_others() {
+    let top = |hero_id: HeroId, select_courier: bool| {
+        let mut duel = Duel::alone(hero_id);
+        duel.give("item_branches");
+        if select_courier {
+            let courier = duel
+                .units(|u| {
+                    (u.kind == UnitKind::Courier && u.owner == Some(SlotId::of::<0>()))
+                        .then_some(u.id)
+                })
+                .into_iter()
+                .next()
+                .expect("own courier");
+            let now = at(duel.screen.now);
+            let stamp = duel
+                .screen
+                .presenter
+                .match_snapshot(now)
+                .frame
+                .expect("frame")
+                .presented();
+            duel.screen
+                .presenter
+                .input(now, Input::Select(stamp, courier))
+                .expect("select courier");
+            duel.ticks(10);
+        }
+        expect_that(
+            duel.screen.peak(),
+            duel.screen.peak() > 0.05,
+            "match audio is heard",
+        );
+        place(duel.screen.ui(), &["health_mana", "HealthProgress"])[1]
+    };
+    let juggernaut = top(HeroId::JUGGERNAUT, false);
+    let huskar = top(HeroId::HUSKAR, false);
+    let courier = top(HeroId::JUGGERNAUT, true);
+    expect(
+        [huskar, courier],
+        Expected::contract(
+            "units without mana keep their health bar at the same y as heroes with mana",
+            [juggernaut, juggernaut],
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-039: attributes are cut to whole numbers, and the game rounds them"]
+fn attributes_are_rounded_to_the_nearest() {
+    let mut duel = Duel::alone(HeroId::HUSKAR);
+    duel.screen.forget();
+    duel.give("item_branches");
+    duel.cheat(Cheat::ToggleUpgrade { scepter: false });
+    duel.ticks(20);
+    duel.expect_heard(&[("hud.equip.agh_shard", 1)]);
+    let has = duel.read(duel.own(), |u| u.attributes);
+    let nearest = [has.strength, has.agility, has.intelligence]
+        .map(|part| ((part.raw + (1 << 15)) >> 16).to_string());
+    let told = texts(duel.screen.ui(), &["stragiint"]);
+    expect(
+        told,
+        Expected::contract(
+            "Huskar's attributes round to nearest whole numbers",
+            nearest.to_vec(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G09-044: armour is rounded and resistance is cut, and the game does it the other way round"]
+fn armour_is_cut_and_resistance_and_attack_speed_are_rounded() {
+    let mut duel = Duel::alone(hero("jakiro"));
+    duel.screen.forget();
+    duel.cheat(Cheat::ToggleUpgrade { scepter: false });
+    duel.ticks(20);
+    duel.expect_heard(&[("hud.equip.agh_shard", 1)]);
+    let (armour, speed, resistance) = duel.read(duel.own(), |own| {
+        let armour = own.armor.raw >> 16;
+        let speed = (own.attack_speed.raw + (1 << 15)) >> 16;
+        let resistance = (dotaoss_core::magic_resist_bp(own.magic_resist) + 50) / 100;
+        (
+            format!("{armour}"),
+            format!("{speed}"),
+            format!("{resistance}%"),
+        )
+    });
+    let told = texts(duel.screen.ui(), &["stats"]);
+    let missing: Vec<_> = [speed, armour, resistance]
+        .into_iter()
+        .filter(|wanted| !told.contains(wanted))
+        .collect();
+    expect(
+        (missing, &told),
+        Expected::contract(
+            "armour is truncated while attack speed and magic resistance are rounded",
+            (Vec::<String>::new(), &told),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-010: the window of a hero's numbers never tells what items add"]
+fn the_window_of_numbers_tells_apart_what_items_add() {
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::QUEEN_OF_PAIN);
+    screen.forget();
+    for key in ["item_reaver", "item_butterfly", "item_platemail"] {
+        let item = ItemId::from_key(key).expect("stock item");
+        screen.order(Action::Setup(Cheat::Item { item }));
+    }
+    step_ticks(&mut screen, 12);
+    expect_that(
+        (screen.heard("General.Buy"), screen.peak()),
+        screen.heard("General.Buy") > 0 && screen.peak() > 0.05,
+        "items are heard",
+    );
+    hover(&mut screen, &["stats_tooltip_region"]);
+    let bar = texts(screen.ui(), &["stats"]);
+    expect_that(
+        &bar,
+        bar.iter().any(|text| text.starts_with('+')),
+        "the stat bar shows item bonuses",
+    );
+    let told = texts(screen.ui(), &["Tooltips"]);
+    let plain: Vec<_> = ["Damage:", "Armor:", "Health Regen:"]
+        .into_iter()
+        .map(|label| (label, told_after(&told, label)))
+        .filter(|(_, values)| !values.iter().any(|value| value.starts_with('+')))
+        .collect();
+    expect(
+        plain,
+        Expected::contract(
+            "stats tooltip separates item bonus values with '+' for Damage, Armor, and Health Regen",
+            Vec::<(&str, Vec<String>)>::new(),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-011: the window of a hero's numbers has no spell amplification, whatever they carry"]
+fn the_window_of_numbers_tells_of_spell_amplification() {
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::QUEEN_OF_PAIN);
+    screen.forget();
+    let item = ItemId::from_key("item_kaya").expect("kaya");
+    screen.order(Action::Setup(Cheat::Item { item }));
+    step_ticks(&mut screen, 12);
+    expect_that(
+        (screen.heard("General.Buy"), screen.peak()),
+        screen.heard("General.Buy") > 0 && screen.peak() > 0.05,
+        "Kaya is heard",
+    );
+    hover(&mut screen, &["stats_tooltip_region"]);
+    let told = texts(screen.ui(), &["Tooltips"]);
+    let amp = told_after(&told, "Spell Amp:");
+    expect_that(
+        &amp,
+        !amp.is_empty() && amp != ["0.0%"],
+        "stats tooltip shows non-zero Spell Amp when holding Kaya",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-045: the window of a hero's numbers has fewer digits than the game's"]
+fn the_window_of_numbers_has_the_digits_of_the_game() {
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::QUEEN_OF_PAIN);
+    screen.forget();
+    let item = ItemId::from_key("item_reaver").expect("reaver");
+    screen.order(Action::Setup(Cheat::Item { item }));
+    step_ticks(&mut screen, 12);
+    expect_that(
+        (screen.heard("General.Buy"), screen.peak()),
+        screen.heard("General.Buy") > 0 && screen.peak() > 0.05,
+        "Reaver is heard",
+    );
+    hover(&mut screen, &["stats_tooltip_region"]);
+    let told = texts(screen.ui(), &["Tooltips"]);
+    let digits = ["Status Resist:", "Slow Resist:", "Health Regen:"]
+        .map(|label| told_after(&told, label).first().cloned());
+    expect(
+        digits,
+        Expected::contract(
+            "stats tooltip uses stock decimal precision (0.0%, 0.0%, 4.75)",
+            [
+                Some("0.0%".to_owned()),
+                Some("0.0%".to_owned()),
+                Some("4.75".to_owned()),
+            ],
+        ),
+    );
+}
+
+#[test]
+fn a_talent_is_heard_as_it_is_learned_from_the_open_tree() {
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::PUGNA);
+    screen.order(Action::Setup(Cheat::Levels { count: 9 }));
+    step_ticks(&mut screen, 10);
+    screen.click(&["StatBranch"], 20);
+    let tree = texts(screen.ui(), &["statbranchdialog"]);
+    expect_that(
+        &tree,
+        tree.iter().any(|t| t == "+200 Health"),
+        "Pugna's talent tree lists +200 Health",
+    );
+    screen.forget();
+    let choice = ["statbranchdialog", "StatBranchColumn", "Upgrade1"];
+    screen.click(&choice, 20);
+    let chosen = screen
+        .ui()
+        .panel(panel(screen.ui(), &choice))
+        .expect("talent option")
+        .classes
+        .iter()
+        .any(|c| c == "BranchChosen");
+    expect(
+        (
+            screen.heard("General.AbilityLearned"),
+            screen.peak() > 0.05,
+            chosen,
+        ),
+        Expected::contract(
+            "learning a talent from the open tree plays General.AbilityLearned and marks BranchChosen",
+            (1, true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-018: armour is rounded and resistance cut down, and the game has it the other way round"]
+fn the_bar_writes_armour_and_resistance_as_the_game_does() {
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::PUCK);
+    screen.forget();
+    let pos = own_place(&screen);
+    screen.order(Action::Move(pos + Vec2::from_ints(150, 0)));
+    step_ticks(&mut screen, 30);
+    expect_that(screen.peak(), screen.peak() > 0.05, "hero move is heard");
+    let bar = texts(screen.ui(), &["stats"]);
+    expect(
+        bar.get(2..4).map(<[String]>::to_vec),
+        Expected::contract(
+            "Puck level 1 shows truncated armour 2 and rounded magic resistance 28%",
+            Some(vec!["2".to_owned(), "28%".to_owned()]),
+        ),
+    );
+}
+
+#[test]
+fn a_loss_of_armour_is_red_on_the_bar() {
+    let mut duel = Duel::alone(HeroId::SVEN);
+    duel.give("item_mask_of_madness");
+    duel.screen.forget();
+    duel.screen
+        .order(Action::Use(ItemSlot::of::<0>(), Target::None));
+    duel.ticks(20);
+    duel.expect_heard(&[("DOTA_Item.MaskOfMadness.Activate", 1)]);
+    let bar = texts(duel.screen.ui(), &["stats"]);
+    expect_that(
+        &bar,
+        bar.iter().any(|text| text.starts_with('-')),
+        "Mask of Madness shows negative armour modifier",
+    );
+    let stats_rect = place(duel.screen.ui(), &["stats"]);
+    let red = pixel_share(&duel.screen.colours(stats_rect), |[r, g, b]| {
+        r > 130 && u32::from(r) > 2 * u32::from(g.max(b))
+    });
+    expect_that(
+        red,
+        red > 0.002,
+        "negative armour number is rendered in red",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-032: the health of an enemy in hand is green, as that of a friend"]
+fn an_enemy_in_hand_has_a_red_bar_of_health() {
+    let mut duel = Duel::against(HeroId::PUDGE, HeroId::AXE, [350, 0]);
+    let foe = duel.foe.expect("foe");
+    let now = at(duel.screen.now);
+    let stamp = duel
+        .screen
+        .presenter
+        .match_snapshot(now)
+        .frame
+        .expect("frame")
+        .presented();
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, foe))
+        .expect("select enemy");
+    duel.ticks(15);
+    let health = duel.read(foe, |u| u.hp).to_string();
+    let told = texts(duel.screen.ui(), &["health_mana"]);
+    expect_that(
+        (&told, &health),
+        told.iter().any(|text| text.contains(&health)),
+        "enemy health bar displays the enemy's HP",
+    );
+    let bar_rect = place(duel.screen.ui(), &["health_mana", "HealthProgress"]);
+    let red = pixel_share(&duel.screen.colours(bar_rect), |[r, g, b]| {
+        r > 80 && u32::from(r) * 2 > 3 * u32::from(g.max(b))
+    });
+    let ui = duel.screen.ui();
+    let abilities = panel(ui, &["abilities"]);
+    let enemy_pips = ui
+        .descendants(abilities)
+        .expect("abilities")
+        .iter()
+        .filter(|row| {
+            row.geometry.visible
+                && row
+                    .name
+                    .as_deref()
+                    .and_then(|n| n.strip_prefix("Level"))
+                    .is_some_and(|n| n.parse::<u8>().is_ok())
+        })
+        .count();
+    expect_that(
+        (red, enemy_pips),
+        red > 0.4 && enemy_pips == 0,
+        "an inspected enemy has a red health bar and no visible level pips under spells",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-043: attributes and attack speed are cut down, and the game rounds them"]
+fn the_bar_rounds_attributes_and_attack_speed_as_the_game_does() {
+    // Level-4 Pugna has 25.0 STR, 20.5 AGI, 42.5 INT: banker's rounding gives 25, 20, 42,
+    // while attack speed 120.5 rounds half-up to 121.
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::PUGNA);
+    screen.forget();
+    screen.order(Action::Setup(Cheat::Levels { count: 3 }));
+    step_ticks(&mut screen, 15);
+    expect_that(screen.peak(), screen.peak() > 0.05, "level-up is heard");
+    let attributes = texts(screen.ui(), &["stragiint"]);
+    let attack_speed = texts(screen.ui(), &["stats"]).get(1).cloned();
+    expect(
+        (attributes, attack_speed),
+        Expected::contract(
+            "level-4 Pugna attributes round half-to-even (25, 20, 42) and attack speed rounds half-up (121)",
+            (
+                vec!["25".to_owned(), "20".to_owned(), "42".to_owned()],
+                Some("121".to_owned()),
+            ),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G17-044: the numbers beside the portrait stand up to six pixels too high"]
+fn the_numbers_beside_the_portrait_stand_where_the_game_has_them() {
+    let mut duel = Duel::against(HeroId::QUEEN_OF_PAIN, HeroId::AXE, [350, 0]);
+    let foe = duel.foe.expect("foe");
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    duel.ticks(45);
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "attack is heard",
+    );
+    let ui = duel.screen.ui();
+    let stats_root = panel(ui, &["stats"]);
+    let mut row_ink_bottoms: Vec<(String, i32)> = ui
+        .descendants(stats_root)
+        .expect("stats descendants")
+        .iter()
+        .filter(|row| {
+            row.geometry.visible && row.text.as_deref().is_some_and(|t| !t.trim().is_empty())
+        })
+        .filter_map(|row| {
+            let mut ink = row.label.as_ref()?.ink?;
+            for axis in 0..2 {
+                ink.origin[axis] += row.geometry.content_box.origin[axis];
+            }
+            let bounds = row.geometry.transform.bounds(ink);
+            let bottom = (bounds.origin[1].raw() + bounds.size[1].raw() + 32) / 64;
+            Some((row.text.clone().unwrap_or_default(), bottom))
+        })
+        .collect();
+    row_ink_bottoms.sort_by_key(|&(_, y)| y);
+    let last_bottom = row_ink_bottoms.last().map_or(0, |&(_, y)| y);
+    expect_that(
+        (last_bottom, &row_ink_bottoms),
+        row_ink_bottoms.len() >= 5 && last_bottom.abs_diff(1045) <= 2,
+        "the five stat rows beside the portrait have glyph ink reaching y=1045 at 1080p",
+    );
+}
+
+/// Right-clicking the ground while inspecting a non-controllable unit returns the HUD
+/// selection to the player's own hero and orders the own hero to move there.
+#[test]
+fn right_clicking_the_ground_while_inspecting_another_unit_returns_to_own_hero_and_moves() {
+    let mut duel = Duel::alone(HeroId::AXE);
+    let own = duel.own();
+    let before_pos = duel.read(own, |u| u.pos);
+
+    let now = at(duel.screen.now);
+    let (stamp, dire_tower) = {
+        let snap = duel.screen.presenter.match_snapshot(now);
+        let frame = snap.frame.as_ref().expect("frame");
+        let tower = frame
+            .units()
+            .find(|u| {
+                u.observation().kind == UnitKind::Tower
+                    && !frame.unit_controllable_by(u.observation(), SlotId::of::<0>())
+            })
+            .expect("non-controllable Dire tower")
+            .observation()
+            .id;
+        (frame.presented(), tower)
+    };
+    duel.screen
+        .presenter
+        .input(now, Input::Select(stamp, dire_tower))
+        .expect("inspect non-controllable Dire tower");
+    duel.ticks(6);
+    let inspecting = duel
+        .screen
+        .presenter
+        .match_snapshot(at(duel.screen.now))
+        .selected_unit;
+    expect(
+        inspecting,
+        Expected::contract(
+            "HUD selects the inspected non-controllable tower",
+            Some(dire_tower),
+        ),
+    );
+
+    let target_spot = before_pos + Vec2::from_ints(-300, 150);
+    let target_px = pixel(&duel.screen, target_spot, 0);
+    duel.screen.hand(Gesture::Move, target_px);
+    duel.screen.settle();
+    duel.screen
+        .hand(Gesture::Context(AllyClick::Follow), target_px);
+    duel.ticks(30);
+
+    let after_selected = duel
+        .screen
+        .presenter
+        .match_snapshot(at(duel.screen.now))
+        .selected_unit;
+    let after_name = unit_name(duel.screen.ui());
+    let after_pos = duel.read(own, |u| u.pos);
+    let moved = ((after_pos.x.to_f32() - before_pos.x.to_f32())
+        .hypot(after_pos.y.to_f32() - before_pos.y.to_f32()))
+        > 50.0;
+    expect(
+        (after_selected, after_name.to_ascii_lowercase(), moved),
+        Expected::contract(
+            "right-clicking the ground returns HUD to own hero and moves own hero",
+            (Some(own), "axe".to_owned(), true),
         ),
     );
 }
