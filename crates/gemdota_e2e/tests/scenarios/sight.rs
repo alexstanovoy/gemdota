@@ -757,3 +757,51 @@ fn nothing_is_lit_where_a_missile_flew_as_the_eyes_changed() {
         ),
     );
 }
+
+/// Ground that nobody sees any more sinks into the fog by degrees, and comes back with the hero.
+#[cfg(all(feature = "render", not(target_arch = "wasm32")))]
+#[test]
+fn ground_fades_into_the_fog_when_the_hero_leaves() {
+    use dotaoss_proto::HeroId;
+    use gemdota_engine::api::Action;
+
+    let mut stage = super::bodies::stage::Stage::demo(HeroId::AXE);
+    let [here, away] = [stage.spot([0, 0]), stage.spot([300, -2900])];
+    let world_light = |stage: &super::bodies::stage::Stage| -> f64 {
+        let [width, height] = stage.screen.size.map(|side| side as usize);
+        let box_part = [width / 6, height / 12, width * 5 / 6, height * 43 / 60];
+        let pixels = stage.screen.colours(box_part);
+        let sum: u64 = pixels
+            .iter()
+            .map(|&[r, g, b]| u64::from(r) + u64::from(g) + u64::from(b))
+            .sum();
+        sum as f64 / pixels.len() as f64
+    };
+    stage.order(Action::Move(stage.spot([120, 0])));
+    stage.ticks(40);
+    let lit = world_light(&stage);
+    stage.cheat(Cheat::Teleport { at: away });
+    let look = |stage: &mut super::bodies::stage::Stage| -> f64 {
+        stage.focus(here);
+        stage.ticks(1);
+        world_light(stage)
+    };
+    let fading: Vec<f64> = (0..75).map(|_| look(&mut stage)).collect();
+    stage.cheat(Cheat::Teleport { at: here });
+    let back: Vec<f64> = (0..75).map(|_| look(&mut stage)).collect();
+    stage.expect_aloud(0.05);
+    let stepped = stage.heard("Hero_Axe.Footsteps") > 0;
+    let fogged = fading[74];
+    let steps = fading
+        .iter()
+        .filter(|&&light| light > fogged + 6.0 && light < lit - 6.0)
+        .count();
+    let returned = (back[74] - lit).abs() < 0.05 * lit;
+    expect(
+        (stepped, fogged < 0.85 * lit, steps >= 3, returned),
+        Expected::contract(
+            "footsteps are heard, ground fades gradually into fog, and returns to full light",
+            (true, true, true, true),
+        ),
+    );
+}
