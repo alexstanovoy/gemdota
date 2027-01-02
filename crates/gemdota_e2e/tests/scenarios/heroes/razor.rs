@@ -80,7 +80,27 @@ fn razor_plasma_field_is_gone_once_its_ring_has_come_back() {
     let mut duel = against_axe();
     let before = duel.screen.picture();
     duel.cast("razor_plasma_field", Aim::Nobody);
-    duel.ticks(30);
+    // The ring expands out and returns within 76 ticks; watch for a reversed CP1 or shrinking radius.
+    let mut max_cp1 = [0.0f32; 2];
+    let mut returned = false;
+    let mut check_return = |duel: &Duel| {
+        for fx in duel.screen.effects("razor_plasmafield") {
+            let drawn: u32 = fx.draws.iter().map(|draw| draw.count).sum();
+            if drawn == 0 {
+                continue;
+            }
+            let reversed = fx.points[1].iter().any(|coord| *coord < 0.0);
+            let shrunk = (max_cp1[0] > 0.0 && fx.points[1][0] < max_cp1[0] - 1.0)
+                || (max_cp1[1] > 0.0 && fx.points[1][1] < max_cp1[1] - 1.0);
+            returned |= reversed || shrunk;
+            max_cp1[0] = max_cp1[0].max(fx.points[1][0]);
+            max_cp1[1] = max_cp1[1].max(fx.points[1][1]);
+        }
+    };
+    for _ in 1..=30 {
+        duel.ticks(1);
+        check_return(&duel);
+    }
     let diff = changed(&before, &duel.screen.picture());
     expect(
         (
@@ -94,20 +114,10 @@ fn razor_plasma_field_is_gone_once_its_ring_has_come_back() {
             (true, true, true, true),
         ),
     );
-    // The ring expands out and returns within 76 ticks; watch for it coming back and ending.
-    let mut returned = false;
     for tick in 31..=120 {
         duel.ticks(1);
         if tick <= 85 {
-            let returning = duel
-                .screen
-                .effects("razor_plasmafield")
-                .into_iter()
-                .any(|fx| {
-                    let drawn: u32 = fx.draws.iter().map(|draw| draw.count).sum();
-                    drawn > 0 && fx.points[1].iter().any(|coord| *coord < 0.0)
-                });
-            returned |= returning;
+            check_return(&duel);
         }
     }
     let left = duel.screen.drawn("razor_plasmafield");
