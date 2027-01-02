@@ -13,16 +13,16 @@ fn against_axe(away: i32) -> Duel {
 fn whom_a_grapple_throws_is_seen_and_heard_to_land() {
     let mut duel = against_axe(200);
     duel.cast("marci_grapple", Aim::Foe);
-    let (mut throw_drawn, mut land_drawn) = (0, 0);
+    let (mut throw_whole, mut land_whole) = (0, 0);
     for _ in 0..40 {
         duel.ticks(1);
-        throw_drawn = throw_drawn.max(duel.screen.drawn("/marci_grapple.vpcf"));
-        land_drawn = land_drawn.max(duel.screen.drawn("/marci_dispose_land_aoe.vpcf"));
+        throw_whole = throw_whole.max(duel.screen.drawn_whole("/marci_grapple.vpcf"));
+        land_whole = land_whole.max(duel.screen.drawn_whole("/marci_dispose_land_aoe.vpcf"));
     }
     expect(
-        (throw_drawn > 0, land_drawn > 0),
+        (throw_whole > 0, land_whole > 0),
         Expected::contract(
-            "Dispose throw and landing shock wave are drawn",
+            "Dispose throw and landing shock wave render whole",
             (true, true),
         ),
     );
@@ -66,12 +66,13 @@ fn a_rebound_is_seen_and_heard_to_leap_and_to_land() {
         AbilitySlot::new(slot as u8).expect("valid slot"),
         Target::VectorUnit { unit: ally, end },
     ));
-    let (mut bounce_drawn, mut bounce_whole, mut impact_drawn) = (0, 0, 0);
+    let (mut bounce_drawn, mut bounce_whole, mut impact_whole) = (0, 0, 0);
     for _ in 0..30 {
         duel.ticks(1);
         bounce_drawn = bounce_drawn.max(duel.screen.drawn("/marci_rebound_bounce.vpcf"));
         bounce_whole = bounce_whole.max(duel.screen.drawn_whole("/marci_rebound_bounce.vpcf"));
-        impact_drawn = impact_drawn.max(duel.screen.drawn("/marci_rebound_bounce_impact.vpcf"));
+        impact_whole =
+            impact_whole.max(duel.screen.drawn_whole("/marci_rebound_bounce_impact.vpcf"));
     }
     expect(
         bounce_drawn > 0,
@@ -89,7 +90,7 @@ fn a_rebound_is_seen_and_heard_to_leap_and_to_land() {
             duel.screen.heard("Hero_Marci.Rebound.Leap") > 0,
             duel.screen.heard("Hero_Marci.Rebound.Ally") > 0,
             duel.screen.heard("Hero_Marci.Rebound.Impact") > 0,
-            impact_drawn > 0,
+            impact_whole > 0,
             bounce_whole > 0,
         ),
         Expected::contract(
@@ -108,14 +109,14 @@ fn the_last_punch_of_an_unleash_is_seen_and_heard_to_pulse() {
     duel.screen.forget();
     let foe = duel.foe.expect("a foe");
     duel.screen.order(Action::Attack(Target::Unit(foe)));
-    let mut pulse_drawn = 0;
+    let mut pulse_whole = 0;
     for _ in 0..30 {
         duel.ticks(1);
-        pulse_drawn = pulse_drawn.max(duel.screen.drawn("/marci_unleash_pulse.vpcf"));
+        pulse_whole = pulse_whole.max(duel.screen.drawn_whole("/marci_unleash_pulse.vpcf"));
     }
     expect(
-        pulse_drawn > 0,
-        Expected::contract("Unleash final pulse wave is drawn", true),
+        pulse_whole > 0,
+        Expected::contract("Unleash final pulse wave renders whole", true),
     );
     expect(
         (
@@ -158,11 +159,13 @@ fn the_count_over_an_unleashed_marci_tells_how_many_punches_are_left() {
         Expected::contract("Unleash cast is heard aloud", (true, true)),
     );
     let initial = read_counter(&duel).expect("the Unleash stack counter is live");
+    let mut counter_whole = duel.screen.drawn_whole("/marci_unleash_stack.vpcf");
     let foe = duel.foe.expect("a foe");
     duel.screen.order(Action::Attack(Target::Unit(foe)));
     let mut after_punch = None;
     for _ in 0..20 {
         duel.ticks(1);
+        counter_whole = counter_whole.max(duel.screen.drawn_whole("/marci_unleash_stack.vpcf"));
         if duel.screen.heard("Hero_Marci.Flurry.Attack") > 0 {
             after_punch = read_counter(&duel);
             break;
@@ -170,10 +173,10 @@ fn the_count_over_an_unleashed_marci_tells_how_many_punches_are_left() {
     }
     let after = after_punch.unwrap_or(initial);
     expect(
-        (initial, after, initial == 5 && after < initial),
+        (initial, after, counter_whole > 0),
         Expected::contract(
-            "the counter starts at five punches and drops after a punch",
-            (initial, after, true),
+            "the counter renders whole at five punches and drops to four after a punch",
+            (5, 4, true),
         ),
     );
 }
