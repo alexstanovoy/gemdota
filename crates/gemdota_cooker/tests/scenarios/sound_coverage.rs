@@ -11,10 +11,17 @@ use std::{
 };
 
 const LEDGER: &str = include_str!("../../coverage/sound_events.tsv");
-const REPLAY_EVENTS: &str = include_str!("../../../gemdota_audio/data/replay_events.tsv");
+const RECORDED_CENSUS: &str = include_str!("../../coverage/recorded_sound_events.tsv");
 const STATUSES: [&str; 7] = [
     "cosmetic", "needed", "open", "retired", "seasonal", "silent", "unnamed",
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecordedExclusions {
+    cosmetic: usize,
+    seasonal: usize,
+    silent: usize,
+}
 
 struct ParsedLedger {
     rows: BTreeMap<String, String>,
@@ -22,6 +29,7 @@ struct ParsedLedger {
     recorded_unheard: BTreeMap<String, (usize, String)>,
     max_cosmetic_in_library: usize,
     max_recorded_unheard: usize,
+    recorded_excluded: RecordedExclusions,
 }
 
 /// Read a ledger: the status of each event, in lower case, plus its shrink-only baselines for
@@ -65,6 +73,9 @@ fn parse_ledger(ledger: &str) -> Result<ParsedLedger, String> {
 
     let mut max_cosmetic_in_library = None;
     let mut max_recorded_unheard = None;
+    let mut max_recorded_excluded_cosmetic = None;
+    let mut max_recorded_excluded_seasonal = None;
+    let mut max_recorded_excluded_silent = None;
     let mut cosmetic_in_library = BTreeMap::new();
     let mut recorded_unheard = BTreeMap::new();
     let mut last_cosmetic = "";
@@ -82,6 +93,24 @@ fn parse_ledger(ledger: &str) -> Result<ParsedLedger, String> {
                 rest.trim()
                     .parse::<usize>()
                     .map_err(|_| "invalid # max_recorded_unheard: header".to_owned())?,
+            );
+        } else if let Some(rest) = trimmed.strip_prefix("# max_recorded_excluded_cosmetic:") {
+            max_recorded_excluded_cosmetic = Some(
+                rest.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid # max_recorded_excluded_cosmetic: header".to_owned())?,
+            );
+        } else if let Some(rest) = trimmed.strip_prefix("# max_recorded_excluded_seasonal:") {
+            max_recorded_excluded_seasonal = Some(
+                rest.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid # max_recorded_excluded_seasonal: header".to_owned())?,
+            );
+        } else if let Some(rest) = trimmed.strip_prefix("# max_recorded_excluded_silent:") {
+            max_recorded_excluded_silent = Some(
+                rest.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid # max_recorded_excluded_silent: header".to_owned())?,
             );
         } else if let Some(rest) = line.strip_prefix("# cosmetic_in_library\t") {
             let cols: Vec<&str> = rest.split('\t').collect();
@@ -129,9 +158,12 @@ fn parse_ledger(ledger: &str) -> Result<ParsedLedger, String> {
             }
             last_recorded = event;
             let key = event.to_ascii_lowercase();
-            if !rows.contains_key(&key) {
+            if matches!(
+                rows.get(&key).map(String::as_str),
+                Some("cosmetic" | "seasonal" | "silent")
+            ) {
                 return Err(format!(
-                    "{event}: recorded_unheard must reference an unheard row in the ledger"
+                    "{event}: recorded_unheard cannot reference a cosmetic, seasonal, or silent row"
                 ));
             }
             if recorded_unheard
@@ -147,6 +179,14 @@ fn parse_ledger(ledger: &str) -> Result<ParsedLedger, String> {
         .ok_or_else(|| "missing # max_cosmetic_in_library: header".to_owned())?;
     let max_recorded_unheard =
         max_recorded_unheard.ok_or_else(|| "missing # max_recorded_unheard: header".to_owned())?;
+    let recorded_excluded = RecordedExclusions {
+        cosmetic: max_recorded_excluded_cosmetic
+            .ok_or_else(|| "missing # max_recorded_excluded_cosmetic: header".to_owned())?,
+        seasonal: max_recorded_excluded_seasonal
+            .ok_or_else(|| "missing # max_recorded_excluded_seasonal: header".to_owned())?,
+        silent: max_recorded_excluded_silent
+            .ok_or_else(|| "missing # max_recorded_excluded_silent: header".to_owned())?,
+    };
     if cosmetic_in_library.len() != max_cosmetic_in_library {
         return Err(format!(
             "{} are cosmetic_in_library, and the head says {max_cosmetic_in_library}",
@@ -166,7 +206,105 @@ fn parse_ledger(ledger: &str) -> Result<ParsedLedger, String> {
         recorded_unheard,
         max_cosmetic_in_library,
         max_recorded_unheard,
+        recorded_excluded,
     })
+}
+
+/// Parse the independent multi-match replay sound census (`coverage/recorded_sound_events.tsv`).
+/// Enforces no blank lines, no `missing` first column, sorted unique event names, `matches > 1`,
+/// and exact count agreement with `# recorded_events:`.
+fn parse_recorded_census(text: &str) -> Result<BTreeMap<String, usize>, String> {
+    let mut declared = None;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            return Err("blank line in recorded_sound_events.tsv".to_owned());
+        }
+        if let Some(rest) = line.trim().strip_prefix("# recorded_events:") {
+            declared = Some(
+                rest.trim()
+                    .parse::<usize>()
+                    .map_err(|_| "invalid # recorded_events: header".to_owned())?,
+            );
+        }
+    }
+    let declared = declared.ok_or_else(|| "missing # recorded_events: header".to_owned())?;
+    let mut out = BTreeMap::new();
+    let mut last = "";
+    for row in gemdota_assets::tsv::rows(text) {
+        let Some([event, matches_raw]) = row.exact::<2>() else {
+            return Err(format!(
+                "recorded_sound_events.tsv:{}: expected 2 columns",
+                row.line
+            ));
+        };
+        if event == "missing" || event.is_empty() {
+            return Err(format!(
+                "recorded_sound_events.tsv:{}: invalid event name `{event}`",
+                row.line
+            ));
+        }
+        let matches = matches_raw.trim().parse::<usize>().map_err(|_| {
+            format!(
+                "recorded_sound_events.tsv:{}: invalid match count",
+                row.line
+            )
+        })?;
+        if matches <= 1 {
+            return Err(format!(
+                "recorded_sound_events.tsv:{}: expected matches > 1 for {event}",
+                row.line
+            ));
+        }
+        if event <= last {
+            return Err(format!(
+                "recorded_sound_events.tsv:{}: {event} is out of order",
+                row.line
+            ));
+        }
+        last = event;
+        if out.insert(event.to_ascii_lowercase(), matches).is_some() {
+            return Err(format!(
+                "recorded_sound_events.tsv:{}: duplicate event {event}",
+                row.line
+            ));
+        }
+    }
+    if out.len() != declared {
+        return Err(format!(
+            "recorded_sound_events.tsv: {} rows, and # recorded_events: says {declared}",
+            out.len()
+        ));
+    }
+    Ok(out)
+}
+
+/// Compute `census - heard - (cosmetic | seasonal | silent)` without consulting
+/// `ledger.recorded_unheard`.
+fn compute_recorded_unheard(
+    ledger: &ParsedLedger,
+    census: &BTreeMap<String, usize>,
+    is_heard: impl Fn(&str) -> bool,
+) -> (BTreeMap<String, usize>, RecordedExclusions) {
+    let mut observed = BTreeMap::new();
+    let mut excluded = RecordedExclusions {
+        cosmetic: 0,
+        seasonal: 0,
+        silent: 0,
+    };
+    for (event, &matches) in census {
+        if is_heard(event) {
+            continue;
+        }
+        match ledger.rows.get(event).map(String::as_str) {
+            Some("cosmetic") => excluded.cosmetic += 1,
+            Some("seasonal") => excluded.seasonal += 1,
+            Some("silent") => excluded.silent += 1,
+            _ => {
+                observed.insert(event.clone(), matches);
+            }
+        }
+    }
+    (observed, excluded)
 }
 
 fn read(ledger: &str) -> Result<BTreeMap<String, String>, String> {
@@ -205,10 +343,17 @@ fn verify_cosmetic_in_library(
 
 fn verify_recorded_unheard(
     ledger: &ParsedLedger,
-    observed: &BTreeSet<String>,
+    observed: &BTreeMap<String, usize>,
+    excluded: RecordedExclusions,
 ) -> Result<(), String> {
+    if excluded != ledger.recorded_excluded {
+        return Err(format!(
+            "recorded_unheard exclusion counts drifted: observed={excluded:?}, ledger={:?}",
+            ledger.recorded_excluded
+        ));
+    }
     let missing: Vec<&String> = observed
-        .iter()
+        .keys()
         .filter(|event| !ledger.recorded_unheard.contains_key(*event))
         .collect();
     if !missing.is_empty() {
@@ -221,13 +366,27 @@ fn verify_recorded_unheard(
     let stale: Vec<&String> = ledger
         .recorded_unheard
         .keys()
-        .filter(|event| !observed.contains(*event))
+        .filter(|event| !observed.contains_key(*event))
         .collect();
     if !stale.is_empty() {
         return Err(format!(
-            "recorded_unheard baseline entry/entries are now heard — shrink coverage/sound_events.tsv ({}): {:?}",
+            "recorded_unheard baseline entry/entries are now heard or absent from census — shrink coverage/sound_events.tsv ({}): {:?}",
             stale.len(),
             &stale[..stale.len().min(20)]
+        ));
+    }
+    let count_drift: Vec<String> = observed
+        .iter()
+        .filter_map(|(event, &actual)| {
+            let &(declared, _) = ledger.recorded_unheard.get(event)?;
+            (declared != actual).then(|| format!("{event}: ledger={declared}, census={actual}"))
+        })
+        .collect();
+    if !count_drift.is_empty() {
+        return Err(format!(
+            "recorded_unheard match count drifted from census ({}): {:?}",
+            count_drift.len(),
+            &count_drift[..count_drift.len().min(20)]
         ));
     }
     Ok(())
@@ -241,6 +400,12 @@ fn check_ledger_ratchet(previous: &str, current: &str) -> Result<(), String> {
     }
     if curr.max_recorded_unheard > prev.max_recorded_unheard {
         return Err("max_recorded_unheard ceiling increased".to_owned());
+    }
+    if curr.recorded_excluded.cosmetic > prev.recorded_excluded.cosmetic
+        || curr.recorded_excluded.seasonal > prev.recorded_excluded.seasonal
+        || curr.recorded_excluded.silent > prev.recorded_excluded.silent
+    {
+        return Err("recorded_unheard exclusion ceiling increased".to_owned());
     }
     for key in curr.cosmetic_in_library.keys() {
         if !prev.cosmetic_in_library.contains_key(key) {
@@ -260,13 +425,15 @@ fn check_ledger_ratchet(previous: &str, current: &str) -> Result<(), String> {
 }
 
 /// Extract NUL-terminated printable ASCII strings (length >= 4, lowercased) from game libraries.
+/// Panics if either required library cannot be read or yields zero strings.
 fn library_strings(dota_dir: &std::path::Path) -> BTreeSet<String> {
     let bin_dir = dota_dir.join("bin/linuxsteamrt64");
     let mut out = BTreeSet::new();
     for lib in ["libserver.so", "libclient.so"] {
-        let Ok(bytes) = std::fs::read(bin_dir.join(lib)) else {
-            continue;
-        };
+        let path = bin_dir.join(lib);
+        let bytes = std::fs::read(&path)
+            .unwrap_or_else(|e| panic!("read game library {}: {e}", path.display()));
+        let mut count = 0usize;
         let mut start = 0usize;
         for (i, &b) in bytes.iter().enumerate() {
             if b == 0 {
@@ -275,12 +442,18 @@ fn library_strings(dota_dir: &std::path::Path) -> BTreeSet<String> {
                     && let Ok(s) = std::str::from_utf8(&bytes[start..i])
                 {
                     out.insert(s.to_ascii_lowercase());
+                    count += 1;
                 }
                 start = i + 1;
             } else if !(0x21..=0x7e).contains(&b) {
                 start = i + 1;
             }
         }
+        assert!(
+            count > 0,
+            "expected NUL-terminated ASCII strings in {}",
+            path.display()
+        );
     }
     out
 }
@@ -341,7 +514,7 @@ fn a_ledger_that_hides_an_event_is_refused() {
         let counts =
             STATUSES.map(|s| format!("# max_{s}: {}\n", if s == "open" { open } else { 0 }));
         format!(
-            "{}# max_cosmetic_in_library: 0\n# max_recorded_unheard: 0\n",
+            "{}# max_cosmetic_in_library: 0\n# max_recorded_unheard: 0\n# max_recorded_excluded_cosmetic: 0\n# max_recorded_excluded_seasonal: 0\n# max_recorded_excluded_silent: 0\n",
             counts.concat()
         )
     };
@@ -359,24 +532,47 @@ fn sound_coverage_guards_fail_both_ways() {
     let base = "\
 # max_cosmetic: 2
 # max_needed: 1
-# max_open: 0
+# max_open: 1
 # max_retired: 0
-# max_seasonal: 0
-# max_silent: 0
+# max_seasonal: 1
+# max_silent: 1
 # max_unnamed: 0
 # max_cosmetic_in_library: 1
 # max_recorded_unheard: 1
+# max_recorded_excluded_cosmetic: 1
+# max_recorded_excluded_seasonal: 1
+# max_recorded_excluded_silent: 1
 A.Cosmetic\tcosmetic\tscripts/items/items_game.txt gives it to a worn item
 B.Cosmetic\tcosmetic\tscripts/items/items_game.txt gives it to a worn item
 C.Needed\tneeded\ta spell starts it in matches
+D.Open\topen\tthe server names it outside of spells
+E.Seasonal\tseasonal\tof an event that is over
+F.Silent\tsilent\tit has no clip
 # cosmetic_in_library\tA.Cosmetic\tnamed in libserver.so; misfiled as cosmetic
 # recorded_unheard\tC.Needed\t12\tstarted in 12 recorded matches without a bound line (needed)
 ";
+    let census_text = "\
+# recorded_events: 5
+A.Cosmetic\t9
+C.Needed\t12
+E.Seasonal\t4
+F.Silent\t3
+H.Heard\t20
+";
+    let census = parse_recorded_census(census_text).expect("valid census");
     let parsed = parse_ledger(base).expect("valid baseline");
     let obs_cos = BTreeSet::from(["a.cosmetic".to_owned()]);
-    let obs_rec = BTreeSet::from(["c.needed".to_owned()]);
+    let (obs_rec, obs_excl) = compute_recorded_unheard(&parsed, &census, |ev| ev == "h.heard");
+    assert_eq!(
+        obs_excl,
+        RecordedExclusions {
+            cosmetic: 1,
+            seasonal: 1,
+            silent: 1,
+        }
+    );
     assert!(verify_cosmetic_in_library(&parsed, &obs_cos).is_ok());
-    assert!(verify_recorded_unheard(&parsed, &obs_rec).is_ok());
+    assert!(verify_recorded_unheard(&parsed, &obs_rec, obs_excl).is_ok());
     assert!(check_ledger_ratchet(base, base).is_ok());
 
     // Cosmetic-in-library fails BOTH ways:
@@ -386,12 +582,48 @@ C.Needed\tneeded\ta spell starts it in matches
     // 2. Adding 1 extra/unneeded row to baseline (observed has 0, baseline has 1) -> fails.
     assert!(verify_cosmetic_in_library(&parsed, &BTreeSet::new()).is_err());
 
-    // Recorded-unheard fails BOTH ways:
-    // 1. Removing 1 row from baseline (observed has 2, baseline has 1) -> fails.
-    let more_rec = BTreeSet::from(["c.needed".to_owned(), "d.needed".to_owned()]);
-    assert!(verify_recorded_unheard(&parsed, &more_rec).is_err());
-    // 2. Adding 1 extra/unneeded row to baseline (observed has 0, baseline has 1) -> fails.
-    assert!(verify_recorded_unheard(&parsed, &BTreeSet::new()).is_err());
+    // Recorded-unheard fails BOTH ways even when headers are adjusted to match:
+    // 1. Removing 1 row AND decrementing header -> fails against independent census.
+    let removed_rec = base
+        .replace("# max_recorded_unheard: 1", "# max_recorded_unheard: 0")
+        .replace(
+            "# recorded_unheard\tC.Needed\t12\tstarted in 12 recorded matches without a bound line (needed)\n",
+            "",
+        );
+    let parsed_removed = parse_ledger(&removed_rec).expect("valid header-adjusted removal");
+    let (obs_removed, excl_removed) =
+        compute_recorded_unheard(&parsed_removed, &census, |ev| ev == "h.heard");
+    assert!(verify_recorded_unheard(&parsed_removed, &obs_removed, excl_removed).is_err());
+
+    // 2. Adding 1 fake row (D.Open, not in census) AND incrementing header -> fails against census.
+    let added_rec = base
+        .replace("# max_recorded_unheard: 1", "# max_recorded_unheard: 2")
+        .replace(
+            "# recorded_unheard\tC.Needed\t12\tstarted in 12 recorded matches without a bound line (needed)\n",
+            "# recorded_unheard\tC.Needed\t12\tstarted in 12 recorded matches without a bound line (needed)\n# recorded_unheard\tD.Open\t99\tstarted in 99 recorded matches without a bound line (open)\n",
+        );
+    let parsed_added = parse_ledger(&added_rec).expect("valid header-adjusted addition");
+    let (obs_added, excl_added) =
+        compute_recorded_unheard(&parsed_added, &census, |ev| ev == "h.heard");
+    assert!(verify_recorded_unheard(&parsed_added, &obs_added, excl_added).is_err());
+
+    // 3. Wrong exclusion count fails closed, and raising exclusion ceilings fails the ratchet.
+    let bad_excl = RecordedExclusions {
+        cosmetic: 0,
+        seasonal: 1,
+        silent: 1,
+    };
+    assert!(verify_recorded_unheard(&parsed, &obs_rec, bad_excl).is_err());
+    let regressed_excl = base.replace(
+        "# max_recorded_excluded_cosmetic: 1",
+        "# max_recorded_excluded_cosmetic: 2",
+    );
+    assert!(check_ledger_ratchet(base, &regressed_excl).is_err());
+    // Invalid census inputs (blank line, `missing` event, matches <= 1, wrong count) fail closed.
+    assert!(parse_recorded_census("# recorded_events: 0\n\n").is_err());
+    assert!(parse_recorded_census("# recorded_events: 1\nmissing\t5\n").is_err());
+    assert!(parse_recorded_census("# recorded_events: 1\nA.Sound\t1\n").is_err());
+    assert!(parse_recorded_census("# recorded_events: 2\nA.Sound\t5\n").is_err());
 
     // Monotonic ratchet rejects adding a new cosmetic_in_library entry or raising its ceiling.
     let regressed_cos = base
@@ -413,6 +645,9 @@ C.Needed\tneeded\ta spell starts it in matches
 # max_unnamed: 0
 # max_cosmetic_in_library: 0
 # max_recorded_unheard: 0
+# max_recorded_excluded_cosmetic: 0
+# max_recorded_excluded_seasonal: 0
+# max_recorded_excluded_silent: 0
 B.Cosmetic\tcosmetic\tscripts/items/items_game.txt gives it to a worn item
 ";
     assert!(check_ledger_ratchet(base, shrunk).is_ok());
@@ -447,6 +682,12 @@ fn no_cosmetic_sound_event_is_named_by_a_game_library() {
 #[test]
 fn no_recorded_match_sound_stands_without_a_line_outside_baseline() {
     let ledger = parse_ledger(LEDGER).expect("parse coverage/sound_events.tsv");
+    let census =
+        parse_recorded_census(RECORDED_CENSUS).expect("parse coverage/recorded_sound_events.tsv");
+    assert!(
+        !census.is_empty(),
+        "recorded_sound_events.tsv census must be non-empty"
+    );
     let (install, cook, bindings) = stock();
     let unraised = [Trigger::ModifierApplied, Trigger::ModifierRemoved];
     let raised: Vec<Trigger> = bindings
@@ -462,37 +703,17 @@ fn no_recorded_match_sound_stands_without_a_line_outside_baseline() {
     let marked = marked(&install, &bindings);
     let is_heard = |lower: &str| catalog.event(lower).is_some() || marked.contains(lower);
 
-    let mut observed_unheard = BTreeSet::new();
-    // Every baseline recorded_unheard event that is still unheard stays in the observed set;
-    // once bound, it drops out of observed_unheard and verify_recorded_unheard demands shrinking.
-    for event in ledger.recorded_unheard.keys() {
-        if !is_heard(event) {
-            observed_unheard.insert(event.clone());
-        }
-    }
-    // Any multi-match event from replay_events.tsv that is not heard on a raised binding must
-    // stand in the baseline (catching any lost binding or unraised-only row).
-    for row in gemdota_assets::tsv::rows(REPLAY_EVENTS) {
-        let Some([_edge, _key, event, _source, _starts, matches_raw, _example]) = row.exact::<7>()
-        else {
-            continue;
-        };
-        let Ok(matches) = matches_raw.parse::<usize>() else {
-            continue;
-        };
-        if matches > 1 {
-            let lower = event.to_ascii_lowercase();
-            if !is_heard(&lower) {
-                observed_unheard.insert(lower);
-            }
-        }
-    }
+    let (observed_unheard, excluded) = compute_recorded_unheard(&ledger, &census, is_heard);
     println!(
-        "sound_recorded_unheard: observed={}, max={}",
+        "sound_recorded_unheard: census={}, observed={}, max={}, excluded=(cosmetic={}, seasonal={}, silent={})",
+        census.len(),
         observed_unheard.len(),
-        ledger.max_recorded_unheard
+        ledger.max_recorded_unheard,
+        excluded.cosmetic,
+        excluded.seasonal,
+        excluded.silent,
     );
-    verify_recorded_unheard(&ledger, &observed_unheard)
+    verify_recorded_unheard(&ledger, &observed_unheard, excluded)
         .expect("recorded multi-match unheard sounds must match coverage/sound_events.tsv");
 }
 

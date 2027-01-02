@@ -12,7 +12,10 @@
 # max_silent: 16
 # max_unnamed: 637
 # max_cosmetic_in_library: 46
-# max_recorded_unheard: 397
+# max_recorded_unheard: 398
+# max_recorded_excluded_cosmetic: 218
+# max_recorded_excluded_seasonal: 7
+# max_recorded_excluded_silent: 3
 0.PreAttack	silent	it has no clip
 10thAnniversary.PartyHat.Cast	seasonal	of the event file game_sounds_greevil
 10thAnniversary.PartyHat.Death	seasonal	of the event file game_sounds_greevil
@@ -2283,6 +2286,7 @@ xray.beep	open	scripts/sound_operator_stacks.txt names it
 # recorded_unheard	Ability.PlasmaFieldImpact	6	started in 6 recorded matches without a bound line (needed)
 # recorded_unheard	Aegis.Timer	160	started in 160 recorded matches without a bound line (open)
 # recorded_unheard	Building_Generic.PartialDestruction	240	started in 240 recorded matches without a bound line (open)
+# recorded_unheard	DOTAMusic_Hero.Reincarnate	165	started in 165 recorded matches without a bound line (music stinger)
 # recorded_unheard	DOTA_Item.BlinkDagger.NailedIt	102	started in 102 recorded matches without a bound line (needed)
 # recorded_unheard	DOTA_Item.LinkensSphere.Activate	186	started in 186 recorded matches without a bound line (needed)
 # recorded_unheard	DOTA_Item.Maim	23	started in 23 recorded matches without a bound line (open)
