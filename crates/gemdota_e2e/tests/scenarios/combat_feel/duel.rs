@@ -594,3 +594,44 @@ mod chromium {
         );
     }
 }
+
+#[test]
+#[ignore = "red: GD-G01-011: nothing starts the blood and the flash of a blow"]
+fn a_blow_on_a_hero_draws_blood_and_flashes() {
+    use super::super::{
+        duel::Duel,
+        hud_heroes::{expect_that, hero},
+    };
+    use dotaoss_proto::Target;
+    use gemdota_engine::api::Action;
+
+    let mut duel = Duel::against(hero("abaddon"), HeroId::AXE, [140, 0]);
+    let foe = duel.foe.expect("enemy Axe");
+    duel.screen.forget();
+    duel.screen.order(Action::Attack(Target::Unit(foe)));
+    let mut blood = 0u32;
+    let mut flash = 0u32;
+    for _ in 0..48 {
+        duel.ticks(1);
+        blood = blood.max(duel.screen.drawn("generic_hit_blood"));
+        flash = flash.max(duel.screen.drawn("damage_flash"));
+    }
+    expect_that(
+        (duel.screen.heard("Hero_Abaddon.Attack"), duel.screen.peak()),
+        duel.screen.heard("Hero_Abaddon.Attack") > 0 && duel.screen.peak() > 0.05,
+        "Abaddon's attack is heard",
+    );
+    expect(
+        [
+            ("generic_hit_blood.vpcf", blood > 0),
+            ("damage_flash.vpcf", flash > 0),
+        ],
+        Expected::contract(
+            "a melee blow on a hero draws both blood and a damage flash",
+            [
+                ("generic_hit_blood.vpcf", true),
+                ("damage_flash.vpcf", true),
+            ],
+        ),
+    );
+}
