@@ -511,6 +511,43 @@ fn tall_stalks_stand_before_the_blades_around_them() {
     hold("the ears of the grass are seen", ears > 60, ears);
 }
 
+/// Lane grass keeps natural cloud-free brightness and visible blade contrast across the Radiant
+/// turf.
+#[test]
+fn radiant_lane_grass_keeps_its_daylight_tone_and_blades() {
+    const TURF: Area = [900, 260, 280, 200];
+    let radiant = &Group::Ground.frames()["ground_radiant"];
+    let samples: Vec<[i32; 3]> = pixels(radiant, TURF).collect();
+    let lumas: Vec<i32> = samples
+        .iter()
+        .map(|&[r, g, b]| (30 * r + 59 * g + 11 * b) / 100)
+        .collect();
+    let mean_luma = lumas.iter().sum::<i32>() / lumas.len() as i32;
+    let green_dominant = samples
+        .iter()
+        .filter(|&&[r, g, b]| g > b + 15 && g >= r)
+        .count()
+        * 100
+        / samples.len();
+    let blade_edges = lumas
+        .windows(2)
+        .filter(|pair| (pair[0] - pair[1]).abs() >= 12)
+        .count()
+        * 100
+        / lumas.len();
+    hold(
+        "grass stays within natural cloud-free daylight brightness",
+        (95..=165).contains(&mean_luma),
+        mean_luma,
+    );
+    hold(
+        "turf stays lush green",
+        green_dominant >= 50,
+        green_dominant,
+    );
+    hold("blades remain crisp", blade_edges >= 10, blade_edges);
+}
+
 /// Nobody can touch who slashes about, but all can see them, in the game as here.
 #[test]
 fn a_banished_body_is_gone_until_it_returns_while_its_portrait_stays() {
@@ -843,4 +880,282 @@ mod chromium {
             ),
         );
     }
+}
+
+fn disc_glare(
+    stage: &super::bodies::stage::Stage,
+    spot: dotaoss_proto::Vec2,
+    above: i64,
+    radius: i64,
+) -> f64 {
+    let [cx, cy] = stage.pixel_of(spot, above).map(i64::from);
+    let [width, height] = stage.screen.size.map(i64::from);
+    let picture = stage.screen.picture();
+    let (mut full, mut all) = (0_u32, 0_u32);
+    for down in -radius..=radius {
+        for along in -radius..=radius {
+            if along * along + down * down > radius * radius {
+                continue;
+            }
+            let (x, y) = (cx + along, cy + down);
+            if !(0..width).contains(&x) || !(0..height).contains(&y) {
+                continue;
+            }
+            let pixel = (y * width + x) as usize * 4;
+            full += u32::from(picture[pixel + 1] >= 250 && picture[pixel + 2] >= 250);
+            all += 1;
+        }
+    }
+    f64::from(full) / f64::from(all.max(1))
+}
+
+#[test]
+#[ignore = "red: GD-G11-013: the paint of Sinister Gaze lacks one of its pictures and comes out teal and not blue"]
+fn whom_lich_gazes_at_turns_blue() {
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage = super::bodies::stage::Stage::against(HeroId::LICH, HeroId::AXE, [450, 0]);
+    let enemy = stage.foe().id;
+    stage.cast("lich_sinister_gaze", Target::Unit(enemy));
+    let film = stage.film_ticks(20);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("lich_gaze"),
+            stage.heard("Hero_Lich.SinisterGaze.Target") > 0,
+        ),
+        Expected::contract(
+            "Sinister Gaze is drawn and heard on the enemy",
+            (true, true),
+        ),
+    );
+    let [cx, cy] = stage.pixel_of(stage.unit(enemy).pos, 60);
+    let patch = stage.screen.colours([
+        cx.saturating_sub(85) as usize,
+        cy.saturating_sub(85) as usize,
+        170,
+        170,
+    ]);
+    let teal = patch
+        .iter()
+        .filter(|&&[r, g, b]| {
+            let (r, g, b) = (u32::from(r), u32::from(g), u32::from(b));
+            g > 40 && g > 2 * r && g * 10 >= b * 9
+        })
+        .count();
+    let blue = patch
+        .iter()
+        .filter(|&&[r, g, b]| {
+            let (r, g, b) = (u32::from(r), u32::from(g), u32::from(b));
+            b > 40 && b * 4 > g * 5 && b * 2 > r * 3
+        })
+        .count();
+    expect(
+        (blue, teal, blue > 3 * teal),
+        Expected::contract(
+            "the gazed enemy is tinted blue rather than teal",
+            (blue, teal, true),
+        ),
+    );
+}
+
+/// Her own side still sees how much health she has.
+#[test]
+#[ignore = "red: GD-G16-016: the health bar of Phantom Assassin is gone as long as Blur lasts"]
+fn blur_leaves_her_health_bar() {
+    use dotaoss_proto::{HeroId, Target};
+
+    let mut stage =
+        super::bodies::stage::Stage::against(HeroId::PHANTOM_ASSASSIN, HeroId::AXE, [900, 0]);
+    let before = stage.hero_bars();
+    stage.cast("phantom_assassin_blur", Target::None);
+    stage.ticks(40);
+    stage.expect_heard(&[("Hero_PhantomAssassin.Blur", 1)]);
+    expect(
+        (before, stage.hero_bars()),
+        Expected::contract("both heroes keep their health bars during Blur", (2, 2)),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G23-010: an enraged Ursa keeps the colours of his fur"]
+fn rage_paints_the_body_of_ursa() {
+    use dotaoss_proto::{HeroId, Target};
+
+    let pale_fur_percent = |stage: &super::bodies::stage::Stage| -> usize {
+        let [cx, cy] = stage.pixel_of(stage.own().pos, 60);
+        let patch = stage.screen.colours([
+            cx.saturating_sub(65) as usize,
+            cy.saturating_sub(65) as usize,
+            130,
+            130,
+        ]);
+        let pale = patch
+            .iter()
+            .filter(|&&[r, g, b]| b > 100 && g > 95 && b >= r)
+            .count();
+        pale * 100 / patch.len()
+    };
+    for (ability, sound) in [
+        ("ursa_overpower", "Hero_Ursa.Overpower"),
+        ("ursa_enrage", "Hero_Ursa.Enrage"),
+    ] {
+        let mut stage = super::bodies::stage::Stage::against(HeroId::URSA, HeroId::AXE, [700, 0]);
+        stage.cast(ability, Target::None);
+        stage.ticks(20);
+        stage.expect_heard(&[(sound, 1)]);
+        let pale = pale_fur_percent(&stage);
+        expect(
+            (ability, pale, pale < 6),
+            Expected::contract(
+                "hero glow paints Ursa's blue-white fur red (under 6% blue-white fur)",
+                (ability, pale, true),
+            ),
+        );
+    }
+}
+
+#[test]
+#[ignore = "red: GD-G23-021: the rims of Power Cogs are white and not gold"]
+fn power_cogs_have_rims_of_gold() {
+    use dotaoss_proto::{Cheat, HeroId, SlotId, Target, Vec2};
+    use gemdota_engine::api::{Action, Perspective};
+    use gemdota_scratch::Scratch;
+    use gemdota_testkit::{
+        Client, Server,
+        capture::world_actors::on_map,
+        stage::{order, seat_ability_slot, settle, settle_ticks, setup, teleport},
+    };
+
+    const MIDDLE_LANE: [i32; 2] = [-3900, -3500];
+    let on_stage =
+        |offset: [i32; 2]| on_map([MIDDLE_LANE[0] + offset[0], MIDDLE_LANE[1] + offset[1]]);
+    let scratch = Scratch::new("looks_cogs_gold");
+    let path = scratch.join("match.drp");
+    let cast_tick = {
+        let server = Server::match_cheats_recording(path.clone());
+        let [mut me, mut foe] = server.playing([HeroId::RATTLETRAP, HeroId::AXE]);
+        for cheat in [
+            Cheat::AllVision { on: true },
+            Cheat::StartGame,
+            Cheat::CreepSpawning { on: false },
+            Cheat::TimeOfDay { night: false },
+        ] {
+            setup(&mut me, cheat);
+        }
+        for (player, x) in [(&mut me, 0), (&mut foe, 450)] {
+            setup(player, Cheat::Levels { count: 24 });
+            setup(player, Cheat::MaxAbilities);
+            setup(player, teleport(on_stage([x, 0])));
+        }
+        settle(&mut me, &mut foe);
+        for player in [&mut me, &mut foe] {
+            order(player, Action::Hold);
+        }
+        settle_ticks(&mut me, &mut foe, 30);
+        let slot = seat_ability_slot(&mut me, SlotId::of::<0>(), "rattletrap_power_cogs");
+        let tick = me.frame().header().tick;
+        order(&mut me, Action::Cast(slot, Target::None));
+        for _ in 0..50 {
+            Client::step(&mut me, &mut foe);
+        }
+        tick
+    };
+    let recording = std::fs::read(&path).expect("the recorded match");
+    let mut stage =
+        super::bodies::stage::Stage::from_recording(recording, Perspective::Spectator, [1280, 720]);
+    let [cx, cy] = on_stage([0, 0]);
+    stage.focus(Vec2::from_ints(cx, cy));
+    for _ in 0..6000 {
+        if stage.tick() >= cast_tick + 45 {
+            break;
+        }
+        stage.ticks(1);
+    }
+    stage.expect_heard(&[("Hero_Rattletrap.Power_Cogs", 1)]);
+    let [width, height] = stage.screen.size.map(|side| side as usize);
+    let area = [
+        width * 36 / 100,
+        height * 3 / 10,
+        width * 28 / 100,
+        height * 4 / 10,
+    ];
+    let (mut bright, mut gold) = (0_usize, 0_usize);
+    for [r, g, b] in stage.screen.colours(area) {
+        if r > 215 && g > 170 {
+            bright += 1;
+            gold += usize::from(b < 150);
+        }
+    }
+    expect(
+        (bright, bright > 1000),
+        Expected::contract("Power Cogs rim pixels are visible", (bright, true)),
+    );
+    let share = gold * 100 / bright.max(1);
+    expect(
+        (share, share > 50),
+        Expected::contract(
+            "more than half of bright Power Cog rim pixels are gold",
+            (share, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-001: the cloaked material of Io is drawn as an opaque ball"]
+fn io_is_a_glow_that_the_ground_shows_through() {
+    use dotaoss_proto::HeroId;
+
+    let mut stage = super::bodies::stage::Stage::demo(HeroId::WISP);
+    stage.ticks(30);
+    let glare = disc_glare(&stage, stage.own().pos, 130, 26);
+    stage.summon(HeroId::AXE, true, [350, 0]);
+    stage.forget();
+    let film = stage.film_ticks(60);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("wisp_ambient"),
+            stage.heard("Hero_Wisp.Attack") > 0,
+        ),
+        Expected::contract("Io ambient draws and attack is heard", (true, true)),
+    );
+    expect(
+        (glare, glare < 0.1),
+        Expected::contract(
+            "Io's cloaked sphere refracts rather than glaring solid white",
+            (glare, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G25-023: the skull of a Death Ward is a white blob"]
+fn the_skull_of_a_death_ward_is_shaded() {
+    use dotaoss_proto::{HeroId, Target, Vec2};
+
+    let mut stage =
+        super::bodies::stage::Stage::against(HeroId::WITCH_DOCTOR, HeroId::AXE, [400, 0]);
+    let ward_spot = Target::Pos(stage.spot([180, 0]));
+    stage.cast("witch_doctor_death_ward", ward_spot);
+    let film = stage.film_ticks(40);
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            film.saw("witchdoctor_ward_skull"),
+            stage.heard("Hero_WitchDoctor.Death_WardBuild") > 0,
+        ),
+        Expected::contract("Death Ward skull is drawn and heard", (true, true)),
+    );
+    let effects = stage.effects("witchdoctor_ward_skull.vpcf");
+    let [[x, y, z], _, ward, ..] = effects.first().expect("the Death Ward skull").points;
+    let spot = Vec2::from_ints(x as i32, y as i32);
+    let glare = disc_glare(&stage, spot, (z - ward[2]) as i64, 9);
+    expect(
+        (glare, glare < 0.3),
+        Expected::contract(
+            "Death Ward skull is shaded rather than clipping white",
+            (glare, true),
+        ),
+    );
 }
