@@ -1062,3 +1062,561 @@ fn ten_hero_5v5_teamfight_residency_and_budget_stress() {
         ),
     );
 }
+
+struct VoiceStage {
+    screen: super::screen::Screen,
+    device: gemdota_audio::DeviceReader,
+    block: Vec<f32>,
+    heard: Vec<gemdota_client::audio::Sounded>,
+    peak: f32,
+    foe: dotaoss_proto::EntityId,
+}
+
+impl VoiceStage {
+    fn duel(hero_id: HeroId, reach: i32) -> Self {
+        use super::{
+            hud_heroes::roster_pack,
+            screen::{Screen, at},
+        };
+        use dotaoss_proto::{Cheat, Vec2};
+        use gemdota_audio::SAMPLE_RATE;
+        use gemdota_client::AudioGains;
+        use gemdota_engine::api::Action;
+
+        let mut screen = Screen::new(roster_pack(), [1920, 1080]);
+        screen.play_demo(hero_id);
+        let client = screen.presenter.client_mut();
+        client.set_audio_gains(AudioGains {
+            music: 0,
+            ..client.audio_gains()
+        });
+        let device = screen
+            .presenter
+            .supervisor_mut()
+            .attach(SAMPLE_RATE, 2)
+            .expect("attach stereo audio device");
+        let mut stage = Self {
+            screen,
+            device,
+            block: vec![0.0; 2 * SAMPLE_RATE as usize / 60],
+            heard: Vec::new(),
+            peak: 0.0,
+            foe: dotaoss_proto::EntityId::new(1, 0),
+        };
+        stage.order(Action::Setup(Cheat::CreepSpawning { on: false }));
+        stage.order(Action::Setup(Cheat::Levels { count: 29 }));
+        stage.order(Action::Setup(Cheat::MaxAbilities));
+        stage.order(Action::Setup(Cheat::Wtf { on: true }));
+        stage.ticks(4);
+        let own_pos = stage.own().pos;
+        stage.order(Action::Setup(Cheat::CreateHero {
+            hero: HeroId::AXE,
+            enemy: true,
+            at: own_pos + Vec2::from_ints(reach, 0),
+        }));
+        stage.ticks(6);
+        stage.order(Action::Setup(Cheat::LevelBots { count: 29 }));
+        stage.order(Action::Stop);
+        stage.ticks(15);
+        stage.foe = stage
+            .units()
+            .into_iter()
+            .find(|u| u.hero == Some(HeroId::AXE) && u.team == dotaoss_proto::Team::Dire)
+            .expect("spawned Axe")
+            .id;
+        stage
+            .screen
+            .presenter
+            .focus_point(at(stage.screen.now), stage.own().pos);
+        stage.forget();
+        stage
+    }
+
+    fn order(&mut self, action: gemdota_engine::api::Action) {
+        self.screen.order(action);
+    }
+
+    fn ticks(&mut self, count: usize) {
+        for _ in 0..count {
+            for _ in 0..2 {
+                self.screen.settle();
+                self.device.fill(&mut self.block);
+                let loudest = self.block.iter().fold(0.0f32, |p, &v| p.max(v.abs()));
+                self.peak = self.peak.max(loudest);
+                self.heard
+                    .extend(self.screen.presenter.client_mut().take_sounded());
+            }
+        }
+    }
+
+    fn forget(&mut self) {
+        self.screen.presenter.client_mut().take_sounded();
+        self.heard.clear();
+        self.peak = 0.0;
+    }
+
+    fn units(&self) -> Vec<dotaoss_proto::UnitView> {
+        self.screen
+            .presenter
+            .match_snapshot(super::screen::at(self.screen.now))
+            .frame
+            .expect("frame")
+            .snapshot()
+            .units
+            .clone()
+    }
+
+    fn own(&self) -> dotaoss_proto::UnitView {
+        self.screen
+            .presenter
+            .match_snapshot(super::screen::at(self.screen.now))
+            .frame
+            .expect("frame")
+            .hero(SlotId::of::<0>())
+            .expect("own hero")
+            .observation()
+            .clone()
+    }
+
+    fn enemy(&self) -> dotaoss_proto::UnitView {
+        self.units()
+            .into_iter()
+            .find(|u| u.id == self.foe)
+            .expect("enemy Axe")
+    }
+
+    fn heard_event(&self, event: &str) -> usize {
+        self.heard.iter().filter(|s| s.event == event).count()
+    }
+
+    fn heard_prefix(&self, prefix: &str) -> usize {
+        self.heard
+            .iter()
+            .filter(|s| s.event.starts_with(prefix))
+            .count()
+    }
+
+    fn heard_clip_folder(&self, folder: &str) -> usize {
+        self.heard
+            .iter()
+            .filter(|s| s.clip.starts_with(folder))
+            .count()
+    }
+}
+
+struct HeroLife {
+    hero: HeroId,
+    voice: &'static str,
+    way: Option<&'static str>,
+    bolt: Option<&'static str>,
+    attack: &'static str,
+}
+
+fn verify_hero_life(life: &HeroLife) {
+    use super::hud_heroes::{expect_that, place};
+    use dotaoss_proto::{Target, Vec2};
+    use gemdota_engine::api::Action;
+
+    let _gpu = super::gpu_permit();
+    let mut stage = VoiceStage::duel(life.hero, 350);
+    let portrait_rect = place(stage.screen.ui(), &["PortraitContainer"]);
+    let before_face = stage.screen.colours(portrait_rect);
+    stage.ticks(20);
+    let own_id = stage.own().id;
+    let has_pose = stage
+        .screen
+        .presenter
+        .client()
+        .cast()
+        .sequence(own_id)
+        .is_some();
+    expect(
+        (has_pose, stage.screen.colours(portrait_rect) != before_face),
+        Expected::contract("standing hero is posed and portrait animates", (true, true)),
+    );
+
+    let pose = |s: &VoiceStage| {
+        s.screen
+            .presenter
+            .client()
+            .cast()
+            .sequence(own_id)
+            .map(str::to_owned)
+    };
+    let stood = pose(&stage);
+    let start_pos = stage.own().pos;
+    stage.forget();
+    stage.order(Action::Move(start_pos + Vec2::from_ints(-250, -100)));
+    stage.ticks(18);
+    expect(
+        (pose(&stage) != stood, stage.own().pos != start_pos),
+        Expected::contract("hero changes pose and moves when walking", (true, true)),
+    );
+    stage.ticks(27);
+    if let Some(way) = life.way {
+        expect_that(
+            (way, stage.heard_event(way)),
+            stage.heard_event(way) > 0,
+            "footstep sound is heard",
+        );
+    }
+    expect_that(
+        stage.peak,
+        stage.peak > 0.05,
+        "walking produces audible sound",
+    );
+
+    stage.forget();
+    let foe_max = stage.enemy().max_hp;
+    let foe_id = stage.foe;
+    stage.order(Action::Attack(Target::Unit(foe_id)));
+    let mut bolt_drawn = 0u32;
+    for _ in 0..80 {
+        stage.ticks(1);
+        if let Some(bolt) = life.bolt {
+            bolt_drawn = bolt_drawn.max(stage.screen.drawn(bolt));
+        }
+        if stage.enemy().hp < foe_max && stage.heard_event(life.attack) > 0 {
+            break;
+        }
+    }
+    expect(
+        (
+            stage.enemy().hp < foe_max,
+            stage.heard_event(life.attack) > 0,
+            life.bolt.is_none() || bolt_drawn > 0,
+            stage.peak > 0.05,
+        ),
+        Expected::contract(
+            "hero attacks deal damage, play attack sound, and draw attack projectile if ranged",
+            (true, true, true, true),
+        ),
+    );
+
+    stage.forget();
+    let mut answered = false;
+    for turn in 0..8 {
+        let side = if turn % 2 == 0 { 200 } else { -200 };
+        let to = stage.own().pos + Vec2::from_ints(side, 0);
+        stage.order(Action::Move(to));
+        stage.ticks(45);
+        if stage.heard_prefix(life.voice) > 0 {
+            answered = true;
+            break;
+        }
+    }
+    expect(
+        answered,
+        Expected::contract("hero answers move orders with a voice line", true),
+    );
+}
+
+#[test]
+fn leshrac_is_seen_and_heard_to_stand_to_walk_and_to_strike() {
+    verify_hero_life(&HeroLife {
+        hero: HeroId::LESHRAC,
+        voice: "leshrac_",
+        way: Some("Hero_Leshrac.Footsteps"),
+        bolt: Some("leshrac_base_attack"),
+        attack: "Hero_Leshrac.Attack",
+    });
+}
+
+#[test]
+fn lich_is_seen_and_heard_to_stand_to_float_and_to_strike() {
+    verify_hero_life(&HeroLife {
+        hero: HeroId::LICH,
+        voice: "lich_",
+        way: None,
+        bolt: Some("lich_base_attack"),
+        attack: "Hero_Lich.Attack",
+    });
+}
+
+#[test]
+fn lifestealer_is_seen_and_heard_to_stand_to_walk_and_to_strike() {
+    verify_hero_life(&HeroLife {
+        hero: HeroId::LIFE_STEALER,
+        voice: "life_stealer_",
+        way: Some("Hero_LifeStealer.Footsteps"),
+        bolt: None,
+        attack: "Hero_LifeStealer.Attack",
+    });
+}
+
+#[test]
+fn lina_is_seen_and_heard_to_stand_to_float_and_to_strike() {
+    verify_hero_life(&HeroLife {
+        hero: HeroId::LINA,
+        voice: "lina_",
+        way: None,
+        bolt: Some("lina_base_attack"),
+        attack: "Hero_Lina.attack",
+    });
+}
+
+#[test]
+fn lion_is_seen_and_heard_to_stand_to_walk_and_to_strike() {
+    verify_hero_life(&HeroLife {
+        hero: HeroId::LION,
+        voice: "lion_",
+        way: None,
+        bolt: Some("lion_base_attack"),
+        attack: "Hero_Lion.Attack",
+    });
+}
+
+struct RosterHeroSpec {
+    slug: &'static str,
+    title: &'static str,
+    reach: i32,
+    blow: &'static [&'static str],
+    voice: &'static str,
+    has_last_words: bool,
+}
+
+fn verify_roster_hero(spec: &RosterHeroSpec) {
+    use super::hud_heroes::{expect_that, hero, hover_panel, panel, texts};
+    use dotaoss_proto::{Cheat, Target, Vec2};
+    use gemdota_engine::api::Action;
+
+    let is_raw = |text: &str| {
+        ["DOTA_", "%%", "{s:", "{d:", "special_bonus"]
+            .iter()
+            .any(|mark| text.contains(mark))
+    };
+    let _gpu = super::gpu_permit();
+    let mut stage = VoiceStage::duel(hero(spec.slug), spec.reach);
+    let center_texts = texts(stage.screen.ui(), &["center_block"]);
+    expect_that(
+        (&center_texts, spec.title),
+        center_texts
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(spec.title)),
+        "hero title is displayed on the HUD",
+    );
+    let bar = panel(stage.screen.ui(), &["abilities"]);
+    let btns: Vec<_> = stage
+        .screen
+        .ui()
+        .descendants(bar)
+        .expect("abilities")
+        .iter()
+        .filter(|p| p.name.as_deref() == Some("AbilityButton") && p.geometry.visible)
+        .map(|p| p.id)
+        .collect();
+    expect_that(btns.len(), btns.len() >= 4, "at least four ability buttons");
+    for btn in btns {
+        hover_panel(&mut stage.screen, btn);
+        let tip = texts(stage.screen.ui(), &["Tooltips"]);
+        expect_that(
+            &tip,
+            !tip.is_empty() && !tip.iter().any(|t| is_raw(t)),
+            "ability tooltip is populated without raw tokens",
+        );
+    }
+    stage.screen.click(&["StatBranch"], 15);
+    let talents = texts(stage.screen.ui(), &["StatBranchDrawer"]);
+    expect_that(
+        &talents,
+        talents.len() >= 8 && !talents.iter().any(|t| is_raw(t)),
+        "talent drawer lists all 8 localized talents without raw tokens",
+    );
+    stage.screen.click(&["StatBranch"], 15);
+
+    let own_id = stage.own().id;
+    let start = stage.own().pos;
+    // Wait out the hero's initial spawn greeting before checking walk voice answers.
+    stage.ticks(120);
+    stage.forget();
+    let mut saw_run = false;
+    let mut answered = false;
+    for turn in 0..4 {
+        let off = if turn % 2 == 0 { [-450, -100] } else { [0, 0] };
+        stage.order(Action::Move(start + Vec2::from_ints(off[0], off[1])));
+        for _ in 0..35 {
+            stage.ticks(1);
+            if stage
+                .screen
+                .presenter
+                .client()
+                .cast()
+                .sequence(own_id)
+                .is_some_and(|s| s.to_ascii_lowercase().contains("run"))
+            {
+                saw_run = true;
+            }
+            if stage.heard_prefix(spec.voice) > 0 {
+                answered = true;
+            }
+        }
+        if saw_run && answered {
+            break;
+        }
+    }
+    expect(
+        (saw_run, answered, stage.peak > 0.05),
+        Expected::contract("hero runs and answers walk order", (true, true, true)),
+    );
+
+    stage.order(Action::Move(start));
+    stage.ticks(60);
+    stage.forget();
+    let foe_id = stage.foe;
+    stage.order(Action::Attack(Target::Unit(foe_id)));
+    let mut saw_attack = false;
+    for _ in 0..50 {
+        stage.ticks(1);
+        if stage
+            .screen
+            .presenter
+            .client()
+            .cast()
+            .sequence(own_id)
+            .is_some_and(|s| s.to_ascii_lowercase().contains("attack"))
+        {
+            saw_attack = true;
+        }
+    }
+    let unheard: Vec<&str> = spec
+        .blow
+        .iter()
+        .copied()
+        .filter(|ev| stage.heard_event(ev) == 0)
+        .collect();
+    expect(
+        (saw_attack, unheard),
+        Expected::contract(
+            "hero plays attack animation and sound",
+            (true, Vec::<&str>::new()),
+        ),
+    );
+
+    stage.forget();
+    stage.order(Action::Setup(Cheat::Suicide));
+    stage.ticks(60);
+    expect(
+        stage.heard_prefix(spec.voice) > 0,
+        Expected::contract("hero death voice matches expectation", spec.has_last_words),
+    );
+}
+
+#[test]
+fn lone_druid_walks_strikes_falls_and_is_told_of() {
+    verify_roster_hero(&RosterHeroSpec {
+        slug: "lone_druid",
+        title: "Lone Druid",
+        reach: 500,
+        blow: &["Hero_LoneDruid.preAttack", "Hero_LoneDruid.Attack"],
+        voice: "lone_druid_lone_druid_",
+        has_last_words: true,
+    });
+}
+
+#[test]
+fn luna_walks_strikes_falls_and_is_told_of() {
+    verify_roster_hero(&RosterHeroSpec {
+        slug: "luna",
+        title: "Luna",
+        reach: 300,
+        blow: &["Hero_Luna.Attack", "Hero_Luna.ProjectileImpact"],
+        voice: "luna_luna_",
+        has_last_words: true,
+    });
+}
+
+#[test]
+fn lycan_walks_strikes_falls_and_is_told_of() {
+    verify_roster_hero(&RosterHeroSpec {
+        slug: "lycan",
+        title: "Lycan",
+        reach: 150,
+        blow: &["Hero_Lycan.PreAttack", "Hero_Lycan.Attack"],
+        voice: "lycan_lycan_",
+        has_last_words: true,
+    });
+}
+
+#[test]
+fn magnus_walks_strikes_falls_and_is_told_of() {
+    verify_roster_hero(&RosterHeroSpec {
+        slug: "magnataur",
+        title: "Magnus",
+        reach: 200,
+        blow: &["Hero_Magnataur.PreAttack", "Hero_Magnataur.Attack"],
+        voice: "magnataur_magn_",
+        has_last_words: true,
+    });
+}
+
+#[test]
+fn marci_walks_strikes_falls_and_is_told_of() {
+    verify_roster_hero(&RosterHeroSpec {
+        slug: "marci",
+        title: "Marci",
+        reach: 150,
+        blow: &["Hero_Marci.PreAttack", "Hero_Marci.Attack"],
+        voice: "marci_",
+        has_last_words: false,
+    });
+}
+
+#[test]
+fn each_hero_walks_strikes_and_dies_in_sight_and_in_hearing() {
+    use super::hud_heroes::hero;
+    use dotaoss_proto::{Cheat, Target, Vec2};
+    use gemdota_engine::api::Action;
+
+    let _gpu = super::gpu_permit();
+    let mut amiss = Vec::new();
+    for slug in ["mars", "medusa", "mirana", "monkey_king"] {
+        let mut stage = VoiceStage::duel(hero(slug), 300);
+        let start = stage.own().pos;
+        stage.order(Action::Move(start + Vec2::from_ints(-200, 0)));
+        stage.ticks(20);
+        stage.order(Action::Move(start));
+        stage.ticks(20);
+        stage.forget();
+        let foe_id = stage.foe;
+        stage.order(Action::Attack(Target::Unit(foe_id)));
+        stage.ticks(55);
+        let strikes = stage
+            .heard
+            .iter()
+            .filter(|s| s.event.starts_with("Hero_") && s.event.contains("ttack"))
+            .count();
+        stage.order(Action::Setup(Cheat::Invulnerable { on: false }));
+        let spot = stage.own().pos;
+        stage
+            .screen
+            .presenter
+            .focus_point(super::screen::at(stage.screen.now), spot);
+        stage.ticks(6);
+        stage.forget();
+        let before = stage.screen.picture();
+        stage.order(Action::Setup(Cheat::Suicide));
+        stage.ticks(60);
+        let after = stage.screen.picture();
+        let changed = before
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(after.as_chunks::<4>().0)
+            .filter(|(a, b)| (0..3).any(|c| a[c].abs_diff(b[c]) > 14))
+            .count();
+        let cries = stage.heard_clip_folder(&format!("sounds/vo/{slug}/"));
+        if strikes == 0 || cries == 0 || changed < 400 || stage.peak <= 0.05 {
+            amiss.push(format!(
+                "{slug}: strikes={strikes}, cries={cries}, changed={changed}, peak={:.3}",
+                stage.peak
+            ));
+        }
+    }
+    expect(
+        amiss,
+        Expected::contract(
+            "Mars, Medusa, Mirana, and Monkey King each walk, strike, and die visibly and audibly",
+            Vec::<String>::new(),
+        ),
+    );
+}
