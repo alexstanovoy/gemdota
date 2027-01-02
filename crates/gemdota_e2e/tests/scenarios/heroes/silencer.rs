@@ -2,6 +2,7 @@
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{HeroId, Vec2};
 use gemdota_testkit::{Expected, expect};
+use std::collections::BTreeMap;
 
 fn world_labels(duel: &Duel) -> Vec<String> {
     let overlay = duel.screen.presenter.client().world_overlay();
@@ -21,6 +22,28 @@ fn distance(point: [f32; 3], pos: Vec2) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
+fn drawn_silence_rings(duel: &Duel) -> Vec<(u64, [f32; 3])> {
+    let now = duel
+        .screen
+        .presenter
+        .last_capture_meta()
+        .map_or(0, |last| last.game_micros);
+    let live = duel
+        .screen
+        .presenter
+        .client()
+        .live_effects()
+        .filter(|effect| effect.start.at.micros() <= now);
+    let snapshots = duel.screen.presenter.effect_snapshots();
+    live.zip(snapshots)
+        .filter(|(_, fx)| {
+            fx.root.contains("silencer_global_silence_hero.vpcf")
+                && fx.draws.iter().any(|draw| draw.count > 0)
+        })
+        .map(|(effect, fx)| (effect.start.id.get(), fx.points[0]))
+        .collect()
+}
+
 #[test]
 #[ignore = "red: GD-G19-037: the ring of Global Silence opens around Silencer instead of each enemy"]
 fn a_global_silence_rings_whom_it_silences() {
@@ -34,13 +57,11 @@ fn a_global_silence_rings_whom_it_silences() {
         duel.read(second, |unit| unit.pos),
     ];
     duel.cast("silencer_global_silence", Aim::Nobody);
-    let mut ring_spots = Vec::new();
+    let mut rings = BTreeMap::new();
     for _ in 0..30 {
         duel.ticks(1);
-        for fx in duel.screen.effects("silencer_global_silence_hero.vpcf") {
-            if fx.draws.iter().any(|draw| draw.count > 0) {
-                ring_spots.push(fx.points[0]);
-            }
+        for (id, spot) in drawn_silence_rings(&duel) {
+            rings.entry(id).or_insert(spot);
         }
     }
     duel.expect_heard(&[("Hero_Silencer.GlobalSilence.Cast", 1)]);
@@ -49,20 +70,27 @@ fn a_global_silence_rings_whom_it_silences() {
         Expected::contract("the silenced label is shown", true),
     );
     expect(
-        !ring_spots.is_empty(),
+        !rings.is_empty(),
         Expected::contract("at least one silence ring is drawn", true),
     );
-    let on_each_foe = foes
+    let rings_per_foe: Vec<usize> = foes
         .iter()
-        .all(|foe| ring_spots.iter().any(|spot| distance(*spot, *foe) < 100.0));
-    let on_silencer = ring_spots
-        .iter()
-        .any(|spot| distance(*spot, own_pos) < 100.0);
+        .map(|foe| {
+            rings
+                .values()
+                .filter(|spot| distance(**spot, *foe) < 100.0)
+                .count()
+        })
+        .collect();
+    let rings_on_silencer = rings
+        .values()
+        .filter(|spot| distance(**spot, own_pos) < 100.0)
+        .count();
     expect(
-        (on_each_foe, on_silencer),
+        (rings_per_foe, rings_on_silencer),
         Expected::contract(
-            "a ring opens at each silenced enemy and none at Silencer",
-            (true, false),
+            "one ring opens at each silenced enemy and none at Silencer",
+            (vec![1, 1], 0),
         ),
     );
 }
