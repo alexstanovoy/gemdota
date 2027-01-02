@@ -318,7 +318,10 @@ class Runner:
         return [str(self.governor), *alone, "--mem", step.memory, *vram, "--", "env", "-v", *step.command]
 
     def step_environment(self, step: Step) -> dict[str, str]:
-        return gate_machine.environment() | ({"HEAVY": str(self.governor)} if self.governor else {}) | step.environment
+        env = gate_machine.environment() | ({"HEAVY": str(self.governor)} if self.governor else {}) | step.environment
+        if cache := env.get("__GL_SHADER_DISK_CACHE_PATH"):
+            Path(cache).mkdir(parents=True, exist_ok=True)
+        return env
 
     def verify_unchanged(self, step: Step) -> str | None:
         if tree_key() != self.tree:

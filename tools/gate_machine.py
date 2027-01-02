@@ -55,11 +55,20 @@ def git(*arguments: str, cwd: Path = ROOT, environment: dict[str, str] | None = 
     return done.stdout.strip()
 
 
+def shader_cache_environment(root: Path = ROOT) -> dict[str, str]:
+    """Per-build driver shader disk cache, kept out of the user's bounded cache and never pruned during a run."""
+    return {
+        "__GL_SHADER_DISK_CACHE_PATH": str(gate_steps.target_directory(root) / "shader-cache"),
+        "__GL_SHADER_DISK_CACHE_SKIP_CLEANUP": "1",
+    }
+
+
 def environment() -> dict[str, str]:
     """What of the gate's environment reaches a step. Steps run in directories of their own, so where cargo builds is told by
     its whole path."""
     kept = {name: value for name, value in os.environ.items() if name not in GIT_PLACES and not SCRUBBED.match(name)}
-    return kept | ({"CARGO_TARGET_DIR": str(gate_steps.target_directory(ROOT))} if kept.get("CARGO_TARGET_DIR") else {})
+    target = {"CARGO_TARGET_DIR": str(gate_steps.target_directory(ROOT))} if kept.get("CARGO_TARGET_DIR") else {}
+    return kept | target | shader_cache_environment(ROOT)
 
 
 # --- what a pass is remembered by ----------------------------------------------------------------------------------------------

@@ -1048,12 +1048,14 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 
 def standalone_environment(governor: Path | None) -> dict[str, str]:
-    """Environment for direct CLI runs: preserves developer capture variables while setting glibc trim thresholds."""
+    """Environment for direct CLI runs: preserves developer capture variables while setting glibc trim thresholds and shader cache."""
     env = dict(os.environ)
     if env.get("CARGO_TARGET_DIR"):
         env["CARGO_TARGET_DIR"] = str(gate_steps.target_directory(ROOT))
     if governor is not None:
         env["HEAVY"] = str(governor)
+    for name, value in gate_machine.shader_cache_environment(ROOT).items():
+        env.setdefault(name, value)
     return env | gate_steps.FREED_IS_GIVEN_BACK
 
 
@@ -1269,6 +1271,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     log_dir = (options.log_dir.absolute() if options.log_dir is not None
                else gate_steps.target_directory(ROOT) / "gate/run-scenarios")
     log_dir.mkdir(parents=True, exist_ok=True)
+    if cache := env.get("__GL_SHADER_DISK_CACHE_PATH"):
+        Path(cache).mkdir(parents=True, exist_ok=True)
     stopped_fd, stop_fd = os.pipe()
     os.set_blocking(stop_fd, False)
     signalled: int | None = None

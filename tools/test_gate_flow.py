@@ -470,6 +470,32 @@ class GateFlow(GateRepository):
         self.refused(3, "GATE-PARTIAL", "full", "--only", "product-native", CARGO_TARGET_DIR="target-of-host")
         self.assertEqual((self.repo / "target/told").read_text(), f"{self.repo.resolve()}/target-of-host\n")
 
+    def test_every_step_gets_a_persistent_per_build_shader_disk_cache(self):
+        self.write(
+            "tools/product",
+            '#!/bin/sh\nprintf "%s\\n%s\\n%d\\n" "$__GL_SHADER_DISK_CACHE_PATH" "$__GL_SHADER_DISK_CACHE_SKIP_CLEANUP" "$(test -d "$__GL_SHADER_DISK_CACHE_PATH" && echo 1 || echo 0)" > target/shader_env\n',
+            executable=True,
+        )
+        (self.repo / "target").mkdir()
+        self.refused(
+            3,
+            "GATE-PARTIAL",
+            "full",
+            "--only",
+            "product-native",
+            __GL_SHADER_DISK_CACHE_PATH="/tmp/ignored",
+            __GL_SHADER_DISK_CACHE_SKIP_CLEANUP="0",
+        )
+        self.assertEqual(
+            (self.repo / "target/shader_env").read_text().splitlines(),
+            [f"{self.repo.resolve()}/target/shader-cache", "1", "1"],
+        )
+        self.refused(3, "GATE-PARTIAL", "full", "--only", "product-native", "--again", CARGO_TARGET_DIR="target-of-host")
+        self.assertEqual(
+            (self.repo / "target/shader_env").read_text().splitlines(),
+            [f"{self.repo.resolve()}/target-of-host/shader-cache", "1", "1"],
+        )
+
     def test_what_cargo_builds_is_no_change_of_the_tree(self):
         self.passes(CARGO_TARGET_DIR="target-of-host")
         self.assertTrue((self.repo / "target-of-host/gate").is_dir())
