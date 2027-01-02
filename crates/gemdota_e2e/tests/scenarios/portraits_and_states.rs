@@ -747,3 +747,89 @@ mod chromium {
         );
     }
 }
+
+#[test]
+#[ignore = "red: GD-G09-024: the HUD is not told that the unit is silenced, muted or stunned"]
+fn a_silenced_hero_wears_a_mask_over_its_portrait() {
+    use super::{
+        duel::{Aim, Duel},
+        hud_heroes::{expect_that, place},
+    };
+    let white_of_portrait = |screen: &super::screen::Screen| {
+        let portrait = place(screen.ui(), &["PortraitContainer"]);
+        screen
+            .colours(portrait)
+            .into_iter()
+            .filter(|c| c.iter().all(|&part| part > 190))
+            .count()
+    };
+    let mut duel = Duel::alone(HeroId::HUSKAR);
+    duel.give("item_mask_of_madness");
+    duel.ticks(10);
+    let before = white_of_portrait(&duel.screen);
+    duel.screen.forget();
+    duel.cast("item_mask_of_madness", Aim::Nobody);
+    duel.ticks(25);
+    duel.expect_heard(&[("DOTA_Item.MaskOfMadness.Activate", 1)]);
+    let ui = duel.screen.ui();
+    let root_silenced = ui
+        .panel(ui.root())
+        .expect("HUD root")
+        .classes
+        .iter()
+        .any(|c| c == "Silenced");
+    let after = white_of_portrait(&duel.screen);
+    expect_that(
+        (root_silenced, before, after),
+        root_silenced && after > before + 300,
+        "silenced hero sets Silenced on the HUD root and shows the white portrait mask",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G21-013: nothing throws a shadow on a portrait"]
+fn sven_stands_in_his_own_shadow_on_his_portrait_as_he_answers() {
+    use super::{
+        hud_heroes::{expect_that, fresh_demo, place, step_ticks},
+        screen::at,
+    };
+    let _gpu = super::gpu_permit();
+    let mut screen = fresh_demo(HeroId::SVEN);
+    step_ticks(&mut screen, 60);
+    let start = screen
+        .presenter
+        .match_snapshot(at(screen.now))
+        .frame
+        .expect("frame")
+        .hero(SlotId::of::<0>())
+        .expect("Sven")
+        .observation()
+        .pos;
+    let portrait_rect = place(screen.ui(), &["PortraitContainer"]);
+    let flooded = |screen: &super::screen::Screen| {
+        let colours = screen.colours(portrait_rect);
+        let orange = colours
+            .iter()
+            .filter(|[r, g, _]| *r > 110 && u32::from(*r) > 2 * u32::from(*g))
+            .count();
+        orange as f64 / colours.len().max(1) as f64
+    };
+    screen.forget();
+    screen.order(Action::Move(start + Vec2::from_ints(300, 0)));
+    let mut shares = Vec::new();
+    for _ in 0..6 {
+        step_ticks(&mut screen, 15);
+        shares.push(flooded(&screen));
+    }
+    expect_that(
+        screen.peak(),
+        screen.peak() > 0.05,
+        "Sven's answer is audible",
+    );
+    let most = shares.iter().copied().fold(0.0, f64::max);
+    expect_that(
+        &shares,
+        most < 0.06,
+        "Sven's portrait stays under 6% orange key-light flood thanks to self-shadowing",
+    );
+}
