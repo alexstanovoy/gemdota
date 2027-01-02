@@ -887,21 +887,29 @@ fn with_armlet_on() -> Duel {
     duel
 }
 
-fn razor_with_costs() -> (Screen, super::Permit) {
+fn razor_with_costs() -> (Screen, super::roster_sweep::AudioWatch, super::Permit) {
     let gpu = super::gpu_permit();
-    let mut screen = fresh_demo(hero_by_slug("razor"));
+    let mut screen = Screen::new(super::hud_heroes::roster_pack(), [1920, 1080]);
+    screen.play_demo(hero_by_slug("razor"));
+    let mut audio = super::roster_sweep::AudioWatch::attach(&mut screen);
     screen.order(Action::Setup(Cheat::CreepSpawning { on: false }));
     screen.order(Action::Setup(Cheat::Levels { count: 29 }));
-    step_ticks(&mut screen, 2);
+    audio.ticks(&mut screen, 2);
     screen.order(Action::Setup(Cheat::MaxAbilities));
-    step_ticks(&mut screen, 150);
-    screen.forget();
-    (screen, gpu)
+    audio.ticks(&mut screen, 150);
+    audio.forget(&mut screen);
+    (screen, audio, gpu)
 }
 
-fn expect_refused_cast(screen: &mut Screen, word: &str, told_part: &str) {
-    step_ticks(screen, 150);
-    screen.forget();
+fn expect_refused_cast(
+    screen: &mut Screen,
+    audio: &mut super::roster_sweep::AudioWatch,
+    voice_prefix: &str,
+    cast_fail_event: &str,
+    told_part: &str,
+) {
+    audio.ticks(screen, 150);
+    audio.forget(screen);
     let before = screen.picture();
     let slot = screen
         .presenter
@@ -929,7 +937,7 @@ fn expect_refused_cast(screen: &mut Screen, word: &str, told_part: &str) {
             Action::Cast(AbilitySlot::new(slot as u8).expect("slot"), Target::None),
         ),
     ));
-    step_ticks(screen, 12);
+    audio.ticks(screen, 12);
     let after = screen.picture();
     let changed = before
         .as_chunks::<4>()
@@ -952,10 +960,18 @@ fn expect_refused_cast(screen: &mut Screen, word: &str, told_part: &str) {
         written.iter().any(|t| t.contains(told_part)),
         "the HUD tells why the spell was refused",
     );
+    let voice_lines = audio.heard_prefix(voice_prefix);
+    let fail_events = audio.heard_event(cast_fail_event);
     expect_that(
-        (word, screen.peak()),
-        screen.peak() > 0.05,
-        "the refusal is heard aloud",
+        (
+            voice_prefix,
+            voice_lines,
+            cast_fail_event,
+            fail_events,
+            audio.peak,
+        ),
+        voice_lines >= 1 && fail_events == 1 && audio.peak > 0.05,
+        "the refusal plays Razor's voice line and the stock CastFail event aloud",
     );
 }
 
@@ -1059,62 +1075,143 @@ fn huskar_pays_for_items_with_health_and_none_of_them_turns_blue() {
 #[test]
 #[ignore = "red: GD-G09-018: no slot is told that its owner is silenced, so nothing lies over the abilities"]
 fn a_silenced_hero_sees_it_on_every_ability() {
-    let mut duel = Duel::against(HeroId::JUGGERNAUT, HeroId::AXE, [450, 0]);
+    let mut duel = Duel::against(HeroId::ANTIMAGE, HeroId::AXE, [450, 0]);
     duel.give("item_mask_of_madness");
     duel.ticks(10);
     duel.screen.forget();
     duel.cast("item_mask_of_madness", Aim::Nobody);
     duel.ticks(20);
     duel.expect_heard(&[("DOTA_Item.MaskOfMadness.Activate", 1)]);
-    let own_silenced: Vec<bool> = (0..4)
-        .map(|slot| {
-            has_panel_class(
-                duel.screen.ui(),
-                &["abilities", &format!("Ability{slot}")],
-                "silenced",
-            )
-        })
-        .collect();
-    expect(
-        own_silenced,
-        Expected::contract(
-            "every ability slot of a silenced hero carries the silenced class",
-            vec![true; 4],
-        ),
-    );
+
+    // Own hero silenced: active slots (Ability1..=Ability3) carry `silenced`.
+    let own_silenced = (1..4).all(|slot| {
+        has_panel_class(
+            duel.screen.ui(),
+            &["abilities", &format!("Ability{slot}")],
+            "silenced",
+        )
+    });
+
+    // Inspected silenced enemy hero also carries `silenced` on its active slots.
     let foe = duel.foe.expect("foe");
     duel.cheat(Cheat::Control {
         target: Target::Unit(foe),
         control: ControlKind::Silence,
         ticks: ModifierTicks::new(150).expect("ticks"),
     });
-    let now = at(duel.screen.now);
-    let stamp = duel
-        .screen
-        .presenter
-        .match_snapshot(now)
-        .frame
-        .expect("frame")
-        .presented();
-    duel.screen
-        .presenter
-        .input(now, Input::Select(stamp, foe))
-        .expect("select silenced enemy");
-    duel.ticks(15);
-    let foe_silenced: Vec<bool> = (0..4)
-        .map(|slot| {
-            has_panel_class(
-                duel.screen.ui(),
-                &["abilities", &format!("Ability{slot}")],
-                "silenced",
-            )
-        })
-        .collect();
+    let select = |duel: &mut Duel, unit| {
+        let now = at(duel.screen.now);
+        let stamp = duel
+            .screen
+            .presenter
+            .match_snapshot(now)
+            .frame
+            .expect("frame")
+            .presented();
+        duel.screen
+            .presenter
+            .input(now, Input::Select(stamp, unit))
+            .expect("select unit");
+        duel.ticks(10);
+    };
+    select(&mut duel, foe);
+    let foe_silenced = [0usize, 1, 3].into_iter().all(|slot| {
+        has_panel_class(
+            duel.screen.ui(),
+            &["abilities", &format!("Ability{slot}")],
+            "silenced",
+        )
+    });
+    let own = duel.own();
+    select(&mut duel, own);
+    duel.ticks(200);
+
+    // Muted: item slot carries `unitmuted`.
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(own),
+        control: ControlKind::Mute,
+        ticks: ModifierTicks::new(60).expect("ticks"),
+    });
+    duel.ticks(10);
+    let muted = has_panel_class(duel.screen.ui(), &["inventory_slot_0"], "unitmuted");
+    duel.ticks(65);
+
+    // Hexed: active abilities `silenced`, items `unitmuted`, breakable passive `passives_disabled`.
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(own),
+        control: ControlKind::Hex,
+        ticks: ModifierTicks::new(60).expect("ticks"),
+    });
+    duel.ticks(10);
+    let hexed = has_panel_class(duel.screen.ui(), &["abilities", "Ability1"], "silenced")
+        && has_panel_class(duel.screen.ui(), &["inventory_slot_0"], "unitmuted")
+        && has_panel_class(
+            duel.screen.ui(),
+            &["abilities", "Ability0"],
+            "passives_disabled",
+        );
+    duel.ticks(65);
+
+    // Rooted: Blink (Ability1) carries `rooted_or_leashed`.
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(own),
+        control: ControlKind::Root,
+        ticks: ModifierTicks::new(60).expect("ticks"),
+    });
+    duel.ticks(10);
+    let rooted = has_panel_class(
+        duel.screen.ui(),
+        &["abilities", "Ability1"],
+        "rooted_or_leashed",
+    );
+    duel.ticks(65);
+
+    // Broken: Mana Break (Ability0, breakable passive) carries `passives_disabled`.
+    duel.cheat(Cheat::Control {
+        target: Target::Unit(own),
+        control: ControlKind::Break,
+        ticks: ModifierTicks::new(60).expect("ticks"),
+    });
+    duel.ticks(10);
+    let broken = has_panel_class(
+        duel.screen.ui(),
+        &["abilities", "Ability0"],
+        "passives_disabled",
+    );
+    drop(duel);
+
+    // Disarmed: attack-modifier ability (Huskar's Burning Spear, Ability1) carries `disarmed`.
+    let mut huskar = Duel::alone(HeroId::HUSKAR);
+    let huskar_id = huskar.own();
+    huskar.cheat(Cheat::Control {
+        target: Target::Unit(huskar_id),
+        control: ControlKind::Disarm,
+        ticks: ModifierTicks::new(60).expect("ticks"),
+    });
+    huskar.ticks(10);
+    let disarmed = has_panel_class(huskar.screen.ui(), &["abilities", "Ability1"], "disarmed");
+
     expect(
-        foe_silenced,
+        [
+            ("own_silenced", own_silenced),
+            ("foe_silenced", foe_silenced),
+            ("muted", muted),
+            ("hexed", hexed),
+            ("rooted", rooted),
+            ("disarmed", disarmed),
+            ("broken", broken),
+        ],
         Expected::contract(
-            "inspecting a silenced enemy hero also shows the silenced class on its ability slots",
-            vec![true; 4],
+            "ability and item slots carry stock state classes for silenced, muted, hexed, rooted, disarmed, and broken",
+            [
+                ("own_silenced", true),
+                ("foe_silenced", true),
+                ("muted", true),
+                ("hexed", true),
+                ("rooted", true),
+                ("disarmed", true),
+                ("broken", true),
+            ],
         ),
     );
 }
@@ -1161,7 +1258,7 @@ fn an_item_that_is_locked_from_combining_wears_a_lock() {
     duel.ticks(20);
     let [x, y, width, _] = place(duel.screen.ui(), &["inventory_slot_0", "AbilityButton"]);
     let corner = [x + width - 20, y + 2, 18, 18];
-    let before = duel.screen.colours(corner);
+    let before_lock = duel.screen.colours(corner);
     duel.screen
         .order(Action::LockCombining(ItemSlot::of::<0>(), true));
     duel.ticks(20);
@@ -1180,11 +1277,38 @@ fn an_item_that_is_locked_from_combining_wears_a_lock() {
         duel.screen.peak() > 0.05,
         "match audio is heard",
     );
+    let lock_class = has_panel_class(duel.screen.ui(), &["inventory_slot_0"], "combine_locked");
+    let lock_painted = duel.screen.colours(corner) != before_lock;
+    let mut branch = duel.read(duel.own(), |u| u.items[0].expect("Iron Branch in slot 0"));
+    drop(duel);
+
+    // Part 2: An item marked to be sold away from the shop (`ItemView::selling() == Some(true)`)
+    // carries `mark_for_sell` and reveals `#MarkForSellOverlay` on its inventory slot.
+    branch.set_locked(Some(false));
+    branch.set_selling(Some(true));
+    let mut stage = super::sounds::places::Stage::open();
+    let own_id = stage.hero.id;
+    let own_unit = stage
+        .view()
+        .units
+        .iter_mut()
+        .find(|u| u.id == own_id)
+        .expect("own hero on stage");
+    own_unit.items[0] = Some(branch);
+    stage.raised([], 3);
+    let sell_ui = stage.ear.client.active_ui().expect("match UI");
+    let sell_class = has_panel_class(sell_ui, &["inventory_slot_0"], "mark_for_sell");
+    let sell_overlay_visible = sell_ui
+        .resolve(panel(sell_ui, &["inventory_slot_0"]), "MarkForSellOverlay")
+        .ok()
+        .and_then(|id| sell_ui.panel(id).ok())
+        .is_some_and(|p| p.geometry.visible);
+
     expect(
-        duel.screen.colours(corner) != before,
+        (lock_class, lock_painted, sell_class, sell_overlay_visible),
         Expected::contract(
-            "a lock badge appears in the top-right corner of the icon",
-            true,
+            "combine-locked and mark-for-sell items wear combine_locked and mark_for_sell overlays",
+            (true, true, true, true),
         ),
     );
 }
@@ -1351,6 +1475,107 @@ fn a_new_effect_leaves_the_others_where_they_are_in_the_bar() {
 #[test]
 #[ignore = "red: GD-G17-020: a spell that silence refuses is refused without a word and with the plain sound"]
 fn a_silenced_hero_is_told_and_heard_why_a_spell_is_refused() {
+    use dotaoss_proto::{RejectReason, ServerMsg};
+
+    // Exhaustive contract table over every RejectReason variant (no wildcard arm so a new reason
+    // cannot be added without declaring its sound and HUD text expectation).
+    const ALL_REASONS: [RejectReason; 44] = [
+        RejectReason::HeroDead,
+        RejectReason::UnknownTarget,
+        RejectReason::WrongTargetKind,
+        RejectReason::OnCooldown,
+        RejectReason::NotEnoughMana,
+        RejectReason::NotEnoughGold,
+        RejectReason::EmptySlot,
+        RejectReason::NotCastable,
+        RejectReason::NotLearned,
+        RejectReason::NoCharges,
+        RejectReason::NotReady,
+        RejectReason::NotYourUnit,
+        RejectReason::UnknownItem,
+        RejectReason::NotAtShop,
+        RejectReason::InventoryFull,
+        RejectReason::Disabled,
+        RejectReason::NotYourItem,
+        RejectReason::ClosedGround,
+        RejectReason::NotInBag,
+        RejectReason::NoCheats,
+        RejectReason::BadCheat,
+        RejectReason::OutOfStock,
+        RejectReason::CannotLearn,
+        RejectReason::Unsellable,
+        RejectReason::NotAdmitted,
+        RejectReason::SeatHeld,
+        RejectReason::QueueFull,
+        RejectReason::NotDisassemblable,
+        RejectReason::CannotLockCombining,
+        RejectReason::HoldsRune,
+        RejectReason::ItemRestricted,
+        RejectReason::NothingToBuy,
+        RejectReason::HeroAlive,
+        RejectReason::NotAHero,
+        RejectReason::BadVersion,
+        RejectReason::VersionNotAllowed,
+        RejectReason::NoScanCharge,
+        RejectReason::NeutralItemsDisabled,
+        RejectReason::NeutralTierLocked,
+        RejectReason::NotEnoughMadstone,
+        RejectReason::InvalidNeutralChoice,
+        RejectReason::NoUpgradeToChoose,
+        RejectReason::InvalidUpgradeOption,
+        RejectReason::Silenced,
+    ];
+    let expectation = |reason: RejectReason| -> Option<(&'static str, &'static str)> {
+        match reason {
+            RejectReason::HeroDead => Some(("General.Dead", "dead")),
+            RejectReason::UnknownTarget => Some(("General.Cancel", "target")),
+            RejectReason::WrongTargetKind => Some(("General.Cancel", "target")),
+            RejectReason::OnCooldown => Some(("General.CastFail_AbilityInCooldown", "recharging")),
+            RejectReason::NotEnoughMana => Some(("General.CastFail_NoMana", "mana")),
+            RejectReason::NotEnoughGold => Some(("General.NoGold", "gold")),
+            RejectReason::EmptySlot => Some(("General.Cancel", "active")),
+            RejectReason::NotCastable => Some(("General.Cancel", "active")),
+            RejectReason::NotLearned => Some(("General.CastFail_AbilityNotLearned", "learned")),
+            RejectReason::NoCharges => Some(("General.CastFail_NoCharges", "charge")),
+            RejectReason::Disabled => Some(("General.CastFail_Silenced", "act")),
+            RejectReason::NotYourUnit => Some(("General.Cancel", "act")),
+            RejectReason::NotAtShop => Some(("General.SecretShopNotInRange", "shop")),
+            RejectReason::InventoryFull => Some(("General.Cancel", "full")),
+            RejectReason::NotYourItem | RejectReason::Unsellable => {
+                Some(("General.Cancel", "sold"))
+            }
+            RejectReason::ClosedGround => Some(("General.InvalidTarget_OutOfRange", "location")),
+            RejectReason::NotInBag => Some(("General.Cancel", "inventory")),
+            RejectReason::OutOfStock => Some(("General.Cancel", "stock")),
+            RejectReason::CannotLearn => Some(("General.CastFail_AbilityNotLearned", "point")),
+            RejectReason::QueueFull => Some(("General.Cancel", "queue")),
+            RejectReason::CannotLockCombining => Some(("General.CastFail_CantLockCombine", "")),
+            RejectReason::HoldsRune => Some(("General.Cancel", "drop")),
+            RejectReason::NoScanCharge => Some(("General.CastFail_NoCharges", "recharging")),
+            RejectReason::Silenced => Some(("General.CastFail_Silenced", "silenced")),
+            RejectReason::NotReady
+            | RejectReason::UnknownItem
+            | RejectReason::NoCheats
+            | RejectReason::BadCheat
+            | RejectReason::NotAdmitted
+            | RejectReason::SeatHeld
+            | RejectReason::NotDisassemblable
+            | RejectReason::ItemRestricted
+            | RejectReason::NothingToBuy
+            | RejectReason::HeroAlive
+            | RejectReason::NotAHero
+            | RejectReason::BadVersion
+            | RejectReason::VersionNotAllowed
+            | RejectReason::NeutralItemsDisabled
+            | RejectReason::NeutralTierLocked
+            | RejectReason::NotEnoughMadstone
+            | RejectReason::InvalidNeutralChoice
+            | RejectReason::NoUpgradeToChoose
+            | RejectReason::InvalidUpgradeOption => None,
+        }
+    };
+
+    // Part 1: Live silenced Queen of Pain cast.
     let mut duel = Duel::alone(HeroId::QUEEN_OF_PAIN);
     duel.screen.forget();
     duel.cheat(Cheat::Control {
@@ -1370,11 +1595,52 @@ fn a_silenced_hero_is_told_and_heard_why_a_spell_is_refused() {
         duel.screen.peak() > 0.05,
         "refusal is heard aloud",
     );
+    drop(duel);
+
+    // Part 2: Verify every HUD-facing RejectReason via OrderRejected on a live network Client.
+    let (mut ear, _) = super::sounds::ear::Ear::in_quiet();
+    let mut table_failures = Vec::new();
+    for (idx, reason) in ALL_REASONS.into_iter().enumerate() {
+        let Some((want_sound, want_word)) = expectation(reason) else {
+            continue;
+        };
+        ear.forget();
+        let now = ear.now();
+        ear.client
+            .on_server_msg(
+                now,
+                ServerMsg::OrderRejected {
+                    seq: (idx as u32) + 100,
+                    reason,
+                },
+            )
+            .expect("deliver OrderRejected");
+        ear.frames(3);
+        let got_sound = super::sounds::ear::times(&ear.heard, want_sound);
+        let error_msg = ear
+            .client
+            .active_ui()
+            .and_then(|ui| {
+                let panel = ui.resolve(ui.root(), "ErrorMessages").ok()?;
+                let shown = ui.panel(panel).ok()?;
+                let on = shown.classes.iter().any(|c| c == "ShowErrorMsg");
+                let label = ui.resolve(panel, "ErrorMsg").ok()?;
+                let text = ui.panel(label).ok()?.text.as_deref()?.to_ascii_lowercase();
+                on.then_some(text)
+            })
+            .unwrap_or_default();
+        let has_word = want_word.is_empty() || error_msg.contains(want_word);
+        if got_sound != 1 || !has_word {
+            table_failures.push(format!(
+                "{reason:?}: sound {want_sound}={got_sound}, word {want_word:?} in {error_msg:?}"
+            ));
+        }
+    }
     expect(
-        (is_told, heard),
+        (is_told, heard, table_failures),
         Expected::contract(
-            "a silenced cast shows a Silenced refusal message and plays General.CastFail_Silenced",
-            (true, 1),
+            "a silenced cast and every HUD-facing RejectReason play their stock CastFail sound and error text",
+            (true, 1, Vec::<String>::new()),
         ),
     );
 }
@@ -1468,7 +1734,7 @@ fn a_spell_shines_as_its_cooldown_ends() {
 
 #[test]
 fn a_spell_that_is_not_ready_is_refused_on_the_screen_and_aloud() {
-    let (mut screen, _gpu) = razor_with_costs();
+    let (mut screen, mut audio, _gpu) = razor_with_costs();
     let slot = screen
         .presenter
         .match_snapshot(at(screen.now))
@@ -1485,18 +1751,30 @@ fn a_spell_that_is_not_ready_is_refused_on_the_screen_and_aloud() {
         AbilitySlot::new(slot as u8).expect("slot"),
         Target::None,
     ));
-    expect_refused_cast(&mut screen, "notyet", "recharging");
+    expect_refused_cast(
+        &mut screen,
+        &mut audio,
+        "razor_raz_notyet_",
+        "General.CastFail_AbilityInCooldown",
+        "recharging",
+    );
 }
 
 #[test]
 fn a_spell_without_mana_is_refused_on_the_screen_and_aloud() {
-    let (mut screen, _gpu) = razor_with_costs();
+    let (mut screen, mut audio, _gpu) = razor_with_costs();
     let vitals = CheatVitals::Mana(CheatMana::new(0).expect("no mana"));
     screen.order(Action::Setup(Cheat::SetVitals {
         target: Target::None,
         vitals,
     }));
-    expect_refused_cast(&mut screen, "nomana", "mana");
+    expect_refused_cast(
+        &mut screen,
+        &mut audio,
+        "razor_raz_nomana_",
+        "General.CastFail_NoMana",
+        "mana",
+    );
 }
 
 #[test]
