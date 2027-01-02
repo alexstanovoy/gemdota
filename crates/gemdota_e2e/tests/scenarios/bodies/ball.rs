@@ -201,3 +201,90 @@ fn a_ball_opens_its_mouths_to_shriek_and_to_swallow() {
         ),
     );
 }
+
+const SKIN_UNIT: f32 = 65536.0;
+
+fn skinned_vertex(
+    place: [f32; 3],
+    skin: &gemdota_assets::model::Weights,
+    pose: &[gemdota_render::Bone],
+) -> [f32; 3] {
+    let mut sum = [0.0_f32; 3];
+    for (joint, weight) in skin.joints.iter().zip(skin.weights) {
+        let Some(bone) = pose.get(usize::from(*joint)) else {
+            continue;
+        };
+        let weight = f32::from(weight) / 32768.0;
+        for (row, axis) in bone.0.iter().zip(&mut sum) {
+            let [x, y, z, w] = row.map(|part| part as f32 / SKIN_UNIT);
+            *axis += weight * (x * place[0] + y * place[1] + z * place[2] + w);
+        }
+    }
+    sum
+}
+
+/// How many times as far from the middle the farthest twentieth of a skin is as its half.
+fn skin_stretch(skin: &[[f32; 3]]) -> f32 {
+    let count = skin.len() as f32;
+    let middle = [0, 1, 2].map(|axis| skin.iter().map(|at| at[axis]).sum::<f32>() / count);
+    let far = |at: &[f32; 3]| {
+        (0..3)
+            .map(|axis| (at[axis] - middle[axis]).powi(2))
+            .sum::<f32>()
+    };
+    let mut distances: Vec<f32> = skin.iter().map(|at| far(at).sqrt()).collect();
+    distances.sort_by(f32::total_cmp);
+    distances[distances.len() * 19 / 20] / distances[distances.len() / 2]
+}
+
+fn ball_stretches(stage: &super::stage::Stage, id: dotaoss_proto::EntityId) -> [f32; 2] {
+    let client = stage.screen.presenter.client();
+    let pose = client.actor_pose_palette(id).expect("a pose");
+    let actor = client
+        .live_animated_actors()
+        .find(|actor| actor.rig.roll.is_some())
+        .expect("a rolling ball");
+    let model = client.model(actor.rig.model).expect("its model");
+    let (mut made, mut posed) = (Vec::new(), Vec::new());
+    for buffer in model.meshes.iter().flat_map(|mesh| &mesh.buffers) {
+        for index in 0..buffer.positions.len() {
+            let (Some(place), Some(skin)) = (buffer.positions.get(index), buffer.skin.get(index))
+            else {
+                continue;
+            };
+            let place = place.map(|axis| axis as f32 / SKIN_UNIT);
+            made.push(place);
+            posed.push(skinned_vertex(place, skin, &pose));
+        }
+    }
+    [skin_stretch(&made), skin_stretch(&posed)]
+}
+
+#[test]
+#[ignore = "red: GD-G03-005: the ball of Bex sags as if it always stood upright, however it has rolled"]
+fn the_howling_mass_stays_round_as_it_rolls() {
+    let mut stage = super::stage::Stage::against(HeroId::BEX, HeroId::AXE, [500, 0]);
+    stage.cast("bex_howling_mass", Target::None);
+    stage.ticks(50);
+    let heard = stage.heard("Hero_Bex.HowlingMass.Loop") > 0;
+    expect(heard, Expected::contract("the rolling loop is heard", true));
+    stage.expect_aloud(0.05);
+    let me = stage.own().id;
+    let mut worst = 0.0_f32;
+    let mut made = 0.0_f32;
+    for offset in [[300, -60], [-300, 200], [200, 200]] {
+        let place = stage.spot(offset);
+        stage.order(Action::Move(place));
+        stage.ticks(18);
+        let [authored, posed] = ball_stretches(&stage, me);
+        made = authored;
+        worst = worst.max(posed);
+    }
+    expect(
+        (worst, made, worst < made * 1.1),
+        Expected::contract(
+            "rolling stretches the ball no more than ten percent beyond its authored shape",
+            (worst, made, true),
+        ),
+    );
+}
