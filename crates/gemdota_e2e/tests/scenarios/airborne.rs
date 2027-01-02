@@ -770,7 +770,7 @@ fn euls_cyclone_lifts_flails_hides_overhead_plate_and_spins_continuously_in_yaw(
 }
 
 #[test]
-fn leaps_tree_dance_flame_cloak_ramp_and_airborne_homing_missile_match_build_7029() {
+fn leaps_tree_dance_flame_cloak_ramp_and_airborne_homing_missile() {
     let frames = native_frames();
 
     // 1. Mirana Leap & Slark Pounce: lifted voluntary leap poses (not flail) WITH visible plates!
@@ -1220,4 +1220,289 @@ mod chromium {
             ),
         );
     }
+}
+
+/// Invoker's Deafening Blast pushes Axe back, lets him finish flailing cleanly, and allows him to
+/// walk and cast normally afterward.
+#[test]
+fn deafening_blast_knocks_back_and_lets_the_victim_act_again() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::INVOKER, HeroId::AXE, [300, 0]);
+    let axe = stage.foe().id;
+    for orb in [
+        "invoker_quas",
+        "invoker_wex",
+        "invoker_exort",
+        "invoker_invoke",
+    ] {
+        stage.cast(orb, Target::None);
+        stage.ticks(3);
+    }
+    stage.ticks(10);
+    stage.forget();
+    let start_pos = stage.unit(axe).pos;
+    stage.cast("invoker_deafening_blast", Target::Pos(start_pos));
+    let film = stage.film_ticks(90);
+    stage.expect_aloud(0.05);
+    let pushed_pos = stage.unit(axe).pos;
+    let dx = (pushed_pos.x.raw - start_pos.x.raw) as f32 / 65536.0;
+    let dy = (pushed_pos.y.raw - start_pos.y.raw) as f32 / 65536.0;
+    let pushed_dist = dx.hypot(dy);
+    let flailed = film.played(axe, "flail");
+    let seq_after = stage
+        .screen
+        .presenter
+        .client()
+        .cast()
+        .sequence(axe)
+        .unwrap_or("")
+        .to_owned();
+    let walk_to = pushed_pos + Vec2::from_ints(300, 0);
+    stage.select(axe);
+    stage.order(Action::Move(walk_to));
+    stage.ticks(25);
+    let walked_pos = stage.unit(axe).pos;
+    let moved = ((walked_pos.x.raw - pushed_pos.x.raw) as f32 / 65536.0)
+        .hypot((walked_pos.y.raw - pushed_pos.y.raw) as f32 / 65536.0);
+    stage.cast_by(axe, "axe_berserkers_call", Target::None);
+    let call_film = stage.film_ticks(30);
+    expect(
+        (
+            pushed_dist > 100.0,
+            flailed,
+            !seq_after.contains("flail"),
+            moved > 50.0,
+            call_film.saw("axe_beserkers_call_owner"),
+        ),
+        Expected::contract(
+            "Deafening Blast knocks back, flails temporarily, then lets the target move and cast",
+            (true, true, true, true, true),
+        ),
+    );
+}
+
+/// The hill lifts her: she stands on top of it.
+#[test]
+#[ignore = "red: GD-G06-039: Drow Ranger stands on the ground in the midst of her Glacier"]
+fn a_glacier_lifts_her() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::alone(HeroId::DROW_RANGER);
+    stage.upgrade(false);
+    stage.order(Action::Hold);
+    stage.ticks(10);
+    stage.forget();
+    let own = stage.own().id;
+    let before = stage.lift(own);
+    stage.cast("drow_ranger_glacier", Target::None);
+    let mut peak_lift = 0.0_f32;
+    for _ in 0..60 {
+        stage.ticks(1);
+        peak_lift = peak_lift.max(stage.lift(own) - before);
+    }
+    stage.expect_heard(&[("Hero_Drow.Glacier", 1)]);
+    expect(
+        (peak_lift, peak_lift > 90.0),
+        Expected::contract(
+            "Glacier lifts Drow Ranger above the ground by the height of the hill",
+            (peak_lift, true),
+        ),
+    );
+}
+
+/// The game lifts the body alone: the storm stands on the ground beneath it.
+#[test]
+#[ignore = "red: GD-G06-011: the storm is lifted together with who is in it, and leaves the screen"]
+fn a_cyclone_rises_from_the_ground_beneath_who_it_lifts() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::SVEN, HeroId::AXE, [450, 0]);
+    let own = stage.own().id;
+    let foe = stage.foe().id;
+    let uses = [
+        ("item_cyclone", foe, "modifier_eul_cyclone"),
+        ("item_wind_waker", own, "modifier_wind_waker"),
+    ];
+    let results = uses.map(|(item, whom, effect)| {
+        stage.give(item);
+        stage.ticks(10);
+        stage.forget();
+        stage.cast(item, Target::Unit(whom));
+        stage.ticks(30);
+        let is_up = stage.wears(whom, effect);
+        let storms = stage.effects("items_fx/cyclone");
+        let foot = storms.first().expect("a cyclone storm").points[0][2];
+        let ground = stage
+            .screen
+            .presenter
+            .client()
+            .terrain()
+            .height_at(stage.unit(whom).pos)
+            .to_f32();
+        let gap = (foot - ground).abs();
+        let heard = stage.heard("DOTA_Item.Cyclone.Activate");
+        let loud = stage.peak() > 0.05;
+        stage.ticks(90);
+        (is_up, gap < 32.0, heard, loud)
+    });
+    expect(
+        results,
+        Expected::contract(
+            "whoever is cycloned is lifted while the storm foot stays on the ground, heard once",
+            [(true, true, 1, true); 2],
+        ),
+    );
+}
+
+#[test]
+fn sand_king_burrowstrike_throws_its_victim_into_the_air() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::SAND_KING, HeroId::AXE, [450, 0]);
+    let foe = stage.foe().id;
+    let target = Target::Pos(stage.unit(foe).pos);
+    stage.cast("sandking_burrowstrike", target);
+    let mut hit = false;
+    for _ in 0..40 {
+        stage.ticks(1);
+        if stage.wears(foe, "modifier_sandking_impale") {
+            hit = true;
+            break;
+        }
+    }
+    expect(hit, Expected::contract("Burrowstrike hits Axe", true));
+    let mut highest = 0.0_f32;
+    for _ in 0..24 {
+        stage.ticks(1);
+        highest = highest.max(stage.lift(foe));
+    }
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Ability.SandKing_BurrowStrike") > 0,
+            highest > 150.0,
+        ),
+        Expected::contract(
+            "Burrowstrike is heard and throws its victim high into the air",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn rubick_telekinesis_lifts_its_target() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::RUBICK, HeroId::AXE, [450, 0]);
+    let foe = stage.foe().id;
+    stage.cast("rubick_telekinesis", Target::Unit(foe));
+    let mut held = false;
+    for _ in 0..40 {
+        stage.ticks(1);
+        if stage.wears(foe, "modifier_rubick_telekinesis") {
+            held = true;
+            break;
+        }
+    }
+    expect(held, Expected::contract("Telekinesis holds Axe", true));
+    let mut highest = 0.0_f32;
+    for _ in 0..45 {
+        stage.ticks(1);
+        highest = highest.max(stage.lift(foe));
+    }
+    stage.expect_aloud(0.05);
+    expect(
+        (
+            stage.heard("Hero_Rubick.Telekinesis.Target") > 0,
+            highest > 100.0,
+        ),
+        Expected::contract("Telekinesis is heard and lifts its target", (true, true)),
+    );
+}
+
+#[test]
+fn ravage_throws_its_victims_into_the_air() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::TIDEHUNTER, HeroId::AXE, [400, 0]);
+    let foe = stage.foe().id;
+    stage.cast("tidehunter_ravage", Target::None);
+    let mut highest = 0.0_f32;
+    let mut hit_drawn = false;
+    for _ in 0..35 {
+        let film = stage.film_ticks(1);
+        hit_drawn |= film.saw("tidehunter_spell_ravage_hit");
+        highest = highest.max(stage.lift(foe));
+    }
+    stage.expect_heard(&[("Ability.Ravage", 1)]);
+    expect(
+        (hit_drawn, highest > 100.0),
+        Expected::contract(
+            "Ravage hit draws and throws its victim into the air",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+fn tossed_hero_flies_in_an_arc() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::TINY, HeroId::AXE, [200, 0]);
+    let foe = stage.foe().id;
+    stage.cast("tiny_toss", Target::Unit(foe));
+    let mut highest = 0.0_f32;
+    let mut blur_drawn = false;
+    for _ in 0..40 {
+        let film = stage.film_ticks(1);
+        blur_drawn |= film.saw("tiny_toss_blur");
+        highest = highest.max(stage.lift(foe));
+    }
+    stage.expect_heard(&[("Ability.TossThrow", 1)]);
+    expect(
+        (blur_drawn, highest > 100.0),
+        Expected::contract(
+            "Toss blur draws and throws the victim in an arc",
+            (true, true),
+        ),
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G24-004: Viper slides over the ground during Nosedive and lands without impact sound"]
+fn nose_dive_takes_viper_up_and_ends_in_a_shock_that_is_heard() {
+    use super::bodies::stage::Stage;
+
+    let mut stage = Stage::against(HeroId::VIPER, HeroId::AXE, [450, 0]);
+    stage.upgrade(true);
+    stage.upgrade(false);
+    stage.ticks(10);
+    stage.forget();
+    let own = stage.own().id;
+    let on_ground = stage.lift(own);
+    let dest = Target::Pos(stage.spot([350, -100]));
+    stage.cast("viper_nose_dive", dest);
+    let mut highest = 0.0_f32;
+    let mut dived = false;
+    let mut shock_drawn = false;
+    for _ in 0..45 {
+        let film = stage.film_ticks(1);
+        highest = highest.max(stage.lift(own) - on_ground);
+        dived |= film.played(own, "vipr_cast_nose_dive");
+        shock_drawn |= film.saw("viper_nose_dive_aoe.vpcf");
+    }
+    stage.expect_aloud(0.05);
+    expect(
+        stage.heard("Hero_Viper.NoseDive.Start"),
+        Expected::contract("Nosedive start is heard once", 1),
+    );
+    let lands = stage.heard("Hero_Viper.NoseDive.Impact");
+    expect(
+        (highest > 150.0, dived, shock_drawn, lands),
+        Expected::contract(
+            "Viper arcs high in his dive pose and lands with shock and impact sound",
+            (true, true, true, 1),
+        ),
+    );
 }
