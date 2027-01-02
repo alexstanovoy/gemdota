@@ -726,3 +726,338 @@ fn the_feed_tells_what_both_sides_do_besides_killing() {
     }
     expect(told.len(), Expected::self_check("every deed", words.len()));
 }
+
+struct ChapterFeed {
+    replay: Vec<u8>,
+    chapters: Vec<(&'static str, u32)>,
+}
+
+fn chapter_feed() -> &'static ChapterFeed {
+    use dotaoss_proto::{CheatGameTime, CheatHitDamage, DamageKind};
+    use std::sync::OnceLock;
+    static FEED: OnceLock<ChapterFeed> = OnceLock::new();
+    FEED.get_or_init(|| {
+        let scratch = Scratch::new("news_chapters");
+        let path = scratch.join("match.drp");
+        let chapters = {
+            let server = Server::match_cheats_recording(path.clone());
+            let mut seats = server.playing([
+                super::hud_heroes::hero("silencer"),
+                super::hud_heroes::hero("shredder"),
+            ]);
+            let mut chapters = Vec::new();
+            let wait = |seats: &mut [Client; 2], ticks: usize| {
+                let [r, d] = seats;
+                for _ in 0..ticks {
+                    Client::step(r, d);
+                }
+            };
+            let act = |seats: &mut [Client; 2], seat: usize, action: Action| {
+                let seen = seats[seat].frame().presented();
+                drop(seats[seat].try_act(Input::Play(seen, action)));
+                wait(seats, 3);
+            };
+            let setup = |seats: &mut [Client; 2], seat: usize, cheat: Cheat| {
+                act(seats, seat, Action::Setup(cheat));
+            };
+            let find = |seats: &mut [Client; 2], pred: &dyn Fn(&UnitView) -> bool| {
+                seats[0]
+                    .frame()
+                    .snapshot()
+                    .units
+                    .iter()
+                    .find(|u| pred(u))
+                    .cloned()
+            };
+            let strike = |seats: &mut [Client; 2], target: EntityId| {
+                setup(
+                    seats,
+                    0,
+                    Cheat::Hit {
+                        target: Target::Unit(target),
+                        amount: CheatHitDamage::new(90_000).expect("damage"),
+                        kind: DamageKind::Pure,
+                        attributed: true,
+                    },
+                );
+            };
+            setup(&mut seats, 0, Cheat::CreepSpawning { on: false });
+            setup(&mut seats, 0, Cheat::AllVision { on: true });
+            setup(&mut seats, 0, Cheat::StartGame);
+            setup(
+                &mut seats,
+                0,
+                Cheat::SetGameTime {
+                    seconds: CheatGameTime::new(6 * 60).expect("game time"),
+                },
+            );
+            for seat in [0, 1] {
+                setup(&mut seats, seat, Cheat::Levels { count: 11 });
+                setup(
+                    &mut seats,
+                    seat,
+                    Cheat::Gold {
+                        amount: CheatGold::of::<20_000>(),
+                    },
+                );
+            }
+
+            wait(&mut seats, 200);
+            chapters.push(("first_blood", seats[0].frame().header().tick));
+            let foe = find(&mut seats, &|u| u.team == Team::Dire && u.hero.is_some())
+                .expect("Dire hero")
+                .id;
+            strike(&mut seats, foe);
+
+            wait(&mut seats, 200);
+            chapters.push(("tower", seats[0].frame().header().tick));
+            if let Some(t1) = find(&mut seats, &|u| {
+                u.template.and_then(|t| t.key()) == Some("npc_dota_badguys_tower1_mid")
+            }) {
+                strike(&mut seats, t1.id);
+            }
+
+            if let Some(t2) = find(&mut seats, &|u| {
+                u.template.and_then(|t| t.key()) == Some("npc_dota_badguys_tower2_mid")
+            }) {
+                strike(&mut seats, t2.id);
+            }
+            wait(&mut seats, 200);
+            chapters.push(("outpost", seats[0].frame().header().tick));
+            if let Some(outpost) = find(&mut seats, &|u| {
+                u.kind == UnitKind::Outpost && u.team == Team::Dire
+            }) {
+                let near =
+                    Vec2::from_ints(outpost.pos.x.to_int() - 200, outpost.pos.y.to_int() - 200);
+                setup(&mut seats, 0, Cheat::Teleport { at: near });
+                wait(&mut seats, 10);
+                act(&mut seats, 0, Action::Attack(Target::Unit(outpost.id)));
+                wait(&mut seats, 60);
+            }
+
+            setup(&mut seats, 0, Cheat::Invulnerable { on: true });
+            setup(
+                &mut seats,
+                0,
+                Cheat::SetGameTime {
+                    seconds: CheatGameTime::new(20 * 60 + 10).expect("20m"),
+                },
+            );
+            for night in [true, false] {
+                setup(&mut seats, 0, Cheat::TimeOfDay { night });
+            }
+            let chasm = dotaoss_core::TORMENTOR_DAY_CHASM;
+            setup(
+                &mut seats,
+                0,
+                Cheat::Teleport {
+                    at: Vec2::from_ints(chasm.x.to_int() - 550, chasm.y.to_int()),
+                },
+            );
+            wait(&mut seats, 200);
+            chapters.push(("tormentor", seats[0].frame().header().tick));
+            if let Some(tormentor) = find(&mut seats, &|u| u.kind == UnitKind::Tormentor) {
+                strike(&mut seats, tormentor.id);
+            }
+            wait(&mut seats, 200);
+
+            let [mut radiant, mut dire] = seats;
+            radiant.act(Input::Leave);
+            dire.act(Input::EndTurn);
+            radiant.until("match ended", |app| matches!(app.phase(), Phase::Ended(_)));
+            chapters
+        };
+        ChapterFeed {
+            replay: std::fs::read(&path).expect("read news chapters replay"),
+            chapters,
+        }
+    })
+}
+
+#[derive(Debug)]
+struct FeedRow {
+    says: String,
+    is_ours: bool,
+    is_theirs: bool,
+}
+
+fn watch_chapter(chapter: &str, ticks: usize) -> (Screen, Vec<FeedRow>) {
+    let feed = chapter_feed();
+    let (_, tick) = feed
+        .chapters
+        .iter()
+        .find(|(name, _)| *name == chapter)
+        .expect("recorded chapter");
+    let session = gemdota_feed::Match::recording(
+        feed.replay.clone(),
+        at(0),
+        Perspective::Team(Team::Radiant),
+    )
+    .expect("recording session");
+    let mut screen = Screen::of(session, super::hud_heroes::roster_pack(), [1920, 1080]);
+    for _ in 0..600 {
+        screen.settle();
+        if screen.presenter.is_presenting_match_hud() {
+            break;
+        }
+    }
+    screen.listen();
+    tell(&mut screen, Input::Transport(Control::Pause), 0);
+    tell(
+        &mut screen,
+        Input::Transport(Control::Seek(Tick::new(tick.saturating_sub(5)))),
+        30,
+    );
+    screen.forget();
+    tell(&mut screen, Input::Transport(Control::Resume), 0);
+    super::hud_heroes::step_ticks(&mut screen, ticks);
+    let ui = screen.ui();
+    let feed_root = panel(ui, &["combat_events"]);
+    let rows: Vec<FeedRow> = ui
+        .descendants(feed_root)
+        .expect("combat_events descendants")
+        .iter()
+        .filter(|row| row.kind == "DOTACombatEventRow" && row.geometry.visible)
+        .map(|row| {
+            let mut parts: Vec<_> = ui
+                .descendants(row.id)
+                .expect("row parts")
+                .iter()
+                .filter(|p| p.geometry.visible && p.kind == "TextRun")
+                .collect();
+            parts.sort_by_key(|p| p.geometry.bounds().origin[0]);
+            let says = parts
+                .iter()
+                .filter_map(|p| p.text.as_deref())
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            FeedRow {
+                says,
+                is_ours: row.classes.iter().any(|c| c == "AllyEvent"),
+                is_theirs: row.classes.iter().any(|c| c == "EnemyEvent"),
+            }
+        })
+        .collect();
+    (screen, rows)
+}
+
+#[test]
+fn a_first_blood_is_told_and_called_out() {
+    let _gpu = super::gpu_permit();
+    let (screen, rows) = watch_chapter("first_blood", 60);
+    let heard = screen.heard("announcer_killing_spree_announcer_1stblood_01");
+    expect_that(
+        (heard, screen.peak()),
+        heard > 0 && screen.peak() > 0.05,
+        "first blood announcer line is heard",
+    );
+    expect_that(
+        &rows,
+        rows.iter()
+            .any(|row| row.says.contains("right") || row.says.contains("first blood")),
+        "the feed tells of first blood",
+    );
+}
+
+#[test]
+fn the_fall_of_a_tormentor_is_told_in_the_feed() {
+    let _gpu = super::gpu_permit();
+    let (screen, rows) = watch_chapter("tormentor", 60);
+    let heard = screen.heard("Miniboss.Tormenter.Death");
+    expect_that(
+        (heard, screen.peak()),
+        heard > 0 && screen.peak() > 0.05,
+        "Tormentor death is heard",
+    );
+    expect_that(
+        &rows,
+        rows.iter().any(|row| row.says.contains("tormentor")),
+        "the feed tells that a Tormentor fell",
+    );
+}
+
+#[test]
+fn an_outpost_that_our_side_takes_is_painted_as_ours() {
+    let _gpu = super::gpu_permit();
+    let (screen, rows) = watch_chapter("outpost", 250);
+    let heard = screen.heard("Outpost.Captured");
+    expect(
+        (heard, screen.peak() > 0.05),
+        Expected::contract("Outpost capture is heard once", (1, true)),
+    );
+    let row = rows.iter().find(|row| row.says.contains("outpost"));
+    let row = row.expect("the feed tells of the outpost");
+    expect_that(
+        row,
+        row.is_ours && !row.is_theirs,
+        "allied outpost capture is painted as AllyEvent",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G19-016: a side that kills is called \"Dire\", and its shared gold is not told"]
+fn a_side_that_kills_is_named_as_in_the_game() {
+    use super::{
+        duel::Duel,
+        hud_heroes::{hero, texts},
+    };
+    use dotaoss_proto::{CheatHp, CheatVitals};
+    let mut duel = Duel::against(hero("silencer"), HeroId::PUDGE, [900, 0]);
+    let own = duel.own();
+    let at = duel.read(own, |u| u.pos) + Vec2::from_ints(120, 60);
+    for _ in 0..2 {
+        duel.cheat(Cheat::CreateCreeps { enemy: true, at });
+    }
+    duel.screen.forget();
+    let vitals = CheatVitals::Hp(CheatHp::of::<1>());
+    for _ in 0..90 {
+        let alive = duel.units(|u| (u.id == own).then_some(u.id));
+        if alive.is_empty() {
+            break;
+        }
+        duel.cheat(Cheat::SetVitals {
+            target: Target::Unit(own),
+            vitals,
+        });
+    }
+    duel.ticks(60);
+    expect_that(
+        duel.screen.peak(),
+        duel.screen.peak() > 0.05,
+        "death to Dire creeps is audible",
+    );
+    let feed_texts: Vec<String> = texts(duel.screen.ui(), &["combat_events"])
+        .into_iter()
+        .map(|t| t.to_ascii_lowercase())
+        .collect();
+    expect_that(
+        &feed_texts,
+        feed_texts
+            .iter()
+            .any(|t| t == "the dire" || t.contains("the dire")),
+        "a Dire creep kill calls the side 'The Dire'",
+    );
+    expect_that(
+        &feed_texts,
+        feed_texts.iter().any(|t| t.contains("shared bounty")),
+        "a Dire creep kill tells of the shared bounty",
+    );
+}
+
+#[test]
+#[ignore = "red: GD-G19-040: a tower falls to nobody and for nothing in the feed"]
+fn what_a_tower_was_worth_is_told_in_the_feed() {
+    let _gpu = super::gpu_permit();
+    let (screen, rows) = watch_chapter("tower", 60);
+    expect_that(screen.peak(), screen.peak() > 0.05, "tower fall is heard");
+    let fallen = rows
+        .iter()
+        .find(|row| row.says.contains("tower"))
+        .expect("a row tells that the tower fell");
+    expect_that(
+        fallen,
+        fallen.says.contains("each"),
+        "tower kill feed row tells how much gold each teammate received",
+    );
+}
