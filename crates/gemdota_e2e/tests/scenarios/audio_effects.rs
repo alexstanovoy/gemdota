@@ -234,13 +234,14 @@ fn grimstroke_swell_is_heard_to_burn_and_to_burst() {
 }
 
 #[test]
-#[ignore = "red: GD-G08-029c: Phantom's Embrace and Soulbind omit Attach, Damage, Partner, and Leash sounds"]
+#[ignore = "red: GD-G08-029c: Phantom's Embrace and Soulbind omit Attach, Damage, Returned, Partner, and Leash sounds"]
 fn grimstroke_phantom_and_chain_are_heard_to_take_hold() {
     let sounds = [
         "Hero_Grimstroke.SoulChain.Partner",
         "Hero_Grimstroke.SoulChain.Leash",
         "Hero_Grimstroke.InkCreature.Attach",
         "Hero_Grimstroke.InkCreature.Damage",
+        "Hero_Grimstroke.InkCreature.Returned",
     ];
     let mut duel = Duel::with_sounds(
         HeroId::GRIMSTROKE,
@@ -250,7 +251,7 @@ fn grimstroke_phantom_and_chain_are_heard_to_take_hold() {
     duel.summon_foe(HeroId::LION, [350, 200]);
     let ((started, _), _) = duel.listen(
         0,
-        240,
+        300,
         &[
             (1, "grimstroke_soul_chain", Aim::Foe),
             (10, "grimstroke_ink_creature", Aim::Foe),
@@ -263,7 +264,7 @@ fn grimstroke_phantom_and_chain_are_heard_to_take_hold() {
     expect(
         silent,
         Expected::contract(
-            "Soulbind and Phantom's Embrace sound as they take hold",
+            "Soulbind and Phantom's Embrace sound as they take hold, deal damage, and return",
             Vec::new(),
         ),
     );

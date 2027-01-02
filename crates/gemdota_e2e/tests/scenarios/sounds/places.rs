@@ -1015,33 +1015,46 @@ fn the_bolt_of_a_tower_is_heard_on_the_hero_that_it_strikes() {
 #[ignore = "red: GD-G11-022: destroying the last barracks of either side plays no MegaCreeps horn"]
 fn the_last_barracks_falls_to_the_horn_of_the_mega_creeps() {
     let mut seat = MapSeat::on_the_lanes();
+    let barracks = [
+        "melee_rax_mid",
+        "range_rax_mid",
+        "melee_rax_top",
+        "range_rax_top",
+        "melee_rax_bot",
+        "range_rax_bot",
+    ];
     let results = [
         ("badguys", "MegaCreeps.Radiant"),
         ("goodguys", "MegaCreeps.Dire"),
     ]
     .map(|(side, horn)| {
         seat.go_beside(&format!("npc_dota_{side}_melee_rax_mid"), IN_SIGHT);
-        for lane in ["mid", "top", "bot"] {
-            for kind in ["melee", "range"] {
-                seat.forget();
-                seat.destroy(&format!("npc_dota_{side}_{kind}_rax_{lane}"));
-                seat.step(20);
+        let mut early_horns = 0usize;
+        let mut last_destruction = false;
+        let mut last_loud = false;
+        let mut last_horns = 0usize;
+        for (index, rax) in barracks.iter().enumerate() {
+            seat.forget();
+            seat.destroy(&format!("npc_dota_{side}_{rax}"));
+            seat.step(20);
+            let horns = seat.heard_count(horn);
+            if index + 1 < barracks.len() {
+                early_horns += horns;
+            } else {
+                last_destruction = seat.heard_count("Building_Generic.Destruction") > 0;
+                last_loud = seat.ear.peak > LOUD_FLOOR;
+                last_horns = horns;
             }
         }
-        (
-            horn,
-            seat.heard_count("Building_Generic.Destruction") > 0,
-            seat.ear.peak > LOUD_FLOOR,
-            seat.heard_count(horn),
-        )
+        (horn, early_horns, last_destruction, last_loud, last_horns)
     });
     expect(
         results,
         Expected::contract(
-            "destroying the last barracks of either side plays destruction and that side's MegaCreeps horn once",
+            "earlier barracks never play the MegaCreeps horn, and destroying the last barracks of either side plays destruction and that side's MegaCreeps horn once",
             [
-                ("MegaCreeps.Radiant", true, true, 1),
-                ("MegaCreeps.Dire", true, true, 1),
+                ("MegaCreeps.Radiant", 0, true, true, 1),
+                ("MegaCreeps.Dire", 0, true, true, 1),
             ],
         ),
     );

@@ -228,7 +228,10 @@ fn a_hero_falls_with_a_cry_and_gets_up_with_a_word() {
         if spoke_return {
             returns += 1;
         }
-        while ear.hero().hp == 0 {
+        for _ in 0..300 {
+            if ear.hero().hp > 0 {
+                break;
+            }
             step_fetching(&mut ear, &cache, &pack, 1);
         }
         up_every_time &= ear.hero().hp > 0;
