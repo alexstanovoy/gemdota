@@ -839,7 +839,6 @@ fn a_blow_that_a_hero_blocks_says_how_much() {
 }
 
 #[test]
-#[ignore = "red: GD-G11-015: no number rises over Lifestealer that tells what he has gained from his host"]
 fn what_lifestealer_gains_from_his_host_is_told_over_him() {
     use super::super::{
         duel::{Aim, Duel},
@@ -874,10 +873,12 @@ fn what_lifestealer_gains_from_his_host_is_told_over_him() {
     duel.cast("life_stealer_consume", Aim::Nobody);
     let mut gain_numbers = Vec::new();
     let mut max_at_once = 0usize;
+    let mut drawn_particles = 0u32;
     for _ in 0..30 {
         duel.ticks(1);
         let active = duel.screen.effects("life_stealer_health_steal");
         max_at_once = max_at_once.max(active.len());
+        drawn_particles = drawn_particles.max(duel.screen.drawn("life_stealer_health_steal"));
         for eff in active {
             gain_numbers.push(eff.points[1]);
         }
@@ -886,13 +887,13 @@ fn what_lifestealer_gains_from_his_host_is_told_over_him() {
     let gained = max_hp_after.saturating_sub(max_hp_before);
     duel.expect_heard(&[("Hero_LifeStealer.Consume", 1)]);
     expect_that(
-        (gained, max_at_once, &gain_numbers),
-        gained > 0
-            && max_at_once >= 2
-            && gain_numbers
-                .iter()
-                .any(|cp1| (cp1[1] - gained as f32).abs() < 1.0),
-        "each creep killed by Consume raises life_stealer_health_steal with the gained permanent health",
+        (gained, max_at_once, drawn_particles, &gain_numbers),
+        gained == 2
+            && max_at_once == 2
+            && drawn_particles > 0
+            && !gain_numbers.is_empty()
+            && gain_numbers.iter().all(|cp1| *cp1 == [11.0, 0.0, 0.0]),
+        "Consuming a host creep raises two +1 (CP1=[11,0,0]) life_stealer_health_steal numbers, one per dying creep",
     );
 }
 
