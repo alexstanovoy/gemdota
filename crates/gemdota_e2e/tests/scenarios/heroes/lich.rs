@@ -201,7 +201,7 @@ fn each_blow_of_chain_frost_is_seen_and_heard() {
         (
             hero_hits > 0,
             creep_hits > 0,
-            hero_hits + creep_hits >= drawn_blows,
+            hero_hits + creep_hits == drawn_blows,
             ball_halfway,
         ),
         Expected::contract(
