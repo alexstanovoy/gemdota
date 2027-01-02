@@ -54,10 +54,10 @@ fn pudge_has_a_number_over_him_as_his_flesh_heap_grows() {
                 shown_digit = Some(fx.points[2][1].round() as u32);
             }
         }
-        let alive = duel
+        let dead = duel
             .units(|unit| (unit.id == foe && unit.hp > 0).then_some(unit.id))
             .is_empty();
-        if alive {
+        if dead {
             fell = true;
             break;
         }
