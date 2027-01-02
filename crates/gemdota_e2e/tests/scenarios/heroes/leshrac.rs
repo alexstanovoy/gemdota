@@ -1,9 +1,31 @@
 //! What Leshrac shows and sounds like.
 use super::super::duel::{Aim, Duel};
 use dotaoss_proto::{Cheat, ControlKind, HeroId, ModifierTicks, Target, UnitView};
+use gemdota_audio::{Book, Cast};
 use gemdota_present::capture::EffectSnapshot;
-use gemdota_testkit::{Expected, expect};
-use std::collections::BTreeMap;
+use gemdota_testkit::{Expected, Install, expect};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn death_cries(script: &str) -> Vec<String> {
+    let install = Install::open();
+    let book =
+        Book::read(&mut |path: &str| install.read(path), script).expect("hero talker script");
+    let nobody = BTreeSet::new();
+    let class = book.classname.as_deref().expect("hero talker class");
+    let mut events = BTreeSet::new();
+    for line in book.candidates(Cast::Hero {
+        class,
+        targets: &nobody,
+        things: &nobody,
+    }) {
+        for event in line.events {
+            if event.contains("_death_") {
+                events.insert(event);
+            }
+        }
+    }
+    events.into_iter().collect()
+}
 
 fn against_axe(away: i32) -> Duel {
     let mut duel = Duel::against(HeroId::LESHRAC, HeroId::AXE, [away, 0]);
@@ -29,10 +51,12 @@ fn apart(point: [f32; 3], unit: &UnitView) -> f32 {
     (dx * dx + dy * dy).sqrt()
 }
 
-fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapshot> {
+fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> (Vec<EffectSnapshot>, u32) {
     let mut seen: BTreeMap<(i64, usize), EffectSnapshot> = BTreeMap::new();
+    let mut whole = 0;
     for _ in 0..ticks {
         duel.ticks(1);
+        whole = whole.max(duel.screen.drawn_whole(file));
         let mut turns: BTreeMap<i64, usize> = BTreeMap::new();
         for effect in duel.screen.effects(file) {
             let turn = turns.entry(effect.started_micros).or_default();
@@ -44,7 +68,7 @@ fn watch_started(duel: &mut Duel, file: &str, ticks: usize) -> Vec<EffectSnapsho
             }
         }
     }
-    seen.into_values().collect()
+    (seen.into_values().collect(), whole)
 }
 
 #[test]
@@ -56,16 +80,16 @@ fn each_bolt_of_lightning_storm_is_seen_and_heard() {
     duel.ticks(10);
     duel.screen.forget();
     duel.cast("leshrac_lightning_storm", Aim::Foe);
-    let bolts = watch_started(&mut duel, "/leshrac_lightning_bolt.vpcf", 45);
+    let (bolts, whole) = watch_started(&mut duel, "/leshrac_lightning_bolt.vpcf", 45);
+    let drawn_bolts = bolts.iter().filter(|bolt| drawn(bolt) > 0).count();
     expect(
-        bolts.len(),
-        Expected::contract("a bolt strikes each of the two enemies", 2),
+        (drawn_bolts, whole > 0),
+        Expected::contract(
+            "a whole bolt is drawn on each of the two enemies",
+            (2, true),
+        ),
     );
-    expect(
-        bolts.iter().all(|bolt| drawn(bolt) > 0),
-        Expected::contract("every bolt is drawn", true),
-    );
-    duel.expect_heard(&[("Hero_Leshrac.Lightning_Storm", bolts.len())]);
+    duel.expect_heard(&[("Hero_Leshrac.Lightning_Storm", drawn_bolts)]);
 }
 
 #[test]
@@ -89,7 +113,7 @@ fn every_explosion_of_diabolic_edict_is_seen_and_heard() {
             }
         }
     }
-    let count = seen.len();
+    let count = seen.values().filter(|fx| drawn(fx) > 0).count();
     expect(
         (count, count >= 8),
         Expected::contract("at least eight explosions are drawn", (count, true)),
@@ -138,15 +162,15 @@ fn nihilism_is_seen_and_heard_on_leshrac_and_on_whom_it_strikes() {
     let foe = duel.foe.expect("a foe");
     let max_hp = duel.read(foe, |unit| unit.max_hp);
     duel.cast("leshrac_greater_lightning_storm", Aim::Nobody);
-    let around = watch_started(&mut duel, "/leshrac_scepter_nihilism_caster.vpcf", 45);
+    let (around, whole) = watch_started(&mut duel, "/leshrac_scepter_nihilism_caster.vpcf", 45);
     let hp_after = duel.read(foe, |unit| unit.hp);
     expect(
         hp_after < max_hp,
         Expected::contract("Nihilism damages the enemy", true),
     );
     expect(
-        around.iter().any(|effect| drawn(effect) > 0),
-        Expected::contract("Nihilism storm is drawn around Leshrac", true),
+        around.iter().any(|effect| drawn(effect) > 0) && whole > 0,
+        Expected::contract("Nihilism storm is drawn whole around Leshrac", true),
     );
     duel.expect_heard(&[("Hero_Leshrac.Nihilism.Cast", 1)]);
 }
@@ -156,15 +180,15 @@ fn nihilism_is_seen_and_heard_on_leshrac_and_on_whom_it_strikes() {
 fn pulse_nova_glows_and_hums_for_as_long_as_it_is_switched_on() {
     let mut duel = against_axe(300);
     duel.cast("leshrac_pulse_nova", Aim::Nobody);
-    let strikes = watch_started(&mut duel, "/leshrac_pulse_nova.vpcf", 75);
-    let glow = duel.screen.drawn("/leshrac_pulse_nova_ambient.vpcf");
+    let (strikes, strikes_whole) = watch_started(&mut duel, "/leshrac_pulse_nova.vpcf", 75);
+    let glow = duel.screen.drawn_whole("/leshrac_pulse_nova_ambient.vpcf");
     expect(
         glow > 0,
-        Expected::contract("Pulse Nova ambient glow is drawn on Leshrac", true),
+        Expected::contract("Pulse Nova ambient glow is drawn whole on Leshrac", true),
     );
     expect(
-        strikes.iter().any(|strike| drawn(strike) > 0),
-        Expected::contract("Pulse Nova strikes nearby enemies", true),
+        strikes.iter().any(|strike| drawn(strike) > 0) && strikes_whole > 0,
+        Expected::contract("Pulse Nova strikes nearby enemies whole", true),
     );
     expect(
         (
@@ -200,12 +224,15 @@ fn leshrac_is_seen_and_heard_to_split_the_earth_and_to_call_lightning() {
     let enemy = duel.read(foe, |unit| unit.clone());
 
     duel.cast("leshrac_split_earth", Aim::UnderFoe);
-    let splits = watch_started(&mut duel, "/leshrac_split_earth.vpcf", 60);
+    let (splits, split_whole) = watch_started(&mut duel, "/leshrac_split_earth.vpcf", 60);
     expect(
-        splits
-            .iter()
-            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
-        Expected::contract("Split Earth is drawn on the enemy", true),
+        (
+            split_whole > 0,
+            splits
+                .iter()
+                .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
+        ),
+        Expected::contract("Split Earth renders whole on the enemy", (true, true)),
     );
     expect(
         (
@@ -218,12 +245,18 @@ fn leshrac_is_seen_and_heard_to_split_the_earth_and_to_call_lightning() {
     duel.ticks(90);
     duel.screen.forget();
     duel.cast("leshrac_lightning_storm", Aim::Foe);
-    let storms = watch_started(&mut duel, "/leshrac_lightning_slow.vpcf", 40);
+    let (storms, storm_whole) = watch_started(&mut duel, "/leshrac_lightning_slow.vpcf", 40);
     expect(
-        storms
-            .iter()
-            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
-        Expected::contract("Lightning Storm slow is drawn on the enemy", true),
+        (
+            storm_whole > 0,
+            storms
+                .iter()
+                .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 120.0),
+        ),
+        Expected::contract(
+            "Lightning Storm slow renders whole on the enemy",
+            (true, true),
+        ),
     );
     expect(
         (
@@ -242,8 +275,12 @@ fn leshrac_is_seen_and_heard_to_split_the_earth_and_to_call_lightning() {
         duel.screen.presenter.client().cast().active_corpse_count(),
         Expected::contract("Leshrac leaves a corpse on death", 1),
     );
+    let cries: usize = death_cries("scripts/talker/response_rules_leshrac.vrr")
+        .iter()
+        .map(|event| duel.screen.heard(event))
+        .sum();
     expect(
-        duel.screen.peak() > 0.05,
-        Expected::contract("Leshrac's death is heard aloud", true),
+        (duel.screen.peak() > 0.05, cries),
+        Expected::contract("Leshrac cries out once aloud on death", (true, 1)),
     );
 }
