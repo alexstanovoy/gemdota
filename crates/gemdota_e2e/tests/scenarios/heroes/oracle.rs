@@ -44,13 +44,15 @@ fn a_blow_that_a_false_promise_puts_off_bursts_on_its_bearer() {
         .input(now, Input::Select(stamp, own))
         .expect("select own");
 
-    let mut hit_drawn = 0;
-    let mut attacked_drawn = 0;
+    let mut hit_whole = 0;
+    let mut attacked_whole = 0;
     for _ in 0..75 {
         duel.ticks(1);
-        hit_drawn = hit_drawn.max(duel.screen.drawn("/oracle_false_promise_hit.vpcf"));
-        attacked_drawn =
-            attacked_drawn.max(duel.screen.drawn("/oracle_false_promise_attacked.vpcf"));
+        hit_whole = hit_whole.max(duel.screen.drawn_whole("/oracle_false_promise_hit.vpcf"));
+        attacked_whole = attacked_whole.max(
+            duel.screen
+                .drawn_whole("/oracle_false_promise_attacked.vpcf"),
+        );
     }
 
     expect(
@@ -61,9 +63,9 @@ fn a_blow_that_a_false_promise_puts_off_bursts_on_its_bearer() {
         Expected::contract("Axe's blow against Oracle is heard aloud", (true, true)),
     );
     expect(
-        (hit_drawn > 0, attacked_drawn > 0),
+        (hit_whole > 0, attacked_whole > 0),
         Expected::contract(
-            "deferred blows draw oracle_false_promise_hit and oracle_false_promise_attacked",
+            "deferred blows render oracle_false_promise_hit and oracle_false_promise_attacked whole",
             (true, true),
         ),
     );
@@ -74,12 +76,12 @@ fn a_blow_that_a_false_promise_puts_off_bursts_on_its_bearer() {
 fn a_false_promise_stands_around_its_bearer_until_it_mends_him() {
     let mut duel = Duel::against(HeroId::ORACLE, HeroId::AXE, [400, 0]);
     duel.cast("oracle_false_promise", Aim::Own);
-    let mut ring_drawn = 0;
-    let mut heal_drawn = 0;
+    let mut ring_whole = 0;
+    let mut heal_whole = 0;
     for _ in 0..375 {
         duel.ticks(1);
-        ring_drawn = ring_drawn.max(duel.screen.drawn("/oracle_false_promise.vpcf"));
-        heal_drawn = heal_drawn.max(duel.screen.drawn("/oracle_false_promise_heal.vpcf"));
+        ring_whole = ring_whole.max(duel.screen.drawn_whole("/oracle_false_promise.vpcf"));
+        heal_whole = heal_whole.max(duel.screen.drawn_whole("/oracle_false_promise_heal.vpcf"));
     }
     expect(
         (
@@ -89,13 +91,13 @@ fn a_false_promise_stands_around_its_bearer_until_it_mends_him() {
         Expected::contract("False Promise target sound is heard aloud", (true, true)),
     );
     expect(
-        heal_drawn > 0,
-        Expected::contract("False Promise ending heal effect is drawn", true),
+        heal_whole > 0,
+        Expected::contract("False Promise ending heal effect renders whole", true),
     );
     expect(
-        ring_drawn > 0,
+        ring_whole > 0,
         Expected::contract(
-            "False Promise standing ring is drawn around its bearer",
+            "False Promise standing ring renders whole around its bearer",
             true,
         ),
     );
@@ -106,11 +108,11 @@ fn a_false_promise_stands_around_its_bearer_until_it_mends_him() {
 fn fates_edict_shows_the_broken_sword_over_an_ally_too() {
     let mut duel = Duel::against(HeroId::ORACLE, HeroId::AXE, [400, 0]);
     duel.cast("oracle_fates_edict", Aim::Own);
-    let mut rings_drawn = 0;
+    let mut rings_whole = 0;
     let mut sword_whole = 0;
     for _ in 0..55 {
         duel.ticks(1);
-        rings_drawn = rings_drawn.max(duel.screen.drawn("/oracle_fatesedict.vpcf"));
+        rings_whole = rings_whole.max(duel.screen.drawn_whole("/oracle_fatesedict.vpcf"));
         sword_whole = sword_whole.max(duel.screen.drawn_whole("/oracle_fatesedict_disarm.vpcf"));
     }
     expect(
@@ -121,8 +123,8 @@ fn fates_edict_shows_the_broken_sword_over_an_ally_too() {
         Expected::contract("Fate's Edict is heard aloud", (true, true)),
     );
     expect(
-        rings_drawn > 0,
-        Expected::contract("Fate's Edict rings are drawn", true),
+        rings_whole > 0,
+        Expected::contract("Fate's Edict rings render whole", true),
     );
     expect(
         sword_whole > 0,
@@ -138,14 +140,14 @@ fn fates_edict_shows_the_broken_sword_over_an_ally_too() {
 fn fortunes_end_is_heard_as_it_is_let_go() {
     let mut duel = Duel::against(HeroId::ORACLE, HeroId::AXE, [400, 0]);
     duel.cast("oracle_fortunes_end", Aim::Foe);
-    let mut prj_drawn = 0;
+    let mut prj_whole = 0;
     for _ in 0..120 {
         duel.ticks(1);
-        prj_drawn = prj_drawn.max(duel.screen.drawn("/oracle_fortune_prj.vpcf"));
+        prj_whole = prj_whole.max(duel.screen.drawn_whole("/oracle_fortune_prj.vpcf"));
     }
     expect(
-        prj_drawn > 0,
-        Expected::contract("Fortune's End projectile is drawn in flight", true),
+        prj_whole > 0,
+        Expected::contract("Fortune's End projectile renders whole in flight", true),
     );
     expect(
         (
@@ -165,14 +167,14 @@ fn fortunes_end_is_heard_as_it_is_let_go() {
 fn the_end_of_a_false_promise_is_heard() {
     let mut duel = Duel::against(HeroId::ORACLE, HeroId::AXE, [400, 0]);
     duel.cast("oracle_false_promise", Aim::Own);
-    let mut heal_drawn = 0;
+    let mut heal_whole = 0;
     for _ in 0..350 {
         duel.ticks(1);
-        heal_drawn = heal_drawn.max(duel.screen.drawn("/oracle_false_promise_heal.vpcf"));
+        heal_whole = heal_whole.max(duel.screen.drawn_whole("/oracle_false_promise_heal.vpcf"));
     }
     expect(
-        heal_drawn > 0,
-        Expected::contract("False Promise ending heal effect is drawn", true),
+        heal_whole > 0,
+        Expected::contract("False Promise ending heal effect renders whole", true),
     );
     expect(
         (

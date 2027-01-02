@@ -5,7 +5,12 @@ use dotaoss_proto::{
     Cheat, CheatHp, CheatVitals, ControlKind, HeroId, ModifierTicks, Target, UnitView,
 };
 use gemdota_engine::api::{Action, Input};
+use gemdota_present::capture::EffectSnapshot;
 use gemdota_testkit::{Expected, expect};
+
+fn drawn(effect: &EffectSnapshot) -> u32 {
+    effect.draws.iter().map(|draw| draw.count).sum()
+}
 
 fn apart(point: [f32; 3], unit: &UnitView) -> f32 {
     let dx = point[0] - unit.pos.x.to_f32();
@@ -37,10 +42,10 @@ fn a_blow_out_of_vendetta_is_heard_as_a_critical_one() {
     duel.cast("nyx_assassin_vendetta", Aim::Nobody);
     duel.ticks(35);
     duel.screen.order(Action::Attack(Target::Unit(foe)));
-    let mut survive_drawn = 0;
+    let mut survive_whole = 0;
     for _ in 0..50 {
         duel.ticks(1);
-        survive_drawn = survive_drawn.max(duel.screen.drawn("/nyx_assassin_vendetta.vpcf"));
+        survive_whole = survive_whole.max(duel.screen.drawn_whole("/nyx_assassin_vendetta.vpcf"));
     }
     let survive_cast = duel.screen.heard("Hero_NyxAssassin.Vendetta") > 0;
     let survive_crit = duel.screen.heard("Hero_NyxAssassin.Vendetta.Crit") > 0;
@@ -68,10 +73,10 @@ fn a_blow_out_of_vendetta_is_heard_as_a_critical_one() {
     duel.cast("nyx_assassin_vendetta", Aim::Nobody);
     duel.ticks(35);
     duel.screen.order(Action::Attack(Target::Unit(foe)));
-    let mut kill_drawn = 0;
+    let mut kill_whole = 0;
     for _ in 0..50 {
         duel.ticks(1);
-        kill_drawn = kill_drawn.max(duel.screen.drawn("/nyx_assassin_vendetta.vpcf"));
+        kill_whole = kill_whole.max(duel.screen.drawn_whole("/nyx_assassin_vendetta.vpcf"));
     }
     let killed = duel
         .units(|unit| (unit.id == foe && unit.hp > 0).then_some(unit.id))
@@ -79,16 +84,16 @@ fn a_blow_out_of_vendetta_is_heard_as_a_critical_one() {
     let kill_crit = duel.screen.heard("Hero_NyxAssassin.Vendetta.Crit") > 0;
 
     expect(
-        (survive_drawn > 0, survive_cast, survive_loud, killed),
+        (survive_whole > 0, survive_cast, survive_loud, killed),
         Expected::contract(
-            "the surviving Vendetta cast is heard aloud and drawn, and the second blow kills Axe",
+            "the surviving Vendetta cast is heard aloud and renders whole, and the second blow kills Axe",
             (true, true, true, true),
         ),
     );
     expect(
-        (survive_crit, kill_drawn > 0, kill_crit),
+        (survive_crit, kill_whole > 0, kill_crit),
         Expected::contract(
-            "Vendetta plays its crit sound on both blows and draws the killing blow too",
+            "Vendetta plays its crit sound on both blows and renders the killing blow whole too",
             (true, true, true),
         ),
     );
@@ -116,7 +121,7 @@ fn the_spikes_of_an_impale_run_to_whom_they_strike() {
             .screen
             .effects("/nyx_assassin_impale_hit.vpcf")
             .iter()
-            .any(|fx| apart(fx.points[0], &enemy) < 100.0);
+            .any(|fx| drawn(fx) > 0 && apart(fx.points[0], &enemy) < 100.0);
     }
 
     expect(
@@ -173,15 +178,21 @@ fn who_strikes_a_spiked_carapace_is_heard_to_be_stunned() {
         .expect("select own");
 
     duel.cast("nyx_assassin_spiked_carapace", Aim::Nobody);
-    let mut hit_drawn = 0;
+    let mut hit_whole = 0;
     for _ in 0..60 {
         duel.ticks(1);
-        hit_drawn = hit_drawn.max(duel.screen.drawn("/nyx_assassin_spiked_carapace_hit.vpcf"));
+        hit_whole = hit_whole.max(
+            duel.screen
+                .drawn_whole("/nyx_assassin_spiked_carapace_hit.vpcf"),
+        );
     }
 
     expect(
-        hit_drawn > 0,
-        Expected::contract("Spiked Carapace hit spikes are drawn on the attacker", true),
+        hit_whole > 0,
+        Expected::contract(
+            "Spiked Carapace hit spikes render whole on the attacker",
+            true,
+        ),
     );
     expect(
         (

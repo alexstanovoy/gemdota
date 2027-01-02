@@ -17,7 +17,7 @@ fn monkey_king_is_heard_and_seen_to_leap_to_a_tree_and_to_spring_from_it() {
     let mut jump_trail = 0;
     for _ in 0..70 {
         duel.ticks(1);
-        jump_trail = jump_trail.max(duel.screen.drawn("/monkey_king_jump_trail.vpcf"));
+        jump_trail = jump_trail.max(duel.screen.drawn_whole("/monkey_king_jump_trail.vpcf"));
     }
     duel.expect_heard(&[
         ("Hero_MonkeyKing.TreeJump.Cast", 1),
@@ -25,7 +25,7 @@ fn monkey_king_is_heard_and_seen_to_leap_to_a_tree_and_to_spring_from_it() {
     ]);
     expect(
         jump_trail > 0,
-        Expected::contract("Tree Dance leaves a jump trail", true),
+        Expected::contract("Tree Dance leaves a whole jump trail", true),
     );
 
     duel.screen.forget();
@@ -33,12 +33,13 @@ fn monkey_king_is_heard_and_seen_to_leap_to_a_tree_and_to_spring_from_it() {
     let mut spring_channel = 0;
     for _ in 0..90 {
         duel.ticks(1);
-        spring_channel = spring_channel.max(duel.screen.drawn("/monkey_king_spring_channel.vpcf"));
+        spring_channel =
+            spring_channel.max(duel.screen.drawn_whole("/monkey_king_spring_channel.vpcf"));
     }
     duel.expect_heard(&[("Hero_MonkeyKing.Spring.Channel", 1)]);
     expect(
         spring_channel > 0,
-        Expected::contract("Primal Spring channel effect is drawn", true),
+        Expected::contract("Primal Spring channel effect renders whole", true),
     );
 }
 
@@ -57,10 +58,10 @@ fn monkey_king_primal_spring_is_heard_to_land_where_he_is_seen_to() {
 
     let from = duel.read(own, |unit| unit.pos);
     duel.cast("monkey_king_primal_spring", Aim::Ground([400, 0]));
-    let mut burst_drawn = 0;
+    let mut burst_whole = 0;
     for _ in 0..100 {
         duel.ticks(1);
-        burst_drawn = burst_drawn.max(duel.screen.drawn("/monkey_king_spring.vpcf"));
+        burst_whole = burst_whole.max(duel.screen.drawn_whole("/monkey_king_spring.vpcf"));
     }
     let far = (duel.read(own, |unit| unit.pos).x - from.x).to_f32();
 
@@ -71,11 +72,11 @@ fn monkey_king_primal_spring_is_heard_to_land_where_he_is_seen_to() {
     );
     expect(
         (
-            burst_drawn > 0,
+            burst_whole > 0,
             duel.screen.heard("Hero_MonkeyKing.Spring.Impact"),
         ),
         Expected::contract(
-            "Primal Spring landing burst is seen and its impact sound is heard",
+            "Primal Spring landing burst renders whole and its impact sound is heard",
             (true, 1),
         ),
     );
@@ -130,19 +131,19 @@ fn monkey_king_wukongs_command_is_heard_and_fills_its_rings_with_soldiers() {
     duel.screen.forget();
     let alone = duel.screen.presenter.actor_pose_count();
     duel.cast("monkey_king_wukongs_command", Aim::Ground([0, 0]));
-    let mut ring_drawn = 0;
+    let mut ring_whole = 0;
     let mut together = alone;
     for _ in 0..100 {
         duel.ticks(1);
-        ring_drawn = ring_drawn.max(duel.screen.drawn("/monkey_king_furarmy_ring.vpcf"));
+        ring_whole = ring_whole.max(duel.screen.drawn_whole("/monkey_king_furarmy_ring.vpcf"));
         together = together.max(duel.screen.presenter.actor_pose_count());
     }
     let soldiers = together.saturating_sub(alone);
 
     duel.expect_heard(&[("Hero_MonkeyKing.FurArmy", 1)]);
     expect(
-        ring_drawn > 0,
-        Expected::contract("Wukong's Command ring is drawn", true),
+        ring_whole > 0,
+        Expected::contract("Wukong's Command ring renders whole", true),
     );
     expect(
         (soldiers, soldiers >= 5),

@@ -13,7 +13,7 @@ fn how_far_an_enemy_is_entangled_is_seen_over_it_as_it_is_heard() {
     let mut values: BTreeSet<[i32; 3]> = BTreeSet::new();
     for _ in 0..75 {
         duel.ticks(1);
-        ring_drawn = ring_drawn.max(duel.screen.drawn("lone_druid_entangle"));
+        ring_drawn = ring_drawn.max(duel.screen.drawn_whole("lone_druid_entangle"));
         counter_whole =
             counter_whole.max(duel.screen.drawn_whole("/lone_druid_entagle_counter.vpcf"));
         for effect in duel.screen.effects("/lone_druid_entagle_counter.vpcf") {
@@ -29,7 +29,7 @@ fn how_far_an_enemy_is_entangled_is_seen_over_it_as_it_is_heard() {
     );
     expect(
         ring_drawn > 0,
-        Expected::contract("Entangle ring is drawn", true),
+        Expected::contract("Entangle ring renders whole", true),
     );
     expect(
         (counter_whole > 0, values.len() > 1),

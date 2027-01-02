@@ -16,18 +16,21 @@ fn unheard(duel: &Duel, wanted: &[(&'static str, usize)]) -> Vec<String> {
 fn medusa_mystic_snake_is_seen_to_fly_between_the_cast_and_the_hit_that_are_heard() {
     let mut duel = Duel::against(HeroId::MEDUSA, HeroId::AXE, [500, 0]);
     duel.cast("medusa_mystic_snake", Aim::Foe);
-    let mut snake_drawn = 0;
+    let mut snake_whole = 0;
     for _ in 0..60 {
         duel.ticks(1);
-        snake_drawn = snake_drawn.max(duel.screen.drawn("/medusa_mystic_snake_projectile.vpcf"));
+        snake_whole = snake_whole.max(
+            duel.screen
+                .drawn_whole("/medusa_mystic_snake_projectile.vpcf"),
+        );
     }
     duel.expect_heard(&[
         ("Hero_Medusa.MysticSnake.Cast", 1),
         ("Hero_Medusa.MysticSnake.Target", 1),
     ]);
     expect(
-        snake_drawn > 0,
-        Expected::contract("Mystic Snake projectile is drawn in flight", true),
+        snake_whole > 0,
+        Expected::contract("Mystic Snake projectile renders whole in flight", true),
     );
 }
 

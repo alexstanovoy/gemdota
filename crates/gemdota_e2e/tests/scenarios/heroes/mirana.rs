@@ -10,17 +10,17 @@ fn mirana_starfall_is_heard_on_the_foe_it_is_seen_to_strike() {
     let foe = duel.foe.expect("a foe");
     let hp_before = duel.read(foe, |unit| unit.hp);
     duel.cast("mirana_starfall", Aim::Nobody);
-    let mut star_drawn = 0;
+    let mut star_whole = 0;
     for _ in 0..45 {
         duel.ticks(1);
-        star_drawn = star_drawn.max(duel.screen.drawn("/mirana_starfall_attack.vpcf"));
+        star_whole = star_whole.max(duel.screen.drawn_whole("/mirana_starfall_attack.vpcf"));
     }
     let damage = hp_before - duel.read(foe, |unit| unit.hp);
 
     duel.expect_heard(&[("Ability.Starfall", 1)]);
     expect(
-        star_drawn > 0,
-        Expected::contract("a star is drawn on the struck foe", true),
+        star_whole > 0,
+        Expected::contract("a star renders whole on the struck foe", true),
     );
     expect(
         damage > 50,

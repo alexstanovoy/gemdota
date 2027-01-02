@@ -47,6 +47,7 @@ fn meepo_earthbind_opens_its_net_all_the_way_to_where_it_lands() {
     let before = duel.screen.picture();
     duel.cast("meepo_earthbind", Aim::Ground(AIM));
     let mut flown = 0;
+    let mut net_whole = 0;
     let mut landed = 0;
     for _ in 0..40 {
         duel.ticks(1);
@@ -55,13 +56,17 @@ fn meepo_earthbind_opens_its_net_all_the_way_to_where_it_lands() {
             .presenter
             .drawn_particle_model_positions("meepo_earthbind_projectile_fx.vpcf");
         flown += usize::from(!nets.is_empty());
+        net_whole = net_whole.max(
+            duel.screen
+                .drawn_whole("/meepo_earthbind_projectile_fx.vpcf"),
+        );
         landed = landed.max(changed_around(&duel, &before, aim_spot, 80));
     }
 
     duel.expect_heard(&[("Hero_Meepo.Earthbind.Cast", 1)]);
     expect(
-        flown > 0,
-        Expected::contract("the net is drawn in flight", true),
+        (flown > 0, net_whole > 0),
+        Expected::contract("the net renders whole in flight", (true, true)),
     );
     expect(
         (flown, landed, flown + 2 > FLIGHT_TICKS && landed > 300),
