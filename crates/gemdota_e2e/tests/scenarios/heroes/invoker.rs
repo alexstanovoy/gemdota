@@ -79,7 +79,6 @@ fn invoker_bar_has_six_places_and_an_effect_for_each_orb() {
 }
 
 #[test]
-#[ignore = "red: GD-G09-046: Deafening Blast cast from the fog is neither seen nor heard by the enemy"]
 fn invoker_deafening_blast_rolls_over_the_enemy_and_is_heard() {
     let mut duel = with_orbs(Duel::against(HeroId::INVOKER, HeroId::AXE, [600, 0]));
     duel.cast("invoker_invoke", Aim::Nobody);
@@ -101,8 +100,11 @@ fn invoker_deafening_blast_rolls_over_the_enemy_and_is_heard() {
         status_labels(&duel).len(),
         Expected::contract("the enemy alone carries the disarm label", 1),
     );
-    drop(duel);
+}
 
+#[test]
+#[ignore = "red: GD-G09-046: Deafening Blast cast from the fog is neither seen nor heard by the enemy"]
+fn invoker_deafening_blast_from_the_fog_is_seen_and_heard_by_the_enemy() {
     // Foe's view with Invoker in the fog: at night Axe's 800 vision leaves Invoker 900 units away
     // hidden in fog while Deafening Blast (range 1000) still rolls out of the fog and disarms Axe.
     let scratch = Scratch::new("invoker_fog_deafening_blast");
